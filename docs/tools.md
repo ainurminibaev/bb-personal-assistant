@@ -108,6 +108,8 @@ spaces:
     to: all                             # or [employees]
     access: write                       # read | write: what was agreed; the check never writes to the system
     map: shared/knowledge/where.md#задачник   # where "what lies where" is described
+    keys: [TST]                         # tracker only: prefixes of task keys («TST-7»); a case takes them from its text
+    links: [https://tracker.example/task/]   # tracker only: how a task's address begins
 # employees/<name>/employee.yml
 spaces:
   exclude: [drive]                      # an organization space this employee does not get

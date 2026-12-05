@@ -269,8 +269,11 @@ test("С116: the owner's own conversation is named as such; the rule leans on th
 test("turn rules include case-reply recording across chats and checking recipient chat / refused send paths (cases 43, 44)", async () => {
   const p = await load({projectId: "personal", threadId: "owner"});
   const rules = p.contributedFor("personal", "owner");
-  assert.match(rules, /Получил от человека ответ по открытому делу — сразу отметь это в карточке дела/);
-  assert.match(rules, /найди сообщения этого человека во всех своих местах, включая личку, начиная с момента, когда был задан вопрос/);
+  // Mycelium step 1: the rule that code forbade («во всех местах, включая личку») is replaced by traces and coverage.
+  assert.match(rules, /Ответ или итог по делу не в его разговоре, или дела нет — `trace add`: он сам отметит дело/);
+  assert.match(rules, /Перед «нет \/ не сделано \/ не поступало», и по расписанию тоже, смотри следы/);
+  assert.match(rules, /чего не видишь — так и скажи: «в личке не вижу»/);
+  assert.doesNotMatch(rules, /во всех своих местах, включая личку/);
   assert.match(rules, /Перед отправкой человеку сверь по списку мест, что он есть в этом чате/);
   assert.match(rules, /Причину отказа не выдумывай и на владельца не ссылайся, если он этого не говорил/);
   const { readFileSync } = await import("node:fs");

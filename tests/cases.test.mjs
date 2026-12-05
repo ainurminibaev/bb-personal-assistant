@@ -106,8 +106,8 @@ test("after a restart the new conversation of the same chat gets its open cases,
 test("a chat cannot read or change another chat's cases; only the coordinator sees all", async () => {
   const { run } = await setup();
   const id = (await run("task-1", "open", "--title", "Личное дело владельца")).stdout.split("\n")[0];
-  assert.match((await run("group", "show", id)).stderr, /another chat/);
-  assert.match((await run("group", "close", id)).stderr, /another chat/);
+  assert.match((await run("group", "show", id)).stderr, /no case .* in this chat/);
+  assert.match((await run("group", "close", id)).stderr, /no case .* in this chat/);
   assert.match((await run("group", "list", "--all")).stderr, /coordinator/);
   assert.match((await run("owner-chat", "list", "--all")).stdout, /Личное дело владельца/);
   assert.match((await run("group", "find", "Личное")).stdout, /Ничего не найдено/);
@@ -267,7 +267,7 @@ test("step 1 mycelium: case open saves delivery address, case deliver sends via 
   writeFileSync(modeFile, "ok");
   const fakeBb = join(binDir, "bb");
   writeFileSync(fakeBb, `#!/usr/bin/env node
-const fs = require("node:fs");
+const fs = process.getBuiltinModule("node:fs"); // CJS or ESM: TMPDIR may lie inside a "type": "module" package
 const mode = fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();
 fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ argv: process.argv.slice(2), thread: process.env.BB_THREAD_ID || null, project: process.env.BB_PROJECT_ID || null }) + "\\n");
 if (mode === "ok") {
@@ -357,7 +357,7 @@ test("review hardening: closed guard, uncertain/incomplete delivery, setCase tar
   writeFileSync(modeFile, "unknown");
   const fakeBb = join(binDir, "bb");
   writeFileSync(fakeBb, `#!/usr/bin/env node
-const fs = require("node:fs");
+const fs = process.getBuiltinModule("node:fs"); // CJS or ESM: TMPDIR may lie inside a "type": "module" package
 const mode = fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();
 if (mode === "unknown") {
   process.stderr.write("send_outcome_unknown: Telegram не ответил");
@@ -417,7 +417,7 @@ test("review hardening: concurrent case deliver calls are serialized by atomic l
   const logFile = join(binDir, "calls.jsonl");
   const fakeBb = join(binDir, "bb");
   writeFileSync(fakeBb, `#!/usr/bin/env node
-const fs = require("node:fs");
+const fs = process.getBuiltinModule("node:fs"); // CJS or ESM: TMPDIR may lie inside a "type": "module" package
 setTimeout(() => {
   fs.appendFileSync(${JSON.stringify(logFile)}, "sent\\n");
   process.stdout.write(JSON.stringify({ sent: true, messageId: 404 }));

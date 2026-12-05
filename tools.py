@@ -31,7 +31,7 @@ MCP_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 MCP_FIELDS = {"url", "token_env", "employees", "what"}
 SECRET_FIELDS = {"what", "to"}
 SPACE_KINDS = ("tracker", "knowledge", "drive", "chats", "repositories", "mail", "other")
-SPACE_FIELDS = {"what", "kind", "via", "to", "access", "map"}
+SPACE_FIELDS = {"what", "kind", "via", "to", "access", "map", "keys", "links"}  # keys, links: a tracker's task format (cases)
 SPACE_VIA = re.compile(r"(mcp|tool|connections):[a-z0-9][a-z0-9_-]*|folder:[\w./-]+|groups")
 SPACE_STATES = {"installed": ("ready", ""), "needs_login": ("needs_login", "нужен вход"),
                 "needs_setup": ("needs_setup", "нужна настройка"), "error": ("error", "ошибка подключения"),

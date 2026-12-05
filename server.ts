@@ -13,7 +13,8 @@ import { deliver, deliverScheduleAlerts } from "./schedule-alerts";
 import { ownerContact } from "./owner-contact";
 import { toolsReport, accountsReport, acceptanceRun } from "./tools-status";
 import { codeToOwner } from "./code-to-owner";
-import { CASE_USAGE, runCase } from "./case-command";
+import { CASE_USAGE, runCase, runTrace, TRACE_USAGE } from "./case-command";
+import { tracesStatus } from "./traces";
 import { openCasesHint } from "./cases";
 import { pauseControl } from "./pause";
 import { autoCases } from "./auto-case";
@@ -107,7 +108,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     "Пишешь в чат, группу или личку первым за сегодня (и личку владельца тоже) — сам или от имени владельца — начинаешь с приветствия по времени суток в часовом поясе организации (доброе утро / добрый день / добрый вечер / доброй ночи) и в стиле переписки этого чата, не шаблоном; сегодня там уже писал — не повторяешь. Писал ли сегодня и который там час, не угадываешь: это говорит канал (справка хода, ответ команды отправки в другой чат, проверка перед отправкой от имени владельца). Ответ на обращение к тебе в идущем разговоре приветствия не требует (С103).",
     "Расписание ставишь только под названную надобность и в том же сообщении говоришь, что поставил; повторяющееся — одно с повтором и сроком окончания; название человеческими словами; поручение закрыто — его расписания снимаешь (С61).",
     "Поручение, которое ждёт (человека, файла, решения), имеет срок («итог завтра в 10:00») или передано другому, — сразу дело: `bb personal-assistant case open --title … --by … --place … [--message <id>] --next … [--promise …]` (адрес обещанного ответа сохраняется в карточке автоматически из текущего чата или явно `--deliver-chat`/`--deliver-topic`/`--deliver-person`, `--deliver-reply-to`), подтред по навыку ведения поручений, расписание шага с именем «<id дела>: <шаг>» и `case set <id> --schedule <номер>`. Готовый итог по делу доставляй через `bb personal-assistant case deliver <id> --text \"…\"` — команда сама отправит ответ по сохранённому адресу через штатный мост и запишет факт доставки в карточку (при отказе моста причина останется в деле — не обходи запрет моста; если `case deliver` отправил ответ в текущий чат, итог хода — `NO_REPLY`). Срок, названный участником с правом поручать, ставишь без отдельного разрешения владельца (С8, С65). Расписание дела одно — с повтором и сроком окончания, его ставит обычный ход. Ход из запуска по расписанию новое создать не может: переносит это расписание (`bb automation update <id> --at …`) или ставит паузу. Если у дела расписания нет — запиши в дело «следующая проверка не поставлена» и скажи одной строкой тому, кто поручил.",
-    "Получил от человека ответ по открытому делу — сразу отметь это в карточке дела, в каком бы месте ответ ни пришёл. Прежде чем писать, что чего-то «не получил», найди сообщения этого человека во всех своих местах, включая личку, начиная с момента, когда был задан вопрос.",
+    "Ответ или итог по делу не в его разговоре, или дела нет — `trace add`: он сам отметит дело. Перед «нет / не сделано / не поступало», и по расписанию тоже, смотри следы (`case show`, `trace find`), историю и трекер; чего не видишь — так и скажи: «в личке не вижу».",
     "Кто в организации за что отвечает, кто ставит задачи, кто куратор и владелец — `bb personal-assistant team` (в гостевом разговоре — `--guest`); по нему решаешь, кого звать (С94).",
     "В гостевом разговоре (группа, тема, личка не владельца) подтред запускаешь только своим и в проекте этого разговора: `bb thread spawn --parent-self --project <проект этого разговора> --prompt …`, без машины и окружения; его итог вернётся сюда.",
     "Владелец в своей личке говорит «останови», «поставь на паузу» — `bb personal-assistant pause`; «включи», «продолжай» — `bb personal-assistant resume`. Другим людям это недоступно; данные и ждущие сообщения сохраняются (С94).",
@@ -143,6 +144,20 @@ export default async function personalAssistant(bb: BbPluginApi) {
     if (own && organizationRoot(own)) return own;
     const inside = [...new Set(folders.values())].filter(f => organizationRoot(f) && basename(dirname(f)) === "employees");
     return inside.length === 1 ? inside[0] : undefined;
+  };
+  // The employee folder of one call: its own project's folder when that lives in an organization copy (several
+  // employees in one BB each have theirs); the settings' or the single candidate only as a fallback.
+  const installationFor = (projectId?: string) => {
+    const own = projectId ? folders.get(projectId) : undefined;
+    if (own && organizationRoot(own) && basename(dirname(own)) === "employees") return own;
+    return installationFolder();
+  };
+  // The call's project is not an employee folder and this BB has several: the place cannot be told — the coordinator
+  // project of the settings is never put in its place.
+  const installationUnknown = (projectId?: string) => {
+    const own = projectId ? folders.get(projectId) : undefined;
+    if (own && organizationRoot(own) && basename(dirname(own)) === "employees") return false;
+    return [...new Set(folders.values())].filter(f => organizationRoot(f) && basename(dirname(f)) === "employees").length > 1;
   };
   const casesRoot = (projectId?: string) =>
     (binding.projectId && folders.get(binding.projectId)) || pluginFolder || (projectId ? folders.get(projectId) : undefined);
@@ -215,6 +230,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
       { name: "team", usage: "bb personal-assistant team [--guest]", summary: "Who does what in the organization: position, duties, who gives tasks, curator, owner, state (from the passports)." },
       { name: "usage", usage: "bb personal-assistant usage [--today] [--json]", summary: "What this employee spent today and in 7 days: turns, tokens, the share of the model subscription window." },
       { name: "pause", usage: "bb personal-assistant pause [--reason TEXT] | resume | pause-status", summary: "The owner stops this employee and starts it again; data and waiting messages are kept." },
+      { name: "trace", usage: TRACE_USAGE, summary: "Traces of results across the agent's conversations: add (a result with no event of its own; links its case by itself), find (by words, task key or case — as this place may see them)." },
       { name: "case", usage: CASE_USAGE, summary: "Case cards of tracked tasks on disk: open, set, deliver, close, show, list, find, check (this chat's cases)." },
       { name: "commitments", usage: COMMITMENTS_USAGE, summary: "Commitments between people and the daily digests: the work of vallis-commitments on the server's side, in the installation's folder." },
       { name: "tools", usage: "bb personal-assistant tools [--guest]", summary: "What this agent can use: tools and accesses from the installer's last check, in words, without values." },
@@ -243,12 +259,22 @@ export default async function personalAssistant(bb: BbPluginApi) {
         const rows = registry(org.clone).map(p => p.id === org.me && pause.isPaused() ? { ...p, state: "paused" } : p);
         return { exitCode: 0, stdout: formatRegistry(rows, argv.includes("--guest")) };
       }
+      if (argv[0] === "trace") {
+        if (ctx.projectId && !folders.has(ctx.projectId)) await refreshFolders().catch(() => {});
+        if (binding.projectId && !folders.has(binding.projectId)) await refreshFolders().catch(() => {});
+        const project = ctx.projectId ?? binding.projectId;
+        if (!binding.projectId && !folders.size) await refreshFolders().catch(() => {});
+        return runTrace(bb, argv.slice(1), { ...ctx, projectId: project }, casesRoot(project),
+          id => Boolean(binding.threadId) && id === binding.threadId, installationFor(ctx.projectId) ?? casesRoot(project),
+          installationUnknown(ctx.projectId));
+      }
       if (argv[0] === "case") {
         if (ctx.projectId && !folders.has(ctx.projectId)) await refreshFolders().catch(() => {});
         if (binding.projectId && !folders.has(binding.projectId)) await refreshFolders().catch(() => {});
         const project = ctx.projectId ?? binding.projectId;
+        if (!binding.projectId && !folders.size) await refreshFolders().catch(() => {});
         return runCase(bb, argv.slice(1), { ...ctx, projectId: project }, casesRoot(project),
-          id => Boolean(binding.threadId) && id === binding.threadId);
+          id => Boolean(binding.threadId) && id === binding.threadId, undefined, installationFor(ctx.projectId) ?? casesRoot(project));
       }
       if (argv[0] === "code-to-owner") {
         // С85: never in a guest conversation — the guest guard does not let it through; here only the owner's bridge.
@@ -291,7 +317,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
         });
         if (!rows.some(row => matches(row.projectId, row.id)))
           return { exitCode: 1, stderr: "The configured project has no active coordinator with this thread ID." };
-        return { exitCode: 0, stdout: "Coordinator and project verified." };
+        return { exitCode: 0, stdout: `Coordinator and project verified.\n${tracesStatus(casesRoot(binding.projectId))}` };
       }
       if (!matches(ctx.projectId, ctx.threadId))
         return { exitCode: 1, stderr: "Open this command in the registered coordinator thread." };

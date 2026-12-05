@@ -1,6 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { placeOf, sameSpace, tryTrace, type PlaceKind, type TraceKind, type TraceState } from "./traces";
 
 /**
  * Case card (С65, С70): the memory of a tracked task on disk, next to the installation, not in a tracker or a chat.
@@ -44,8 +45,10 @@ export interface Card {
   opened: string;
   since: string;
   chat: string;            // the conversation the case belongs to (see chatKey in server.ts)
+  chatKind?: PlaceKind;    // owner | group | person, for the traces of the case (mycelium step 1)
   place: string;           // where it was asked, in words: «группа «…», тема …»
   by: string;              // who asked
+  byId?: string | null;    // who asked, by Telegram id: a person is told by the id, never by the start of a name
   message: string;         // the asking message, if known
   thread: string;          // the case's subthread
   next: string;            // the next step in words
@@ -64,7 +67,7 @@ export interface Card {
 const JOURNAL_KEEP = 10;
 const ARCHIVE_DAYS = 90;
 const DELIVERY_LEASE_MS = 120_000;
-const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "place", "by", "message", "thread",
+const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "chatKind", "place", "by", "byId", "message", "thread",
   "next", "waiting", "schedules", "promises", "places", "people", "deliver", "delivered", "delivering", "result"];
 
 const optStr = (v: unknown): string | undefined => {
@@ -133,6 +136,15 @@ export function parse(text: string): Card {
 }
 
 const clean = (s: string) => (s ?? "").replace(/[|\n\r]+/g, " ").trim();
+
+/** Mycelium step 1: what a case state means for the work, and the trace a case event leaves (by code, no model). */
+export const workState = (s: CaseState): TraceState =>
+  s === "closed" || s === "done_unverified" ? "done" : s === "waiting" || s === "decision" ? "waiting" : "open";
+
+function caseTrace(root: string, c: Card, kind: TraceKind, what: string, now: Date, state: TraceState = workState(c.state)) {
+  tryTrace(root, { kind, state, case: c.id, topic: c.title, what, who: c.by || undefined, place: placeOf(c.chat, c.chatKind ?? undefined),
+    message: c.message || undefined, space: c.places[0] }, now);
+}
 
 /** The index line: found with grep without reading cards. */
 export function indexLine(c: Card): string {
@@ -210,8 +222,9 @@ function save(root: string, card: Card, now: Date) {
   atomicWrite(path, [...rest.filter(l => !old(l)), indexLine(card)].join("\n") + "\n");
 }
 
-export interface OpenArgs { title: string; chat: string; place?: string; by?: string; message?: string; thread?: string;
-  next?: string; promise?: string; schedule?: string; space?: string; deliver?: DeliveryTarget | null }
+export interface OpenArgs { title: string; chat: string; chatKind?: PlaceKind; place?: string; by?: string; byId?: string; message?: string; thread?: string;
+  next?: string; promise?: string; schedule?: string; space?: string; deliver?: DeliveryTarget | null;
+  refs?: string[] }   // the tasks the title and the text of the assignment name (taskRefs): the case knows its task
 
 export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
   if (!a.title?.trim()) throw new Error("--title is required");
@@ -220,22 +233,26 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
     let id = base;
     for (let n = 2; existsSync(join(casesDir(root), `${id}.md`)); n++) id = `${base}-${n}`;
     const card: Card = { id, title: a.title.trim(), state: "open", opened: now.toISOString(), since: now.toISOString(),
-      chat: a.chat, place: a.place ?? "", by: a.by ?? "", message: a.message ?? "", thread: a.thread ?? "",
+      chat: a.chat, ...(a.chatKind ? { chatKind: a.chatKind } : {}), place: a.place ?? "", by: a.by ?? "", ...(a.byId ? { byId: a.byId } : {}), message: a.message ?? "", thread: a.thread ?? "",
       next: a.next ?? "", waiting: null, schedules: a.schedule ? [a.schedule] : [], promises: a.promise ? [a.promise] : [],
-      places: a.space ? [a.space] : [], people: a.by ? [a.by] : [], deliver: normalizeDeliveryTarget(a.deliver),
+      places: [a.space ?? "", ...(a.refs ?? [])].map(p => p.trim()).filter((p, i, all) => Boolean(p)
+        && all.findIndex(q => q.toLowerCase() === p.toLowerCase()) === i), people: a.by ? [a.by] : [], deliver: normalizeDeliveryTarget(a.deliver),
       delivered: null, delivering: null, result: "", journal: [`${stamp(now)} принято`] };
     save(root, card, now);
+    caseTrace(root, card, "opened", "дело открыто", now);
     return card;
   });
 }
 
 export interface SetArgs { state?: string; next?: string; thread?: string; waitingWho?: string; waitingWhat?: string;
   waitingBack?: string; noWaiting?: boolean; promise?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
-  space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string }
+  space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string;
+  quiet?: boolean }   // quiet: a housekeeping line of the installation itself, no trace
 
 export function setCase(root: string, id: string, a: SetArgs, now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
+    const hadWaiting = c.waiting;
     if (a.state) {
       if (!(STATES as readonly string[]).includes(a.state)) throw new Error(`state is one of: ${STATES.join(", ")}`);
       if (a.state === "closed") throw new Error("close a case with `case close`: it also removes its schedules");
@@ -243,7 +260,10 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     }
     if (a.next !== undefined) c.next = a.next;
     if (a.thread) c.thread = a.thread;
-    if (a.noWaiting) c.waiting = null;
+    if (a.noWaiting) {
+      c.waiting = null;
+      if (!a.state && c.state === "waiting") c.state = "open";   // the answer came: nobody is awaited any more
+    }
     if (a.waitingWho || a.waitingWhat || a.waitingBack) {
       c.waiting = { ...(c.waiting ?? {}), ...(a.waitingWho ? { who: a.waitingWho } : {}),
         ...(a.waitingWhat ? { what: a.waitingWhat } : {}), ...(a.waitingBack ? { back: a.waitingBack } : {}) };
@@ -288,6 +308,9 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     c.journal.push(`${stamp(now)} ${a.note ?? describe(a)}`);
     c.journal = c.journal.slice(-JOURNAL_KEEP);
     save(root, c, now);
+    // A trace only for what changes the picture of the work: a state, an answer received, a note of the agent.
+    if (a.quiet) { /* housekeeping */ } else if (a.noWaiting && hadWaiting) caseTrace(root, c, "answer", a.note ?? `ответ получен${hadWaiting.who ? ` от ${hadWaiting.who}` : ""}`, now);
+    else if (a.state || a.note || a.waitingWho) caseTrace(root, c, "state", a.note ?? describe(a), now);
     return c;
   });
 }
@@ -381,6 +404,7 @@ export function recordDelivery(root: string, id: string, rec: DeliveryRecord, no
     c.journal.push(`${stamp(now)} ${label} (${rec.target}${msg})${note}`);
     c.journal = c.journal.slice(-JOURNAL_KEEP);
     save(root, c, now);
+    if (!rec.uncertain) caseTrace(root, c, "delivered", `итог доставлен (${rec.target}${msg})`, now, "done");
     return c;
   });
 }
@@ -414,7 +438,37 @@ export function closeCase(root: string, id: string, result: string, now = new Da
     c.journal.push(`${stamp(now)} закрыто${result ? `: ${result}` : ""}`);
     c.journal = c.journal.slice(-JOURNAL_KEEP);
     save(root, c, now);
+    caseTrace(root, c, "closed", result ? `закрыто: ${result}` : "закрыто", now, "done");
     return { card: c, schedules };
+  });
+}
+
+/**
+ * A result from another conversation (mycelium step 1): the case of another chat gets a journal line without the text —
+ * «итог получен в личке, состояние: …» — and, when the work is done, done_unverified for its own check to verify.
+ * Only appends: the other conversation neither reads the card nor changes anything else in it.
+ */
+export function noteElsewhere(root: string, id: string, event: string, done: boolean, now = new Date()): Card {
+  return withLock(casesDir(root), () => {
+    const c = readCard(root, id);
+    if (c.state === "closed") return c;
+    if (done) { c.state = "done_unverified"; c.waiting = null; }   // the result came: nobody is awaited, no reminder
+    else if (c.state === "done_unverified") c.state = "open";       // a later «not done» takes the result back
+    c.since = now.toISOString();
+    c.journal.push(`${stamp(now)} ${event}, состояние: ${done ? "сделано (проверь и закрой)" : "в работе"}`);
+    c.journal = c.journal.slice(-JOURNAL_KEEP);
+    save(root, c, now);
+    return c;
+  });
+}
+
+/** Open cases that point at the same space (a tracker task link): a trace with that link belongs to them. */
+export function casesBySpace(root: string, space: string): IndexRow[] {
+  const s = space.trim();
+  if (!s) return [];
+  return readIndex(root).filter(r => {
+    if (r.state === "closed") return false;
+    try { return readCard(root, r.id).places.some(p => sameSpace(p, s)); } catch { return false; }
   });
 }
 
@@ -433,14 +487,30 @@ export function findCases(root: string, chat: string | null, words: string): Ind
  * Every open case has its next step on the calendar or a person it waits for with a date; its schedules exist and
  * are on; a promised or awaited date has not passed unnoticed; an undelivered result is flagged.
  */
-export function checkCases(root: string, chat: string | null, liveSchedules: ReadonlySet<string>, now = new Date()): string[] {
+export function checkCases(root: string, chat: string | null, liveSchedules: ReadonlySet<string>, now = new Date(),
+  trackerHint?: (places: string[]) => string | null, received?: (id: string) => boolean,
+  notSeen?: (c: Card) => string | null): string[] {
   const out: string[] = [];
   for (const r of listCases(root, chat)) {
     const c = readCard(root, r.id);
+    const hint = trackerHint?.(c.places);
+    if (hint) out.push(`${c.id} «${c.title}»: ${hint}`);
+    if (c.state === "done_unverified") {
+      // A result is in: the only thing left is to check it and close — no reminder, no «no next step».
+      // A result of another place this place may see: the ready answer is in case show. A result of this place, or one
+      // not visible here: the plain line.
+      out.push(received?.(c.id)
+        ? `${c.id} «${c.title}»: есть итог — ответить «сделано» там, где поручили, можно уже сейчас (откуда и когда — `
+          + "case show, поле received); не называй его «не подтверждено» и не закрывай дело словами «итога не вижу»; проверь и закрой"
+        : `${c.id} «${c.title}»: есть итог (журнал и следы в case show) — проверь и закрой`);
+      continue;
+    }
     if (c.state === "undelivered") {
       const hint = c.delivered?.uncertain ? "исход отправки не подтверждён — проверь чат перед повтором" : "доставка итога не прошла — разбери причину и доставь";
       out.push(`${c.id} «${c.title}»: ${hint}`);
     }
+    const unseen = notSeen?.(c);
+    if (unseen) out.push(`${c.id} «${c.title}»: ${unseen}`);
     const gone = c.schedules.filter(s => !liveSchedules.has(s));
     if (gone.length) out.push(`${c.id} «${c.title}»: расписания нет или выключено — ${gone.join(", ")}; поставь следующий шаг заново`);
     const alive = c.schedules.length > gone.length;

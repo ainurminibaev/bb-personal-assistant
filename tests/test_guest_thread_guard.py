@@ -169,6 +169,12 @@ class GuestGuard(unittest.TestCase):
         ok("bb personal-assistant case close c-20261125-otchet --result готово")
         no("bb personal-assistant case list --all")
 
+    def test_guest_leaves_and_finds_traces(self):
+        # Mycelium step 1: a private chat or a group appends a trace of its own place; the command decides what it sees.
+        ok = lambda c: self.assertEqual(self.run_hook("s-group", {"command": c}), 0, c)
+        ok("bb personal-assistant trace add --what 'отчёт сверен' --space TST-16 --done")
+        ok("bb personal-assistant trace find TST-16")
+
     def test_guest_marks_only_its_own_task_subthreads(self):
         ok = lambda c: self.assertEqual(self.run_hook("s-group", {"command": c}), 0, c)
         no = lambda c: self.assertEqual(self.run_hook("s-group", {"command": c}), 2, c)

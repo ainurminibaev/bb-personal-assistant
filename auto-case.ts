@@ -2,6 +2,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { chatContextOf } from "./case-command";
 import { openCase, readCard, readIndex, setCase } from "./cases";
+import { taskRefs } from "./traces";
+import { taskFormat } from "./tracker-access";
 
 /**
  * A case opens without the agent's will (С65, coordinator 25.11). Once a minute the platform plugin looks at the
@@ -34,17 +36,26 @@ export async function autoCases(bb: BbPluginApi, root: string | undefined, now =
       if (seen.has(a.id) || a.enabled === false || !a.createdByThreadId || (a.createdAt ?? now) < now - DAY) continue;
       seen.add(a.id);
       if (held.has(a.id)) continue;
-      const chatCtx = await chatContextOf(bb.sdk, a.createdByThreadId).catch(() => ({ key: "", defaultDeliver: null }));
+      const chatCtx = await chatContextOf(bb.sdk, a.createdByThreadId).catch(() => ({ key: "", defaultDeliver: null, kind: undefined }));
       const chat = chatCtx.key;
+      // The bridge did not answer in time: the schedule's chat is not known yet — look at it again next time.
+      if ("silent" in chatCtx && chatCtx.silent) { seen.delete(a.id); continue; }
       if (!chat.startsWith("tg:")) continue;   // not made from a Telegram chat: the installation's own schedule
       const named = /^(c-\d{8}-[a-z0-9-]+):/.exec(a.name ?? "")?.[1];
       let id: string;
       if (named && readIndex(root).some(r => r.id === named)) {
-        setCase(root, named, { scheduleAdd: [a.id], note: `расписание «${a.name}» привязано само` });
+        setCase(root, named, { scheduleAdd: [a.id], note: `расписание «${a.name}» привязано само`, quiet: true });
         id = named;
       } else {
-        const card = openCase(root, { title: (a.name ?? "Поручение").replace(/^c-[^:]+:\s*/, "").slice(0, 120), chat,
-          thread: a.createdByThreadId, schedule: a.id, next: `запуск ${when(a.nextRunAt ?? a.trigger?.runAt)}`, deliver: chatCtx.defaultDeliver });
+        // Who gave it, by id: only the person of a private chat. A schedule does not say which message of a group it
+        // answers, so in a group nobody is guessed («the last one who wrote» may be another topic, another person);
+        // a result still finds the case by its task and the group's membership.
+        const author = chatCtx.kind === "person" ? { name: "", id: /^tg:(\d+):/.exec(chat)?.[1] ?? "", message: "" } : null;
+        const card = openCase(root, { title: (a.name ?? "Поручение").replace(/^c-[^:]+:\s*/, "").slice(0, 120), chat, chatKind: chatCtx.kind,
+          ...(author?.id ? { byId: author.id, ...(author.name ? { by: author.name } : {}), ...(author.message ? { message: author.message } : {}) } : {}),
+          thread: a.createdByThreadId, schedule: a.id, next: `запуск ${when(a.nextRunAt ?? a.trigger?.runAt)}`, deliver: chatCtx.defaultDeliver,
+          // The case knows its task: the keys and task addresses the schedule's name and prompt name.
+          refs: taskRefs(`${a.name ?? ""}\n${typeof a.prompt === "string" ? a.prompt : ""}`, taskFormat(root)) });
         id = card.id;
       }
       opened.push(id);
