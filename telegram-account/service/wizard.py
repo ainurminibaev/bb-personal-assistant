@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime, timezone
 import json
 from io import BytesIO
 import secrets
@@ -27,7 +28,21 @@ from .crypto_store import EncryptedConnectionStore
 from .models import ChatPermissions, ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller, connection_id_for
 
 LINK_TTL_SECONDS = 15 * 60
-MAX_HTTP_BODY = 64 * 1024
+MAX_HTTP_BODY = 2 * 1024 * 1024
+WIZARD_DIALOG_LIMIT = 2000
+
+
+def _dialog_sort_ts(value: str) -> float:
+    if not value:
+        return float("-inf")
+    try:
+        normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
+        dt = datetime.fromisoformat(normalized)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return float("-inf")
 
 
 def validate_public_origin(origin: str) -> str:
@@ -80,6 +95,7 @@ class SetupSession:
     wait_task: asyncio.Task[Any] | None = None
     signed_in_user: TgUser | None = None
     dialogs: list[TgDialog] = field(default_factory=list)
+    dialogs_truncated: bool = False
     existing_permissions: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
@@ -94,14 +110,23 @@ class WizardManager:
         client_factory: ClientFactory,
         public_origin: str,
         clock: Callable[[], float] = time.time,
+        dialog_limit: int = WIZARD_DIALOG_LIMIT,
     ):
         self.store = store
         self.audit = audit
         self.client_factory = client_factory
         self.public_origin = validate_public_origin(public_origin)
         self.clock = clock
+        self.dialog_limit = max(1, int(dialog_limit))
         self._by_token: dict[str, SetupSession] = {}
         self._by_sid: dict[str, SetupSession] = {}
+
+    async def _load_sorted_dialogs(self, client: TelegramClientProtocol) -> tuple[list[TgDialog], bool]:
+        fetched = await client.list_dialogs(limit=self.dialog_limit + 1)
+        truncated = len(fetched) > self.dialog_limit
+        dialogs = list(fetched[: self.dialog_limit])
+        dialogs.sort(key=lambda d: _dialog_sort_ts(d.last_message_at), reverse=True)
+        return dialogs, truncated
 
     def _cleanup_expired(self) -> None:
         now = self.clock()
@@ -199,7 +224,7 @@ class WizardManager:
                 if me is not None and (sess.mode == "shared" or me.id == sess.requester_telegram_id):
                     sess.client = client
                     sess.signed_in_user = me
-                    sess.dialogs = await client.list_dialogs(limit=200)
+                    sess.dialogs, sess.dialogs_truncated = await self._load_sorted_dialogs(client)
                     sess.existing_permissions = {cid: p.to_dict() for cid, p in existing.permissions.items()}
                     sess.phase = "chats"
                     self.audit.record(
@@ -255,7 +280,7 @@ class WizardManager:
             return
 
         sess.signed_in_user = user
-        sess.dialogs = await sess.client.list_dialogs(limit=200)
+        sess.dialogs, sess.dialogs_truncated = await self._load_sorted_dialogs(sess.client)
         sess.qr_data_url = ""
         sess.phase = "chats"
         self.audit.record(actor_user_id=sess.requester_telegram_id, mode=sess.mode, action="wizard_signin", outcome="ok")
@@ -296,9 +321,16 @@ class WizardManager:
             out["error"] = sess.error_message
         elif sess.phase == "chats":
             out["dialogs"] = [
-                {"id": d.id, "title": d.title, "chat_type": d.chat_type}
+                {
+                    "id": d.id,
+                    "title": d.title,
+                    "chat_type": d.chat_type,
+                    "last_message_at": d.last_message_at,
+                }
                 for d in sess.dialogs
             ]
+            out["dialogs_limit"] = self.dialog_limit
+            out["dialogs_truncated"] = sess.dialogs_truncated
             out["existing_permissions"] = sess.existing_permissions
         elif sess.phase == "error":
             out["error_code"] = sess.error_code

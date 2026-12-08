@@ -6,36 +6,280 @@
 <meta name="referrer" content="no-referrer">
 <title>Мой Telegram — настройка</title>
 <style>
-:root { color-scheme: light; --ink:#17263a; --muted:#4a6078; --line:#d4e0ea; --blue:#075b9c; --soft:#edf6fd; --error:#a12235; }
-* { box-sizing:border-box; }
-body { margin:0; background:#f2f7fb; color:var(--ink); font:1rem/1.5 system-ui,sans-serif; }
-main { width:min(100%,42rem); margin:0 auto; padding:clamp(1rem,5vw,3rem) 1rem; }
-header { margin:0 0 1.25rem; }
-h1,h2,p { margin:0 0 .75rem; }
-h1 { font-size:clamp(1.7rem,6vw,2.4rem); line-height:1.15; }
-h2 { font-size:1.35rem; line-height:1.3; }
-.brand { color:var(--blue); font-size:.875rem; font-weight:700; letter-spacing:.03em; }
-.muted { color:var(--muted); }
-.card { background:#fff; border:1px solid var(--line); border-radius:1.25rem; padding:clamp(1rem,4vw,2rem); box-shadow:0 6px 24px #17263a0a; }
-.step { font-size:.875rem; color:var(--blue); font-weight:700; margin-bottom:.5rem; }
-.status { display:flex; align-items:center; gap:.625rem; color:var(--muted); margin:1rem 0 0; }
-.status::before { content:""; flex:none; width:.6rem; height:.6rem; border-radius:50%; background:var(--blue); }
-.status:empty { display:none; }
-.status.success::before { background:#16764b; }
-.err { color:var(--error); margin:0 0 .75rem; }
-.err:empty { display:none; }
-button { min-height:44px; padding:.6rem 1rem; border:1px solid var(--blue); border-radius:.6rem; background:var(--blue); color:white; cursor:pointer; font:inherit; font-weight:650; }
-button:disabled { opacity:.65; cursor:wait; }
-button:focus-visible, input:focus-visible { outline:3px solid #177bba; outline-offset:3px; }
-input[type=password] { display:block; font:inherit; min-height:44px; width:min(100%,22rem); padding:.55rem .75rem; margin:.35rem 0 .85rem; border:1px solid #8698aa; border-radius:.55rem; }
-.qr { display:block; width:min(100%,20rem); height:auto; aspect-ratio:1; margin:1.1rem auto; border:1px solid var(--line); border-radius:.8rem; background:#fff; }
-.instruction { background:var(--soft); border-radius:.65rem; padding:.75rem; }
-fieldset { margin:.65rem 0; padding:.5rem .75rem; border:1px solid var(--line); border-radius:.6rem; min-width:0; }
-legend { padding:0 .25rem; font-weight:650; overflow-wrap:anywhere; max-width:100%; }
-.flags { display:flex; flex-wrap:wrap; gap:.2rem .75rem; }
-.flags label { display:flex; align-items:center; gap:.4rem; min-height:44px; cursor:pointer; }
-input[type=checkbox] { width:1.1rem; height:1.1rem; accent-color:var(--blue); }
-.chats { max-height:50vh; overflow:auto; margin:0 0 1rem; padding:0 .125rem; }
+:root {
+  color-scheme: light;
+  --ink: #17263a;
+  --muted: #52677d;
+  --line: #d6e2ec;
+  --bg: #f1f6fb;
+  --card: #ffffff;
+  --blue: #0b63a8;
+  --blue-dark: #084f87;
+  --soft: #ebf5fd;
+  --soft-strong: #d7ecfc;
+  --green: #16764b;
+  --green-soft: #e6f6ee;
+  --error: #a12235;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+main { width: min(100%, 48rem); margin: 0 auto; padding: clamp(.85rem, 3.5vw, 2.25rem) clamp(.65rem, 2.5vw, 1rem) 2rem; }
+header { margin: 0 0 1rem; }
+h1, h2, p { margin: 0 0 .65rem; }
+h1 { font-size: clamp(1.55rem, 5.5vw, 2.2rem); line-height: 1.15; }
+h2 { font-size: 1.3rem; line-height: 1.25; }
+.brand { color: var(--blue); font-size: .875rem; font-weight: 700; letter-spacing: .03em; }
+.muted { color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 1.15rem; padding: clamp(.9rem, 3vw, 1.5rem); box-shadow: 0 6px 24px #17263a0a; }
+.step { font-size: .85rem; color: var(--blue); font-weight: 700; margin-bottom: .4rem; }
+.status { display: flex; align-items: center; gap: .6rem; color: var(--muted); margin: .85rem 0 0; }
+.status::before { content: ""; flex: none; width: .6rem; height: .6rem; border-radius: 50%; background: var(--blue); }
+.status:empty { display: none; }
+.status.success::before { background: var(--green); }
+.err { color: var(--error); margin: 0 0 .75rem; font-weight: 500; }
+.err:empty { display: none; }
+button {
+  min-height: 44px;
+  padding: .55rem .95rem;
+  border: 1px solid var(--blue);
+  border-radius: .6rem;
+  background: var(--blue);
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.2;
+}
+button:hover:not(:disabled) { background: var(--blue-dark); border-color: var(--blue-dark); }
+button:disabled { opacity: .55; cursor: not-allowed; }
+button:focus-visible, input:focus-visible { outline: 3px solid #177bba; outline-offset: 2px; }
+.btn-secondary { background: var(--soft); color: var(--blue); border-color: #b7d7f2; }
+.btn-secondary:hover:not(:disabled) { background: var(--soft-strong); border-color: #96c5ec; }
+.btn-ghost { background: #fff; color: var(--ink); border-color: var(--line); }
+.btn-ghost:hover:not(:disabled) { background: #f5f8fb; border-color: #b9cad8; }
+input[type=password], input[type=search] {
+  display: block;
+  font: inherit;
+  min-height: 44px;
+  width: 100%;
+  padding: .55rem .8rem;
+  border: 1px solid #8ea2b5;
+  border-radius: .6rem;
+  background: #fff;
+  color: var(--ink);
+}
+input[type=password] { width: min(100%, 22rem); margin: .35rem 0 .85rem; }
+.qr { display: block; width: min(100%, 20rem); height: auto; aspect-ratio: 1; margin: 1.1rem auto; border: 1px solid var(--line); border-radius: .8rem; background: #fff; }
+.instruction { background: var(--soft); border-radius: .65rem; padding: .75rem; }
+
+/* Step 2: Telegram-like chat permissions UI */
+.notice { background: #fff8e6; border: 1px solid #ecd49a; color: #5c4308; border-radius: .6rem; padding: .6rem .8rem; font-size: .92rem; margin: 0 0 .85rem; }
+.tabs { display: flex; gap: .4rem; border-bottom: 1px solid var(--line); margin: .75rem 0 .85rem; padding-bottom: .5rem; }
+.tab-btn {
+  flex: 1 1 auto;
+  min-height: 44px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: .6rem;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+}
+.tab-btn:hover:not(:disabled) { background: #f3f7fb; color: var(--ink); border-color: transparent; }
+.tab-btn[aria-selected="true"] { background: var(--soft); color: var(--blue); border-color: #b7d7f2; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.45rem;
+  padding: .1rem .4rem;
+  border-radius: 999px;
+  font-size: .8rem;
+  font-weight: 700;
+  background: #e4eef7;
+  color: var(--ink);
+}
+.tab-btn[aria-selected="true"] .badge { background: var(--blue); color: #fff; }
+
+.controls { display: flex; flex-direction: column; gap: .65rem; margin-bottom: .75rem; }
+.search-wrap { position: relative; }
+.filters { display: flex; flex-wrap: wrap; gap: .4rem; }
+.filter-btn {
+  min-height: 40px;
+  padding: .4rem .8rem;
+  border-radius: 999px;
+  background: #f3f7fb;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font-size: .92rem;
+  font-weight: 600;
+}
+.filter-btn:hover:not(:disabled) { background: #e6eff8; border-color: #b8cde0; }
+.filter-btn[aria-pressed="true"] { background: var(--blue); color: #fff; border-color: var(--blue); }
+
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem .75rem;
+  padding: .55rem .75rem;
+  background: #f6fafe;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  margin-bottom: .75rem;
+}
+.select-all-label {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-height: 44px;
+  font-weight: 650;
+  cursor: pointer;
+  user-select: none;
+}
+.selected-count { font-size: .88rem; color: var(--blue); font-weight: 650; }
+.bulk-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.bulk-actions button { font-size: .9rem; padding: .45rem .8rem; }
+
+.chats-list {
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+  background: #fff;
+  max-height: 58vh;
+  overflow-y: auto;
+  margin-bottom: .9rem;
+}
+.chat-row {
+  padding: .7rem .8rem;
+  border-bottom: 1px solid #e7eff6;
+  transition: background-color .12s ease;
+}
+.chat-row:last-child { border-bottom: none; }
+.chat-row.has-access { background: #f8fcff; }
+.chat-row.is-selected { background: #edf6fd; }
+
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  min-width: 0;
+}
+.row-select-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 44px;
+  cursor: pointer;
+  flex: none;
+}
+input[type=checkbox] { width: 1.15rem; height: 1.15rem; accent-color: var(--blue); margin: 0; cursor: pointer; }
+.avatar {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: #fff;
+  font-weight: 700;
+  font-size: 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+.chat-meta { flex: 1 1 auto; min-width: 0; }
+.chat-title-line { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+.chat-title {
+  font-weight: 650;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-date { flex: none; font-size: .82rem; color: var(--muted); white-space: nowrap; }
+.chat-sub { display: flex; align-items: center; gap: .45rem; margin-top: .12rem; font-size: .83rem; color: var(--muted); }
+.chat-type {
+  display: inline-block;
+  padding: .05rem .42rem;
+  border-radius: .35rem;
+  background: #edf3f8;
+  color: #385068;
+  font-size: .78rem;
+  font-weight: 600;
+}
+.access-dot {
+  display: inline-block;
+  padding: .05rem .42rem;
+  border-radius: .35rem;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: .78rem;
+  font-weight: 600;
+}
+
+.chat-rights {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .75rem;
+  margin: .45rem 0 0 3.2rem;
+}
+.flag-label {
+  display: inline-flex;
+  align-items: center;
+  gap: .38rem;
+  min-height: 40px;
+  font-size: .92rem;
+  cursor: pointer;
+  user-select: none;
+}
+.allow-all-btn {
+  min-height: 36px;
+  padding: .3rem .7rem;
+  font-size: .85rem;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--blue);
+  border: 1px solid #9dc8eb;
+  margin-left: auto;
+}
+.allow-all-btn:hover:not(:disabled) { background: var(--soft); border-color: var(--blue); }
+.allow-all-btn[aria-pressed="true"] {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+.allow-all-btn[aria-pressed="true"]:hover:not(:disabled) { background: #12613d; border-color: #12613d; }
+
+.show-more-wrap { padding: .75rem; text-align: center; border-top: 1px solid #e7eff6; }
+.empty-state { padding: 1.5rem 1rem; text-align: center; color: var(--muted); }
+
+.save-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--line);
+}
+.save-summary { font-size: .92rem; color: var(--muted); font-weight: 600; }
+
+@media (max-width: 560px) {
+  .card { border-radius: .9rem; padding: .85rem; }
+  .chat-rights { margin-left: 0; padding-top: .25rem; }
+  .allow-all-btn { margin-left: 0; }
+  .bulk-bar { flex-direction: column; align-items: stretch; }
+  .bulk-actions { display: grid; grid-template-columns: 1fr; }
+  .bulk-actions button { width: 100%; }
+  .save-bar { flex-direction: column; align-items: stretch; }
+  .save-bar button { width: 100%; }
+  .chats-list { max-height: 62vh; }
+}
 </style>
 </head>
 <body>
@@ -53,6 +297,18 @@ let link = location.hash.slice(1).trim();
 if (link) history.replaceState(null, "", location.pathname);
 let phase = "", pollTimer, pollFailures = 0;
 
+const AVATAR_COLORS = ["#1e88e5", "#43a047", "#8e24aa", "#e53935", "#fb8c00", "#00897b", "#3949ab", "#d81b60"];
+const TYPE_LABELS = { private: "Личка", group: "Группа", supergroup: "Группа", forum: "Форум", channel: "Канал", bot: "Бот" };
+const FILTERS = [
+  { key: "all", label: "Все" },
+  { key: "private", label: "Лички" },
+  { key: "group", label: "Группы" },
+  { key: "channel", label: "Каналы" },
+  { key: "bot", label: "Боты" },
+];
+const MONTHS_RU = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const PAGE_SIZE = 100;
+
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
@@ -64,35 +320,75 @@ function screen(step, title, body, status = "") {
 }
 async function api(path, body) {
   const post = body !== undefined;
-  const response = await fetch(path, {method: post ? "POST" : "GET", cache:"no-store", credentials:"same-origin",
-    ...(post && {headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+  const response = await fetch(path, {
+    method: post ? "POST" : "GET",
+    cache: "no-store",
+    credentials: "same-origin",
+    ...(post && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
   const data = await response.json();
   if (!data.ok) throw new Error(data.error?.message || "Запрос не выполнен. Попробуйте ещё раз.");
   return data.result;
 }
 function errorMessage(error) {
-  return error instanceof TypeError || error instanceof SyntaxError ? "Не удалось связаться со страницей настройки. Проверьте соединение и попробуйте ещё раз." : error.message;
+  return error instanceof TypeError || error instanceof SyntaxError
+    ? "Не удалось связаться со страницей настройки. Проверьте соединение и попробуйте ещё раз."
+    : error.message;
 }
 function busy(form, fn) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    const button = form.querySelector("button");
-    if (button.disabled) return;
+    const button = form.querySelector('button[type="submit"], button:not([type])');
+    if (!button || button.disabled) return;
     const error = form.querySelector(".err");
     button.disabled = true;
-    error.textContent = "";
+    if (error) error.textContent = "";
     statusLine.textContent = "Подождите…";
     try { await fn(); }
-    catch (e) { error.textContent = errorMessage(e); statusLine.textContent = ""; }
+    catch (e) { if (error) error.textContent = errorMessage(e); statusLine.textContent = ""; }
     finally { button.disabled = false; }
   });
+}
+function filterCategory(chatType) {
+  if (chatType === "private") return "private";
+  if (chatType === "group" || chatType === "supergroup" || chatType === "forum") return "group";
+  if (chatType === "channel") return "channel";
+  if (chatType === "bot") return "bot";
+  return "other";
+}
+function avatarLetter(title) {
+  const trimmed = String(title || "").trim();
+  if (!trimmed) return "?";
+  const chars = [...trimmed];
+  return chars[0].toUpperCase();
+}
+function avatarColor(id) {
+  const n = Math.abs(Number(id) || 0);
+  return AVATAR_COLORS[n % AVATAR_COLORS.length];
+}
+function formatDate(iso) {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfDay = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+  const diffDays = Math.round((startOfToday - startOfDay) / 86400000);
+  if (diffDays === 0) {
+    return `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+  }
+  if (diffDays === 1) return "Вчера";
+  if (dt.getFullYear() === now.getFullYear()) {
+    return `${dt.getDate()} ${MONTHS_RU[dt.getMonth()]}`;
+  }
+  return `${String(dt.getDate()).padStart(2, "0")}.${String(dt.getMonth() + 1).padStart(2, "0")}.${dt.getFullYear()}`;
 }
 function start() {
   if (!link) return errorScreen("Ссылка недоступна. Запросите новую ссылку у бота в личке.");
   screen("Шаг 1 из 2 · Вход", "Откройте настройку", `<p>Ссылка одноразовая. Если аккаунт уже подключён, сразу откроется выбор чатов.</p>
-    <form id="start"><p class="err" role="alert"></p><button>Открыть настройку</button></form>`);
+    <form id="start"><p class="err" role="alert"></p><button type="submit">Открыть настройку</button></form>`);
   busy(document.getElementById("start"), async () => {
-    const next = await api("/api/start", {token:link});
+    const next = await api("/api/start", { token: link });
     link = "";
     handle(next);
   });
@@ -120,6 +416,318 @@ function polling() {
     }
   }, 1500);
 }
+function renderChatsStep(state) {
+  const dialogs = (state.dialogs || [])
+    .filter(d => Number.isSafeInteger(d.id))
+    .map(d => ({
+      id: d.id,
+      title: String(d.title || d.id),
+      titleLower: String(d.title || d.id).toLocaleLowerCase("ru"),
+      chat_type: String(d.chat_type || "private"),
+      category: filterCategory(d.chat_type),
+      last_message_at: d.last_message_at || "",
+      ts: d.last_message_at ? (Date.parse(d.last_message_at) || -Infinity) : -Infinity,
+    }));
+  dialogs.sort((a, b) => b.ts - a.ts);
+
+  const existing = state.existing_permissions || {};
+  const rights = new Map();
+  for (const d of dialogs) {
+    const cur = existing[String(d.id)] || {};
+    rights.set(d.id, { read: Boolean(cur.read), write: Boolean(cur.write), download: Boolean(cur.download) });
+  }
+
+  let activeTab = "all"; // "all" | "permitted"
+  let activeFilter = "all"; // "all" | "private" | "group" | "channel" | "bot"
+  let searchQuery = "";
+  let renderedLimit = PAGE_SIZE;
+  const selectedIds = new Set();
+
+  const hasAnyRight = id => {
+    const r = rights.get(id);
+    return Boolean(r && (r.read || r.write || r.download));
+  };
+  const hasAllRights = id => {
+    const r = rights.get(id);
+    return Boolean(r && r.read && r.write && r.download);
+  };
+  const getFiltered = () => {
+    const q = searchQuery.trim().toLocaleLowerCase("ru");
+    return dialogs.filter(d => {
+      if (activeTab === "permitted" && !hasAnyRight(d.id)) return false;
+      if (activeFilter !== "all" && d.category !== activeFilter) return false;
+      if (q && !d.titleLower.includes(q)) return false;
+      return true;
+    });
+  };
+  const countPermitted = () => {
+    let n = 0;
+    for (const d of dialogs) if (hasAnyRight(d.id)) n++;
+    return n;
+  };
+
+  const truncNote = state.dialogs_truncated
+    ? `<p class="notice" role="note">Показаны последние ${esc(state.dialogs_limit || dialogs.length)} чатов (предел списка).</p>`
+    : "";
+
+  const filterButtonsHtml = FILTERS.map(f =>
+    `<button type="button" class="filter-btn" data-filter="${f.key}" aria-pressed="${f.key === "all" ? "true" : "false"}">${esc(f.label)}</button>`
+  ).join("");
+
+  screen("Шаг 2 из 2 · Доступ", "Выберите права по чатам", `
+    <p class="muted">Без отметок чат закрыт. Права действуют на весь чат, включая его темы.</p>
+    ${truncNote}
+    <div class="tabs" role="tablist" aria-label="Разделы списка чатов">
+      <button type="button" class="tab-btn" role="tab" id="tabAll" data-tab="all" aria-selected="true">Все чаты <span class="badge" id="badgeAll">${dialogs.length}</span></button>
+      <button type="button" class="tab-btn" role="tab" id="tabPermitted" data-tab="permitted" aria-selected="false">С доступом <span class="badge" id="badgePermitted">0</span></button>
+    </div>
+    <div class="controls">
+      <div class="search-wrap">
+        <input type="search" id="chatSearch" placeholder="Поиск по названию чата…" aria-label="Поиск по названию чата" autocomplete="off">
+      </div>
+      <div class="filters" role="group" aria-label="Фильтр по типу чата">${filterButtonsHtml}</div>
+    </div>
+    <div class="bulk-bar">
+      <label class="select-all-label">
+        <input type="checkbox" id="selectAll">
+        <span>Выбрать все</span>
+        <span class="selected-count" id="selectedCount"></span>
+      </label>
+      <div class="bulk-actions">
+        <button type="button" class="btn-secondary" id="bulkAllow" disabled>Разрешить всё выбранным</button>
+        <button type="button" class="btn-ghost" id="bulkClear" disabled>Снять права с выбранных</button>
+      </div>
+    </div>
+    <form id="save">
+      <div class="chats-list" id="chatsList" role="region" aria-label="Список чатов"></div>
+      <p class="err" role="alert"></p>
+      <div class="save-bar">
+        <span class="save-summary" id="saveSummary"></span>
+        <button type="submit" id="saveBtn">Сохранить права</button>
+      </div>
+    </form>
+  `);
+
+  const tabAll = document.getElementById("tabAll");
+  const tabPermitted = document.getElementById("tabPermitted");
+  const badgeAll = document.getElementById("badgeAll");
+  const badgePermitted = document.getElementById("badgePermitted");
+  const searchInput = document.getElementById("chatSearch");
+  const filterBtns = [...app.querySelectorAll(".filter-btn")];
+  const selectAllBox = document.getElementById("selectAll");
+  const selectedCountEl = document.getElementById("selectedCount");
+  const bulkAllowBtn = document.getElementById("bulkAllow");
+  const bulkClearBtn = document.getElementById("bulkClear");
+  const chatsList = document.getElementById("chatsList");
+  const saveSummary = document.getElementById("saveSummary");
+
+  function syncCountersAndBulk(visible) {
+    const permitted = countPermitted();
+    badgeAll.textContent = String(dialogs.length);
+    badgePermitted.textContent = String(permitted);
+    saveSummary.textContent = `С доступом: ${permitted} из ${dialogs.length}`;
+
+    const visibleIds = new Set(visible.map(d => d.id));
+    for (const id of [...selectedIds]) {
+      if (!visibleIds.has(id)) selectedIds.delete(id);
+    }
+    const sel = selectedIds.size;
+    const totalVis = visible.length;
+    selectAllBox.disabled = totalVis === 0;
+    selectAllBox.checked = totalVis > 0 && sel === totalVis;
+    selectAllBox.indeterminate = sel > 0 && sel < totalVis;
+    selectedCountEl.textContent = sel > 0 ? `(выбрано: ${sel})` : "";
+    bulkAllowBtn.disabled = sel === 0;
+    bulkClearBtn.disabled = sel === 0;
+  }
+
+  function renderRowHtml(d) {
+    const r = rights.get(d.id);
+    const allOn = r.read && r.write && r.download;
+    const anyOn = r.read || r.write || r.download;
+    const isSel = selectedIds.has(d.id);
+    const typeLabel = TYPE_LABELS[d.chat_type] || "Чат";
+    const dateText = formatDate(d.last_message_at);
+    return `<div class="chat-row${anyOn ? " has-access" : ""}${isSel ? " is-selected" : ""}" data-chat-id="${d.id}">
+      <div class="chat-head">
+        <label class="row-select-wrap" aria-label="Выбрать чат ${esc(d.title)}">
+          <input type="checkbox" class="row-select" data-select-id="${d.id}" ${isSel ? "checked" : ""}>
+        </label>
+        <span class="avatar" aria-hidden="true" style="background:${avatarColor(d.id)}">${esc(avatarLetter(d.title))}</span>
+        <div class="chat-meta">
+          <div class="chat-title-line">
+            <span class="chat-title" title="${esc(d.title)}">${esc(d.title)}</span>
+            ${dateText ? `<time class="chat-date" datetime="${esc(d.last_message_at)}">${esc(dateText)}</time>` : ""}
+          </div>
+          <div class="chat-sub">
+            <span class="chat-type">${esc(typeLabel)}</span>
+            ${anyOn ? '<span class="access-dot">Есть доступ</span>' : ""}
+          </div>
+        </div>
+      </div>
+      <div class="chat-rights">
+        <label class="flag-label"><input type="checkbox" data-id="${d.id}" data-flag="read" ${r.read ? "checked" : ""}>Читать</label>
+        <label class="flag-label"><input type="checkbox" data-id="${d.id}" data-flag="write" ${r.write ? "checked" : ""}>Писать</label>
+        <label class="flag-label"><input type="checkbox" data-id="${d.id}" data-flag="download" ${r.download ? "checked" : ""}>Скачивать файлы</label>
+        <button type="button" class="allow-all-btn" data-allow-all="${d.id}" aria-pressed="${allOn ? "true" : "false"}">Разрешить всё</button>
+      </div>
+    </div>`;
+  }
+
+  function renderList() {
+    const visible = getFiltered();
+    syncCountersAndBulk(visible);
+    if (visible.length === 0) {
+      const msg = dialogs.length === 0
+        ? "В этом аккаунте нет чатов для настройки."
+        : activeTab === "permitted" && countPermitted() === 0
+          ? "Пока нет чатов с доступом. Отметьте нужные чаты на вкладке «Все чаты»."
+          : "По этому фильтру чаты не найдены.";
+      chatsList.innerHTML = `<p class="empty-state">${esc(msg)}</p>`;
+      return;
+    }
+    const slice = visible.slice(0, renderedLimit);
+    const remaining = visible.length - slice.length;
+    const moreHtml = remaining > 0
+      ? `<div class="show-more-wrap"><button type="button" class="btn-secondary" id="showMoreBtn">Показать ещё (осталось ${remaining})</button></div>`
+      : "";
+    chatsList.innerHTML = slice.map(renderRowHtml).join("") + moreHtml;
+  }
+
+  function updateSingleRowDom(id) {
+    const row = chatsList.querySelector(`.chat-row[data-chat-id="${id}"]`);
+    if (!row) return;
+    const r = rights.get(id);
+    const anyOn = r.read || r.write || r.download;
+    const allOn = r.read && r.write && r.download;
+    row.classList.toggle("has-access", anyOn);
+    row.classList.toggle("is-selected", selectedIds.has(id));
+    for (const flag of ["read", "write", "download"]) {
+      const cb = row.querySelector(`input[data-flag="${flag}"]`);
+      if (cb) cb.checked = r[flag];
+    }
+    const btn = row.querySelector(`button[data-allow-all="${id}"]`);
+    if (btn) btn.setAttribute("aria-pressed", allOn ? "true" : "false");
+    const sub = row.querySelector(".chat-sub");
+    if (sub) {
+      const dot = sub.querySelector(".access-dot");
+      if (anyOn && !dot) sub.insertAdjacentHTML("beforeend", '<span class="access-dot">Есть доступ</span>');
+      else if (!anyOn && dot) dot.remove();
+    }
+  }
+
+  for (const btn of [tabAll, tabPermitted]) {
+    btn.addEventListener("click", () => {
+      const nextTab = btn.dataset.tab;
+      if (nextTab === activeTab) return;
+      activeTab = nextTab;
+      renderedLimit = PAGE_SIZE;
+      tabAll.setAttribute("aria-selected", activeTab === "all" ? "true" : "false");
+      tabPermitted.setAttribute("aria-selected", activeTab === "permitted" ? "true" : "false");
+      renderList();
+    });
+  }
+
+  for (const btn of filterBtns) {
+    btn.addEventListener("click", () => {
+      activeFilter = btn.dataset.filter;
+      renderedLimit = PAGE_SIZE;
+      for (const b of filterBtns) b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+      renderList();
+    });
+  }
+
+  searchInput.addEventListener("input", () => {
+    searchQuery = searchInput.value;
+    renderedLimit = PAGE_SIZE;
+    renderList();
+  });
+
+  selectAllBox.addEventListener("change", () => {
+    const visible = getFiltered();
+    if (selectAllBox.checked) {
+      for (const d of visible) selectedIds.add(d.id);
+    } else {
+      for (const d of visible) selectedIds.delete(d.id);
+    }
+    renderList();
+  });
+
+  bulkAllowBtn.addEventListener("click", () => {
+    for (const id of selectedIds) {
+      rights.set(id, { read: true, write: true, download: true });
+    }
+    renderList();
+  });
+
+  bulkClearBtn.addEventListener("click", () => {
+    for (const id of selectedIds) {
+      rights.set(id, { read: false, write: false, download: false });
+    }
+    renderList();
+  });
+
+  chatsList.addEventListener("change", event => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (target.dataset.selectId !== undefined) {
+      const id = Number(target.dataset.selectId);
+      if (target.checked) selectedIds.add(id);
+      else selectedIds.delete(id);
+      updateSingleRowDom(id);
+      syncCountersAndBulk(getFiltered());
+      return;
+    }
+    if (target.dataset.id !== undefined && target.dataset.flag) {
+      const id = Number(target.dataset.id);
+      const r = rights.get(id);
+      if (!r) return;
+      r[target.dataset.flag] = target.checked;
+      if (activeTab === "permitted" && !hasAnyRight(id)) {
+        renderList();
+      } else {
+        updateSingleRowDom(id);
+        syncCountersAndBulk(getFiltered());
+      }
+    }
+  });
+
+  chatsList.addEventListener("click", event => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const allowBtn = target.closest("button[data-allow-all]");
+    if (allowBtn) {
+      const id = Number(allowBtn.dataset.allowAll);
+      const nextVal = !hasAllRights(id);
+      rights.set(id, { read: nextVal, write: nextVal, download: nextVal });
+      if (activeTab === "permitted" && !nextVal) {
+        renderList();
+      } else {
+        updateSingleRowDom(id);
+        syncCountersAndBulk(getFiltered());
+      }
+      return;
+    }
+    if (target.id === "showMoreBtn") {
+      renderedLimit += PAGE_SIZE;
+      renderList();
+    }
+  });
+
+  renderList();
+
+  busy(document.getElementById("save"), async () => {
+    const permissions = [];
+    for (const d of dialogs) {
+      const r = rights.get(d.id);
+      if (r && (r.read || r.write || r.download)) {
+        permissions.push({ chat_id: d.id, read: r.read, write: r.write, download: r.download });
+      }
+    }
+    await api("/api/save-permissions", { permissions });
+    handle({ phase: "done" });
+  });
+}
 function handle(state) {
   clearTimeout(pollTimer);
   phase = state.phase;
@@ -132,36 +740,17 @@ function handle(state) {
   } else if (phase === "2fa") {
     screen("Шаг 1 из 2 · Вход", "Введите облачный пароль", `<p>Telegram запросил пароль двухэтапной защиты.</p>
       <form id="password"><p class="err" role="alert"></p><label for="pw">Облачный пароль Telegram</label>
-      <input id="pw" type="password" autocomplete="current-password" required><button>Продолжить</button></form>`);
+      <input id="pw" type="password" autocomplete="current-password" required><button type="submit">Продолжить</button></form>`);
     const field = document.getElementById("pw");
     field.focus();
     busy(document.getElementById("password"), async () => {
       const password = field.value;
       field.value = "";
-      try { handle(await api("/api/2fa", {password})); }
+      try { handle(await api("/api/2fa", { password })); }
       catch (e) { field.focus(); throw e; }
     });
   } else if (phase === "chats") {
-    const existing = state.existing_permissions || {};
-    const names = {read:"Читать",write:"Писать",download:"Скачивать файлы"};
-    const rows = (state.dialogs || []).filter(d => Number.isSafeInteger(d.id)).map(d => {
-      const current = existing[String(d.id)] || {};
-      return `<fieldset><legend>${esc(d.title)}</legend><div class="flags">${Object.entries(names).map(([flag,label]) =>
-        `<label><input type="checkbox" data-id="${d.id}" data-flag="${flag}" ${current[flag] ? "checked" : ""}>${label}</label>`).join("")}</div></fieldset>`;
-    }).join("");
-    screen("Шаг 2 из 2 · Доступ", "Выберите права по чатам", `<p>Без отметок чат закрыт. Права действуют на весь чат, включая его темы.</p>
-      <form id="save"><div class="chats">${rows || '<p class="muted">В этом аккаунте нет чатов для настройки.</p>'}</div>
-      <p class="err" role="alert"></p><button>Сохранить права</button></form>`);
-    busy(document.getElementById("save"), async () => {
-      const permissions = new Map();
-      for (const box of app.querySelectorAll("input[type=checkbox]:checked")) {
-        const chat_id = Number(box.dataset.id);
-        if (!permissions.has(chat_id)) permissions.set(chat_id,{chat_id,read:false,write:false,download:false});
-        permissions.get(chat_id)[box.dataset.flag] = true;
-      }
-      await api("/api/save-permissions", {permissions:[...permissions.values()]});
-      handle({phase:"done"});
-    });
+    renderChatsStep(state);
   } else if (phase === "done") {
     screen("", "Telegram настроен", "<p>Права сохранены. Вернитесь в личку с ботом — эту страницу можно закрыть.</p>", "Подключение сохранено");
   } else errorScreen(state.error || "Запросите новую ссылку у бота.");

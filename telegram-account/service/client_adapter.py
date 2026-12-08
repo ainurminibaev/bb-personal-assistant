@@ -18,8 +18,9 @@ class TgUser:
 class TgDialog:
     id: int
     title: str
-    chat_type: str  # "private" | "group" | "supergroup" | "channel" | "forum"
+    chat_type: str  # "private" | "group" | "supergroup" | "channel" | "forum" | "bot"
     username: str = ""
+    last_message_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ class TelegramClientProtocol(Protocol):
     def export_session(self) -> str: ...
     async def qr_login(self) -> TgQrLoginHandle: ...
     async def sign_in_password(self, password: str) -> TgUser: ...
-    async def list_dialogs(self, limit: int = 200) -> list[TgDialog]: ...
+    async def list_dialogs(self, limit: int | None = 200) -> list[TgDialog]: ...
     async def list_topics(self, chat_id: int, limit: int = 100) -> list[TgTopic]: ...
     async def iter_messages(
         self,
@@ -195,7 +196,7 @@ class TelethonAdapter:
             username=getattr(user, "username", "") or "",
         )
 
-    async def list_dialogs(self, limit: int = 200) -> list[TgDialog]:
+    async def list_dialogs(self, limit: int | None = 200) -> list[TgDialog]:
         result: list[TgDialog] = []
         async for dialog in self._client.iter_dialogs(limit=limit):
             entity = dialog.entity
@@ -207,13 +208,21 @@ class TelethonAdapter:
                 ctype = "supergroup"
             elif dialog.is_group:
                 ctype = "group"
+            elif getattr(entity, "bot", False):
+                ctype = "bot"
             else:
                 ctype = "private"
+            msg_date = getattr(dialog, "date", None)
+            if msg_date is None:
+                msg = getattr(dialog, "message", None)
+                msg_date = getattr(msg, "date", None) if msg is not None else None
+            last_iso = msg_date.isoformat() if msg_date is not None else ""
             result.append(TgDialog(
                 id=int(dialog.id),
                 title=str(dialog.name or dialog.id),
                 chat_type=ctype,
                 username=getattr(entity, "username", "") or "",
+                last_message_at=last_iso,
             ))
         return result
 

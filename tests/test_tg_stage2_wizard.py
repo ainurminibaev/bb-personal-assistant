@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime, timezone
 import http.client
 import json
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,7 +20,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from fake_tg_client import FakeTelegramBackend  # noqa: E402
 from service.audit import AuditLogger  # noqa: E402
-from service.client_adapter import TgDialog, TgUser  # noqa: E402
+from service.client_adapter import TelethonAdapter, TgDialog, TgUser  # noqa: E402
 from service.crypto_store import EncryptedConnectionStore, generate_key_file  # noqa: E402
 from service.models import ChatPermissions, ConnectionRecord, ServiceError, TrustedCaller  # noqa: E402
 from service.unix_server import TelegramIntegrationDispatcher  # noqa: E402
@@ -266,6 +268,158 @@ class Stage2WizardTests(unittest.TestCase):
         updated = self.store.load("personal", DEMO_USER)
         self.assertIsNotNone(updated)
         self.assertTrue(updated.get_chat_permissions(-100501).write)
+
+    def test_dialogs_include_last_message_at_sorted_newest_first_and_truncation(self) -> None:
+        DEMO_USER = 10002
+        dialogs = [
+            TgDialog(id=-100201, title="Old Group", chat_type="group", last_message_at="2026-01-10T08:00:00+00:00"),
+            TgDialog(id=100202, title="No Date Bot", chat_type="bot", last_message_at=""),
+            TgDialog(id=-100203, title="Newest Channel", chat_type="channel", last_message_at="2026-12-08T09:30:00+00:00"),
+            TgDialog(id=100204, title="Mid Private", chat_type="private", last_message_at="2026-12-07T15:00:00Z"),
+        ]
+        self.backend.add_account("sess_10002", TgUser(id=DEMO_USER, first_name="AlexDemo"), dialogs=dialogs)
+        self.store.save(ConnectionRecord(
+            connection_id=f"personal-{DEMO_USER}",
+            mode="personal",
+            owner_user_id=DEMO_USER,
+            telegram_user_id=DEMO_USER,
+            session_string="sess_10002",
+            permissions={},
+        ))
+
+        async def scenario() -> None:
+            wizard = self._make_wizard()
+            start = await wizard.start_connect(make_caller(DEMO_USER), {"mode": "personal"})
+            tok = start["url"].split("#", 1)[1]
+            _, state = await wizard.start_session(tok)
+            self.assertEqual(state["phase"], "chats")
+            self.assertFalse(state["dialogs_truncated"])
+            self.assertEqual([d["id"] for d in state["dialogs"]], [-100203, 100204, -100201, 100202])
+            self.assertEqual(state["dialogs"][0]["last_message_at"], "2026-12-08T09:30:00+00:00")
+            self.assertEqual(state["dialogs"][3]["chat_type"], "bot")
+
+            # Truncation detection when account has more dialogs than dialog_limit
+            limited_wizard = WizardManager(
+                store=self.store,
+                audit=self.audit,
+                client_factory=self.backend.factory,
+                public_origin="https://setup.example.test",
+                clock=lambda: self.now[0],
+                dialog_limit=3,
+            )
+            start2 = await limited_wizard.start_connect(make_caller(DEMO_USER), {"mode": "personal"})
+            tok2 = start2["url"].split("#", 1)[1]
+            _, state2 = await limited_wizard.start_session(tok2)
+            self.assertTrue(state2["dialogs_truncated"])
+            self.assertEqual(state2["dialogs_limit"], 3)
+            self.assertEqual(len(state2["dialogs"]), 3)
+
+        asyncio.run(scenario())
+
+    def test_mass_save_over_200_dialogs_over_http_and_rejects_unknown_ids(self) -> None:
+        DEMO_USER = 10003
+        total = 250
+        dialogs = [
+            TgDialog(
+                id=-100000 - i if i % 2 == 0 else 20000 + i,
+                title=f"Demo Chat {i}",
+                chat_type=["private", "group", "channel", "bot", "forum"][i % 5],
+                last_message_at=f"2026-12-08T{i % 24:02d}:{i % 60:02d}:00+00:00",
+            )
+            for i in range(1, total + 1)
+        ]
+        self.backend.add_account("sess_10003", TgUser(id=DEMO_USER, first_name="MassDemo"), dialogs=dialogs)
+        self.store.save(ConnectionRecord(
+            connection_id=f"personal-{DEMO_USER}",
+            mode="personal",
+            owner_user_id=DEMO_USER,
+            telegram_user_id=DEMO_USER,
+            session_string="sess_10003",
+            permissions={},
+        ))
+        wizard = self._make_wizard()
+
+        async def scenario() -> None:
+            http_srv = WizardHttpServer(wizard)
+            port = await http_srv.start()
+            try:
+                start = await wizard.start_connect(make_caller(DEMO_USER), {"mode": "personal"})
+                tok = start["url"].split("#", 1)[1]
+                status, hdrs, raw = await asyncio.to_thread(http_req, port, "POST", "/api/start", {"token": tok})
+                self.assertEqual(status, 200)
+                sid_cookie = hdrs["set-cookie"].split(";", 1)[0]
+                body = json.loads(raw)["result"]
+                self.assertEqual(len(body["dialogs"]), total)
+                self.assertFalse(body["dialogs_truncated"])
+
+                payload = [
+                    {"chat_id": d["id"], "read": True, "write": True, "download": True}
+                    for d in body["dialogs"]
+                ]
+                # Inject an unknown chat ID (must be ignored by server)
+                payload.append({"chat_id": -100999, "read": True, "write": True, "download": True})
+                status, _, raw_save = await asyncio.to_thread(
+                    http_req, port, "POST", "/api/save-permissions", {"permissions": payload}, sid_cookie
+                )
+                self.assertEqual(status, 200)
+                saved = json.loads(raw_save)["result"]
+                self.assertTrue(saved["saved"])
+                self.assertEqual(saved["permitted_chats"], total)
+            finally:
+                await http_srv.stop()
+
+        asyncio.run(scenario())
+
+        rec = self.store.load("personal", DEMO_USER)
+        self.assertIsNotNone(rec)
+        self.assertEqual(len(rec.permissions), total)
+        self.assertFalse(rec.get_chat_permissions(-100999).read)
+
+    def test_telethon_adapter_list_dialogs_detects_bot_and_last_message_at(self) -> None:
+        dt_bot = datetime(2026, 12, 8, 10, 15, 0, tzinfo=timezone.utc)
+        dt_priv = datetime(2026, 12, 7, 9, 0, 0, tzinfo=timezone.utc)
+        fake_dialogs = [
+            SimpleNamespace(id=30001, name="HelperBot", is_group=False, entity=SimpleNamespace(bot=True, username="helper_bot"), date=dt_bot, message=None),
+            SimpleNamespace(id=30002, name="Alice", is_group=False, entity=SimpleNamespace(bot=False, username="alice"), date=None, message=SimpleNamespace(date=dt_priv)),
+            SimpleNamespace(id=-100303, name="News", is_group=False, entity=SimpleNamespace(broadcast=True, username="news"), date=None, message=None),
+            SimpleNamespace(id=-100304, name="Topics", is_group=True, entity=SimpleNamespace(forum=True, megagroup=True), date=dt_bot, message=None),
+        ]
+
+        class _StubClient:
+            async def iter_dialogs(self, limit=None):
+                for item in (fake_dialogs if limit is None else fake_dialogs[:limit]):
+                    yield item
+
+        adapter = object.__new__(TelethonAdapter)
+        adapter._client = _StubClient()
+        result = asyncio.run(adapter.list_dialogs(limit=10))
+        self.assertEqual([(d.id, d.chat_type, d.last_message_at) for d in result], [
+            (30001, "bot", dt_bot.isoformat()),
+            (30002, "private", dt_priv.isoformat()),
+            (-100303, "channel", ""),
+            (-100304, "forum", dt_bot.isoformat()),
+        ])
+
+    def test_wizard_html_has_filters_tabs_bulk_controls_and_no_external_assets(self) -> None:
+        html = (ROOT / "telegram-account" / "service" / "wizard.html").read_text(encoding="utf-8")
+        for token in (
+            "Все чаты",
+            "С доступом",
+            "Лички",
+            "Группы",
+            "Каналы",
+            "Боты",
+            "Поиск по названию",
+            "Разрешить всё",
+            "Выбрать все",
+            "Разрешить всё выбранным",
+            "Снять права с выбранных",
+            "Сохранить права",
+            "dialogs_truncated",
+        ):
+            self.assertIn(token, html)
+        self.assertNotIn("<script src=", html.lower())
+        self.assertNotIn("<link ", html.lower())
 
 
 if __name__ == "__main__":

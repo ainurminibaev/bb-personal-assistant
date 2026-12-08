@@ -114,11 +114,12 @@ class FakeTelegramClient:
         self._pending_2fa_user = None
         return user
 
-    async def list_dialogs(self, limit: int = 200) -> list[TgDialog]:
+    async def list_dialogs(self, limit: int | None = 200) -> list[TgDialog]:
         me = await self.get_me()
         if me is None:
             raise SessionRevokedError("Not authorized.")
-        return list(self.backend.dialogs.get(me.id, []))[:limit]
+        dialogs = list(self.backend.dialogs.get(me.id, []))
+        return dialogs if limit is None else dialogs[:limit]
 
     async def list_topics(self, chat_id: int, limit: int = 100) -> list[TgTopic]:
         return list(self.backend.topics.get(chat_id, []))[:limit]
