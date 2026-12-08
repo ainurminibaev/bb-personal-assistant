@@ -12,7 +12,6 @@ import os
 import pwd
 import socket
 import runpy
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -71,12 +70,24 @@ def create_user(cleanup, name):
     return pwd.getpwnam(name).pw_uid
 
 
-def probe(root, runtime, prefix, cleanup):
-    release = root / "runtime"
-    release.mkdir()
-    shutil.copytree(runtime, release / "venv", symlinks=True)
-    shutil.copytree(REPO / "telegram-account/service", release / "service", ignore=shutil.ignore_patterns("__pycache__"))
+def probe(root, prefix, cleanup):
+    releases = root / "runtime"
+    INSTALLER["directory"](releases, 0o755)
+    release = INSTALLER["install_runtime"](releases)
+    venv = release / "venv"
+    assert venv.stat().st_mode & 0o777 == 0o755
+    assert (venv / "bin").stat().st_mode & 0o777 == 0o755
+    print("Fresh installer runtime with umask 077: venv and bin are 0755", flush=True)
+    # Model a v0.4.16 runtime that remained closed after publishing its ready marker.
+    venv.chmod(0o700)
+    (venv / "bin").chmod(0o700)
+    (venv / "pyvenv.cfg").chmod(0o600)
+    assert INSTALLER["install_runtime"](releases) == release
+    assert (venv / "pyvenv.cfg").stat().st_mode & 0o777 == 0o644
+    print("Existing ready runtime repaired with umask 077", flush=True)
     client_dir = root / "client"
+    client_dir.mkdir()
+    client_dir.chmod(0o755)
     status = root / "vallis-tg-status"
     write(status, (REPO / "deploy/telegram-integration/vallis-tg-status").read_text().replace(
         'Path("/etc/vallis-integrations-clients")', f'Path("{client_dir}")'))
@@ -107,6 +118,8 @@ def probe(root, runtime, prefix, cleanup):
                     .replace("vallis-integrations/telegram-instances/%i", f"{root.name}/%i")
                     .replace("/run/vallis-integrations/", f"{root}/")
                     .replace(f"/etc/{root.name}/%i/", f"{root}/private/%i/"))
+            if "[Service]" in text and "[Install]" in text:
+                text = text.replace("[Service]\n", "[Service]\nNice=10\nMemoryMax=512M\n")
             units[target] = text
         entries.append((name, uid, service_uid, rpc, state / "shared.enc", key, app, port))
 
@@ -170,15 +183,16 @@ def probe(root, runtime, prefix, cleanup):
 
 
 def main():
-    if not sys.platform.startswith("linux") or os.geteuid() != 0 or sys.prefix == sys.base_prefix:
-        raise SystemExit("Run as root under systemd with a virtualenv containing the service requirements.")
+    if not sys.platform.startswith("linux") or os.geteuid() != 0:
+        raise SystemExit("Run as root under systemd with system Python and python3-venv installed.")
+    os.umask(0o077)
     # /run is often noexec (the cryptography extension needs an executable filesystem).
     with tempfile.TemporaryDirectory(prefix="vtg-probe-", dir="/var/lib") as directory:
         root = Path(directory)
         root.chmod(0o755)
         print(f"Temporary systemd probe: {root.name}", flush=True)
         with ExitStack() as cleanup:
-            probe(root, Path(sys.prefix), root.name, cleanup)
+            probe(root, root.name, cleanup)
     print("Temporary files and test system accounts removed; no enabled units created.")
 
 

@@ -80,6 +80,12 @@ class TelegramSetupTest(unittest.TestCase):
         elif cmd[-1].endswith("/telegram-app.env"):
             # Run the actual credential parsers, with only fictitious credentials.
             subprocess.run([sys.executable, *cmd[1:]], check=True, **kwargs)
+        elif cmd[1:4] == ("-I", "-m", "venv"):
+            venv = Path(cmd[-1])
+            (venv / "bin").mkdir(parents=True)
+            (venv / "bin/python").symlink_to(sys.executable)
+            (venv / "bin/tool").touch(mode=0o700)
+            (venv / "pyvenv.cfg").touch()
 
     def setup(self, host="https://telegram.example.org", *, instance=None, user="example-bb"):
         args = ["--bb-user", user, "--public-origin", host]
@@ -221,6 +227,31 @@ class TelegramSetupTest(unittest.TestCase):
         self.assertEqual(self.setup("https://next.example.org"), 0)
         self.assertIn(("try-restart", installer.SERVICE), self.calls)
         self.assertIn("VALLIS_TG_PUBLIC_ORIGIN=https://next.example.org", (self.config / "telegram-wizard.env").read_text())
+
+    def test_umask_077_repairs_runtime_without_opening_private_files(self):
+        old_mask = os.umask(0o077)
+        self.addCleanup(os.umask, old_mask)
+        self.assertEqual(self.setup(), 1)
+        self.supply_app_credentials()
+        release, = (self.host / "opt/vallis-integrations/telegram-releases").iterdir()
+        venv = release / "venv"
+        private_link_target = self.config / "keep-private"
+        private_link_target.touch(mode=0o600)
+        (venv / "fixture-link").symlink_to(private_link_target)
+        for repair in (False, True):
+            if repair:
+                for path, mode in ((venv, 0o700), (venv / "bin", 0o700),
+                                   (venv / "bin/tool", 0o700), (venv / "pyvenv.cfg", 0o600)):
+                    path.chmod(mode)
+                self.calls.clear()
+                self.assertEqual(self.setup(), 0)
+                self.assertFalse(any("pip" in c or "venv" in c for c in self.calls))
+            for path, mode in ((venv, 0o755), (venv / "bin", 0o755),
+                               (venv / "bin/tool", 0o755), (venv / "pyvenv.cfg", 0o644),
+                               (private_link_target, 0o600), (self.key, 0o600), (self.app, 0o600),
+                               (self.config, 0o700), (self.data, 0o700)):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
+            self.assertTrue((venv / "bin/python").is_symlink())
 
     def test_generated_service_delivers_both_credentials_to_loaders(self):
         self.assertEqual(self.setup(), 1)

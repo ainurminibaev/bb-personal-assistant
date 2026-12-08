@@ -118,6 +118,27 @@ def service_account(name):
     return account
 
 
+def runtime_permissions(path):
+    """Make the root-owned, code-only venv usable by the unprivileged services."""
+    directory(path, 0o755)
+    for entry in path.iterdir():
+        st = entry.lstat()
+        is_link = stat.S_ISLNK(st.st_mode)
+        if (st.st_uid, st.st_gid) != ROOT_OWNER or (not is_link and st.st_mode & 0o022):
+            raise SetupError(f"Expected a root-owned runtime entry not writable by others at {entry}.")
+        if stat.S_ISDIR(st.st_mode):
+            runtime_permissions(entry)
+        elif is_link:
+            # Leave the permissions of the system interpreter and lib64 targets alone.
+            continue
+        elif stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+            mode = 0o755 if st.st_mode & stat.S_IXUSR else 0o644
+            if stat.S_IMODE(st.st_mode) != mode:
+                entry.chmod(mode)
+        else:
+            raise SetupError(f"Unexpected entry in the Python runtime at {entry}.")
+
+
 def install_runtime(root):
     source = PACKAGE / "telegram-account" / "service"
     files = {p.name: p.read_bytes() for p in sorted(source.iterdir()) if p.suffix in {".py", ".html", ".txt"}}
@@ -126,14 +147,16 @@ def install_runtime(root):
         digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
     release = root / digest.hexdigest()[:20]
     directory(release, 0o755)
+    venv = release / "venv"
     if regular(release / ".ready"):
+        # Older installers could mark a runtime ready while leaving it root-only.
+        runtime_permissions(venv)
         return release
     try:
         code = release / "service"
         directory(code, 0o755)
         for name, data in files.items():
             write(code / name, data, 0o644)
-        venv = release / "venv"
         python = venv / "bin/python"
         try:
             run(sys.executable, "-I", "-m", "venv", "--clear", venv)
@@ -145,6 +168,7 @@ def install_runtime(root):
                "--require-hashes", "--only-binary=:all:")
         run(*pip, "-r", code / "requirements-build.txt", env=env)
         run(*pip, "--no-build-isolation", "--no-binary=pyaes", "-r", code / "requirements.txt", env=env)
+        runtime_permissions(venv)
         run(python, "-EsB", "-c", "import service.main, telethon, qrcode", cwd=release, env=env)
         write(release / ".ready", b"verified\n", 0o644)
     except (OSError, SetupError, subprocess.CalledProcessError):
