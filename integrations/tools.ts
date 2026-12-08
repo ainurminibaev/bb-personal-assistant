@@ -18,7 +18,7 @@ export type ToolRegistrar = {
     name: string;
     description: string;
     parameters: z.ZodTypeAny;
-    execute: (args: Record<string, unknown>, ctx: { threadId?: string }) => Promise<string>;
+    execute: (args: Record<string, unknown>, ctx: { threadId?: string; signal?: AbortSignal }) => Promise<string>;
   }): void;
 };
 
