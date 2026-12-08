@@ -197,12 +197,12 @@ class WizardManager:
     def _get_unconsumed_session(self, link_token: str) -> SetupSession:
         self._cleanup_expired()
         if not link_token or not isinstance(link_token, str):
-            raise ServiceError("invalid_link", "Ссылка недействительна или устарела.")
+            raise ServiceError("invalid_link", "Ссылка недействительна или устарела. Запросите новую ссылку у бота в личке.")
         sess = self._by_token.get(link_token)
         if sess is None or self.clock() > sess.expires_at:
-            raise ServiceError("link_expired", "Срок действия ссылки истёк.")
+            raise ServiceError("link_expired", "Срок действия ссылки истёк. Запросите новую ссылку у бота в личке.")
         if sess.link_consumed:
-            raise ServiceError("link_used", "Ссылка уже использована. Запросите новую у бота.")
+            raise ServiceError("link_used", "Ссылка уже использована. Запросите новую ссылку у бота в личке.")
         return sess
 
     async def start_session(self, link_token: str) -> tuple[str, dict[str, Any]]:
@@ -280,10 +280,34 @@ class WizardManager:
             return
 
         sess.signed_in_user = user
+        now_ts = int(self.clock())
+        conn_id = connection_id_for(sess.mode, sess.requester_telegram_id)
+        existing = self.store.load_by_id(conn_id)
+        preserved_permissions = dict(existing.permissions) if existing else {}
+        next_version = (existing.version + 1) if existing else 1
+        record = ConnectionRecord(
+            connection_id=conn_id,
+            mode=sess.mode,
+            owner_user_id=sess.requester_telegram_id,
+            telegram_user_id=user.id,
+            session_string=sess.client.export_session(),
+            permissions=preserved_permissions,
+            version=next_version,
+            created_at=existing.created_at if existing else now_ts,
+            updated_at=now_ts,
+        )
+        self.store.save(record)
+        sess.existing_permissions = {cid: p.to_dict() for cid, p in preserved_permissions.items()}
         sess.dialogs, sess.dialogs_truncated = await self._load_sorted_dialogs(sess.client)
         sess.qr_data_url = ""
         sess.phase = "chats"
-        self.audit.record(actor_user_id=sess.requester_telegram_id, mode=sess.mode, action="wizard_signin", outcome="ok")
+        self.audit.record(
+            actor_user_id=sess.requester_telegram_id,
+            mode=sess.mode,
+            connection_id=conn_id,
+            action="wizard_signin",
+            outcome="ok",
+        )
 
     async def _await_qr_completion(self, sess: SetupSession, wait_fn: Callable[[float], Awaitable[TgUser]]) -> None:
         try:

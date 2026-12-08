@@ -416,10 +416,121 @@ class Stage2WizardTests(unittest.TestCase):
             "Снять права с выбранных",
             "Сохранить права",
             "dialogs_truncated",
+            "Напишите боту в личке",
         ):
             self.assertIn(token, html)
         self.assertNotIn("<script src=", html.lower())
         self.assertNotIn("<link ", html.lower())
+
+    def test_qr_signin_persists_immediately_default_deny_and_survives_restart(self) -> None:
+        DEMO_USER = 10004
+        DEMO_SESSION = "persisted_qr_session_10004"
+        dialogs = [
+            TgDialog(id=-100411, title="Alpha Team", chat_type="group", last_message_at="2026-12-08T08:00:00+00:00"),
+            TgDialog(id=20412, title="Bob Demo", chat_type="private", last_message_at="2026-12-08T09:00:00+00:00"),
+        ]
+        self.backend.dialogs[DEMO_USER] = dialogs
+        self.backend.add_account(DEMO_SESSION, TgUser(id=DEMO_USER, first_name="PersistDemo"), dialogs=dialogs)
+        self.backend.qr_outcome = {
+            "require_2fa": False,
+            "user": TgUser(id=DEMO_USER, first_name="PersistDemo"),
+            "session_string": DEMO_SESSION,
+            "qr_url": "tg://login?token=demo-persist-qr",
+        }
+        wizard1 = self._make_wizard()
+        dispatcher1 = TelegramIntegrationDispatcher(
+            store=self.store,
+            audit=self.audit,
+            client_factory=self.backend.factory,
+            wizard=wizard1,
+        )
+
+        async def scenario() -> None:
+            # 1. Start QR login and complete QR without calling save_permissions
+            start1 = await wizard1.start_connect(make_caller(DEMO_USER), {"mode": "personal"})
+            tok1 = start1["url"].split("#", 1)[1]
+            sid1, st1 = await wizard1.start_session(tok1)
+            self.assertEqual(st1["phase"], "qr")
+            await asyncio.sleep(0.05)
+            st1_after = await wizard1.get_state(sid1)
+            self.assertEqual(st1_after["phase"], "chats")
+            self.assertEqual(st1_after["existing_permissions"], {})
+
+            # 2. Immediately saved in store with empty permissions (strict default-deny)
+            rec = self.store.load("personal", DEMO_USER)
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec.session_string, DEMO_SESSION)
+            self.assertEqual(rec.permissions, {})
+            self.assertEqual(rec.version, 1)
+
+            # 3. Dispatcher status reports connected with 0 permitted chats
+            status_res = await dispatcher1.dispatch_raw({
+                "action": "status",
+                "caller": {
+                    "threadId": f"thr_{DEMO_USER}", "rootThreadId": f"thr_{DEMO_USER}",
+                    "chatKind": "person", "chatId": DEMO_USER, "topicId": 0,
+                    "telegramUserId": DEMO_USER, "isOwner": False, "isAdmin": False, "hasBotAccess": True,
+                },
+                "params": {"mode": "personal"},
+            })
+            self.assertTrue(status_res["ok"])
+            personal_status = status_res["result"]["connections"]["personal"]
+            self.assertEqual(personal_status["state"], "active")
+            self.assertEqual(personal_status["chats"], [])
+
+            # 4. Simulate service restart with a brand-new WizardManager: new link opens chats directly without QR!
+            wizard2 = self._make_wizard()
+            start2 = await wizard2.start_connect(make_caller(DEMO_USER), {"mode": "personal"})
+            tok2 = start2["url"].split("#", 1)[1]
+            sid2, st2 = await wizard2.start_session(tok2)
+            self.assertEqual(st2["phase"], "chats")
+            self.assertEqual(len(st2["dialogs"]), 2)
+
+            # 5. Saving permissions increments version cleanly and preserves created_at
+            self.now[0] += 30
+            saved = await wizard2.save_permissions(sid2, [{"chat_id": -100411, "read": True, "write": False, "download": False}])
+            self.assertTrue(saved["saved"])
+            rec2 = self.store.load("personal", DEMO_USER)
+            self.assertIsNotNone(rec2)
+            self.assertEqual(rec2.version, 2)
+            self.assertEqual(rec2.created_at, rec.created_at)
+            self.assertTrue(rec2.get_chat_permissions(-100411).read)
+            self.assertFalse(rec2.get_chat_permissions(20412).read)
+
+        asyncio.run(scenario())
+
+    def test_link_error_messages_include_bot_dm_hint(self) -> None:
+        DEMO_USER = 10005
+        wizard = self._make_wizard()
+
+        async def scenario() -> None:
+            # invalid_link
+            with self.assertRaises(ServiceError) as ctx_inv:
+                await wizard.start_session("")
+            self.assertEqual(ctx_inv.exception.code, "invalid_link")
+            self.assertIn("Запросите новую ссылку у бота в личке", ctx_inv.exception.message)
+
+            # link_expired (unknown or expired token)
+            with self.assertRaises(ServiceError) as ctx_exp:
+                await wizard.start_session("nonexistent-expired-token")
+            self.assertEqual(ctx_exp.exception.code, "link_expired")
+            self.assertIn("Запросите новую ссылку у бота в личке", ctx_exp.exception.message)
+
+            # link_used
+            self.backend.qr_outcome = {
+                "require_2fa": False,
+                "user": TgUser(id=DEMO_USER, first_name="UsedDemo"),
+                "session_string": "sess_used_10005",
+            }
+            start = await wizard.start_connect(make_caller(DEMO_USER), {"mode": "personal"})
+            tok = start["url"].split("#", 1)[1]
+            await wizard.start_session(tok)
+            with self.assertRaises(ServiceError) as ctx_used:
+                await wizard.start_session(tok)
+            self.assertEqual(ctx_used.exception.code, "link_used")
+            self.assertIn("Запросите новую ссылку у бота в личке", ctx_used.exception.message)
+
+        asyncio.run(scenario())
 
 
 if __name__ == "__main__":

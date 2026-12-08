@@ -383,20 +383,27 @@ function formatDate(iso) {
   }
   return `${String(dt.getDate()).padStart(2, "0")}.${String(dt.getMonth() + 1).padStart(2, "0")}.${dt.getFullYear()}`;
 }
+const LINK_HINT = "Напишите боту в личке, например «Настрой права Telegram» или «Подключи мой Telegram» — он пришлёт свежую одноразовую ссылку.";
+
 function start() {
   if (!link) return errorScreen("Ссылка недоступна. Запросите новую ссылку у бота в личке.");
   screen("Шаг 1 из 2 · Вход", "Откройте настройку", `<p>Ссылка одноразовая. Если аккаунт уже подключён, сразу откроется выбор чатов.</p>
     <form id="start"><p class="err" role="alert"></p><button type="submit">Открыть настройку</button></form>`);
   busy(document.getElementById("start"), async () => {
-    const next = await api("/api/start", { token: link });
-    link = "";
-    handle(next);
+    try {
+      const next = await api("/api/start", { token: link });
+      link = "";
+      handle(next);
+    } catch (e) {
+      link = "";
+      errorScreen(errorMessage(e));
+    }
   });
 }
-function errorScreen(message) {
+function errorScreen(message, hint = LINK_HINT) {
   phase = "error";
   clearTimeout(pollTimer);
-  screen("", "Не удалось подключиться", `<p class="err" role="alert">${esc(message)}</p>`);
+  screen("", "Не удалось подключиться", `<p class="err" role="alert">${esc(message)}</p>${hint ? `<p class="instruction">${esc(hint)}</p>` : ""}`);
 }
 function polling() {
   pollTimer = setTimeout(async () => {
@@ -755,8 +762,14 @@ function handle(state) {
     screen("", "Telegram настроен", "<p>Права сохранены. Вернитесь в личку с ботом — эту страницу можно закрыть.</p>", "Подключение сохранено");
   } else errorScreen(state.error || "Запросите новую ссылку у бота.");
 }
-if (link) start();
-else api("/api/state").then(handle).catch(() => start());
+api("/api/state").then(state => {
+  if (state && ["qr", "2fa", "chats", "done"].includes(state.phase)) {
+    link = "";
+    handle(state);
+  } else {
+    start();
+  }
+}).catch(() => start());
 </script>
 </body>
 </html>
