@@ -1,0 +1,34 @@
+# Managed by setup.py telegram-integration.
+[Unit]
+Description=Vallis Telegram integration service
+Requires=vallis-tg@%i.socket
+After=network-online.target vallis-tg@%i.socket
+
+[Service]
+Type=simple
+User=vallis-tg-%i
+Group=vallis-tg-%i
+Environment=VALLIS_TG_STATE=/var/lib/vallis-integrations/telegram-instances/%i
+Environment=VALLIS_TG_SOCKET=/run/vallis-integrations/telegram-%i.sock
+Environment=VALLIS_TG_REQUIRE_ACTIVATION=1
+EnvironmentFile=/etc/vallis-integrations/telegram-instances/%i/telegram-wizard.env
+LoadCredential=telegram.key:/etc/vallis-integrations/telegram-instances/%i/telegram.key
+LoadCredential=telegram-app.env:/etc/vallis-integrations/telegram-instances/%i/telegram-app.env
+StateDirectory=vallis-integrations/telegram-instances/%i
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

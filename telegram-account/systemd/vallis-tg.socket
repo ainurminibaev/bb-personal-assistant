@@ -1,0 +1,14 @@
+# Managed by setup.py telegram-integration.
+[Unit]
+Description=Vallis Telegram integration service socket
+
+[Socket]
+ListenStream=/run/vallis-integrations/telegram.sock
+SocketUser=@BB_USER@
+SocketGroup=vallis-tg
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

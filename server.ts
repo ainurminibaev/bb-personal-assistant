@@ -22,6 +22,9 @@ import { formatRegistry, organizationOf, organizationPeople, registry } from "./
 import { formatUsage, usage } from "./usage";
 import { organizationRoot, turnRules } from "./turn-rules";
 import { registerServerSpeech } from "./server-speech";
+import { telegramClientConfig } from "./integrations/client-config.ts";
+import { registerTelegramIntegrationTools } from "./integrations/tools.ts";
+import type { TrustedCaller } from "./integrations/provider.ts";
 
 /** For the bridge: the rules in force for a conversation's project and their fingerprint (0.4.4). */
 // The contract object as defineRpcContract would return it (an identity helper): the plugin has no runtime SDK import.
@@ -76,6 +79,15 @@ export default async function personalAssistant(bb: BbPluginApi) {
   // The team lead's helper (С93): only where the installation's settings turn it on.
   const teamLeadSkills = () => binding.teamLead === true ? ["team-lead"] : [];
   const googleSkills = () => existsSync(join(homedir(), ".secrets", "google-workspace")) ? ["google-workspace"] : [];
+  // С128: personal & shared Telegram integration skill where the vallis-tg service is enabled/present.
+  const telegramIntegrationSkills = () => {
+    try {
+      return process.env.VALLIS_TG_ENABLED === "1" || existsSync(telegramClientConfig().socketPath)
+        ? ["telegram-integration"] : [];
+    } catch {
+      return [];
+    }
+  };
   // Commitments between people and the daily digest (С91, С92): only the owner's conversation reads the groups.
   // A group's or a person's conversation gets only «что я обещал?» (my-commitments): its own chat, the person's own promises.
   const commitmentSkills = (owner = true) => (process.env.PATH ?? "").split(":").some(dir => dir && existsSync(join(dir, "vallis-commitments")))
@@ -107,10 +119,12 @@ export default async function personalAssistant(bb: BbPluginApi) {
     "Поправил своё сообщение, которое люди уже могли прочитать, — сообщаешь об этом ответом на исправленное и одной-двумя строками, что изменилось: сама правка в чате почти незаметна. Опечатка сразу после отправки — без второго сообщения (С106).",
     "Пишешь в чат, группу или личку первым за сегодня (и личку владельца тоже) — сам или от имени владельца — начинаешь с приветствия по времени суток в часовом поясе организации (доброе утро / добрый день / добрый вечер / доброй ночи) и в стиле переписки этого чата, не шаблоном; сегодня там уже писал — не повторяешь. Писал ли сегодня и который там час, не угадываешь: это говорит канал (справка хода, ответ команды отправки в другой чат, проверка перед отправкой от имени владельца). Ответ на обращение к тебе в идущем разговоре приветствия не требует (С103).",
     "Расписание ставишь только под названную надобность и в том же сообщении говоришь, что поставил; повторяющееся — одно с повтором и сроком окончания; название человеческими словами; поручение закрыто — его расписания снимаешь (С61).",
+    "Если человек в Telegram просит доставлять по расписанию из этого разговора в другой чат или личку, создай расписание с целью в этом треде. В том же ходе сразу закрепи его за просящим: `bb telegram-projects bind-schedule --automation <ID из ответа BB>`. Если привязка не подтверждена, не обещай доставку.",
     "Поручение, которое ждёт (человека, файла, решения), имеет срок («итог завтра в 10:00») или передано другому, — сразу дело: `bb personal-assistant case open --title … --by … --place … [--message <id>] --next … [--promise …]` (адрес обещанного ответа сохраняется в карточке автоматически из текущего чата или явно `--deliver-chat`/`--deliver-topic`/`--deliver-person`, `--deliver-reply-to`), подтред по навыку ведения поручений, расписание шага с именем «<id дела>: <шаг>» и `case set <id> --schedule <номер>`. Готовый итог по делу доставляй через `bb personal-assistant case deliver <id> --text \"…\"` — команда сама отправит ответ по сохранённому адресу через штатный мост и запишет факт доставки в карточку (при отказе моста причина останется в деле — не обходи запрет моста; если `case deliver` отправил ответ в текущий чат, итог хода — `NO_REPLY`). Срок, названный участником с правом поручать, ставишь без отдельного разрешения владельца (С8, С65). Расписание дела одно — с повтором и сроком окончания, его ставит обычный ход. Ход из запуска по расписанию новое создать не может: переносит это расписание (`bb automation update <id> --at …`) или ставит паузу. Если у дела расписания нет — запиши в дело «следующая проверка не поставлена» и скажи одной строкой тому, кто поручил.",
     "Ответ или итог по делу не в его разговоре, или дела нет — `trace add`: он сам отметит дело. Перед «нет / не сделано / не поступало», и по расписанию тоже, смотри следы (`case show`, `trace find`), историю и трекер; чего не видишь — так и скажи: «в личке не вижу».",
     "Кто в организации за что отвечает, кто ставит задачи, кто куратор и владелец — `bb personal-assistant team` (в гостевом разговоре — `--guest`); по нему решаешь, кого звать (С94).",
     "В гостевом разговоре (группа, тема, личка не владельца) подтред запускаешь только своим и в проекте этого разговора: `bb thread spawn --parent-self --project <проект этого разговора> --prompt …`, без машины и окружения; его итог вернётся сюда.",
+    "Картинку или файл, которые нужно отправить в Telegram (в том числе по расписанию), сохраняй в папку `outputs/` текущего разговора — только оттуда мост прикрепляет файл через `--file`.",
     "Владелец в своей личке говорит «останови», «поставь на паузу» — `bb personal-assistant pause`; «включи», «продолжай» — `bb personal-assistant resume`. Другим людям это недоступно; данные и ждущие сообщения сохраняются (С94).",
   ].join("\n");
   // Project folders, for the rules read from files (refreshed every minute; contributeInstructions must stay synchronous).
@@ -187,12 +201,39 @@ export default async function personalAssistant(bb: BbPluginApi) {
     },
   });
 
+  // С128: Vallis Telegram account integration tools (first provider in Integration Catalog).
+  const { toolNames: telegramToolNames } = registerTelegramIntegrationTools(bb.agents as never, {
+    publicOrigin: () => telegramClientConfig().publicOrigin,
+    resolveCaller: async (threadId: string) =>
+      (await bb.sdk.plugins.callRpc({
+        pluginId: "telegram-projects",
+        method: "resolveThreadCaller",
+        input: { threadId },
+        outputSchema: z.any(),
+      } as never).catch(() => null)) as TrustedCaller | null,
+    readAttachment: async (threadId, attachment) =>
+      bb.sdk.plugins.callRpc({
+        pluginId: "telegram-projects",
+        method: "readIntegrationAttachment",
+        input: {threadId, ...attachment},
+        outputSchema: z.object({name: z.string(), data: z.string()}),
+      } as never).catch(() => null),
+    sendDm: async (telegramUserId: number, text: string) =>
+      (await bb.sdk.plugins.callRpc({
+        pluginId: "telegram-projects",
+        method: "sendIntegrationDm",
+        input: { telegramUserId, text },
+        outputSchema: z.any(),
+      } as never).catch(() => ({ ok: false, reason: "rpc_unavailable" }))) as { ok: boolean; reason?: string },
+  });
+  // configure() selects this plugin's registered tools for each session.
+  // Advertise the same entry points to owner and guests; the tools check caller identity and permissions on use.
   // The credentials store (С37): its skill only where the installer put vallis-secret on the PATH of this BB.
   bb.agents.configure(({project, thread}) =>
     matches(project.id, thread.id)
-      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(), ...teamLeadSkills()], tools: [] }
+      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: [...telegramToolNames] }
       // Every conversation keeps the tasks given in it, passes words to people (С90) and can get the agent's own mail: groups and people's chats too.
-      : { skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(false), ...teamLeadSkills()], tools: [] }
+      : { skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(false), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: [...telegramToolNames] }
   );
 
   // The built plugin runs from dist/; the guard ships next to it in the package root.

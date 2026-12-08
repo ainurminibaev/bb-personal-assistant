@@ -12,7 +12,7 @@ import { join } from "node:path";
  *  - the calling conversation is the thread BB names for this call, not what the agent says: the bridge then decides
  *    what that conversation may read and where it may send.
  */
-export const COMMITMENTS_USAGE = "bb personal-assistant commitments <collect|add|close|update|reopen|list|render|post|mine|chats|recipients|set|guide> …";
+export const COMMITMENTS_USAGE = "bb personal-assistant commitments <collect|add|close|update|reopen|list|render|post|remind|mine|chats|recipients|set|guide> …";
 
 export function commitmentsScript(here: string): string | undefined {
   return [join(here, "deploy", "vallis-commitments"), join(here, "..", "deploy", "vallis-commitments")].find(existsSync);

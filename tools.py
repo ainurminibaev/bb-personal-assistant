@@ -390,7 +390,7 @@ def _plugin_state(name, tool, level, plugins, bb_home, errors):
 
 
 def _service_state(name, tool, level, account):
-    """A service of the server (one per server, outside any BB): installed by the services installer, not here.
+    """A service of the server (one per server, outside any BB).
 
     The service may write its own state (state_file: {"state", "reason", "profiles"}); units are checked for the
     profiles it lists, or all of them when there is no such file."""
@@ -409,6 +409,19 @@ def _service_state(name, tool, level, account):
     if not found:
         return _row(name, tool, level, "needs_setup", "the service of the server is not installed",
                     tool.get("install", "install the server services"))
+    if tool.get("check_status"):
+        command = tool["check_status"]
+        try:
+            response = account.run(*command, timeout=12)
+            status = json.loads(response.stdout)
+            state = status["state"]
+            reason, action = status["reason"], status["action"]
+            if (state not in ("installed", "needs_setup", "error") or not isinstance(reason, str)
+                    or not isinstance(action, str) or (state == "installed") != (response.returncode == 0)):
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            return _row(name, tool, level, "error", f"{' '.join(command)}: no valid answer", tool["install"])
+        return _row(name, tool, level, state, reason, action)
     units = tool.get("check_units") or {}
     if isinstance(units, dict):
         profiles = own.get("profiles") if isinstance(own.get("profiles"), list) else list(units)

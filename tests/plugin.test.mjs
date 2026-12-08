@@ -25,9 +25,10 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 10));
 async function load(binding, telegram = bridge(), dataFile = "/data/plugins/personal-assistant/data.db") {
   let command, instructions, changed, contributed, rpcHandlers;
   const queries = [], schedules = [], aiServices = [], services = [], stops = [];
+  const registeredTools = new Map();
   await plugin({
     settings: { define: () => ({ get: async () => binding, onChange: fn => { changed = fn; } }) },
-    agents: { configure: callback => { instructions = callback; }, registerTool: () => {},
+    agents: { configure: callback => { instructions = callback; }, registerTool: tool => { registeredTools.set(tool.name, tool); },
               contributeInstructions: provider => { contributed = provider; } },
     storage: { database: () => ({ exec() {}, prepare: () => ({ all: () => [{ name: "main", file: dataFile }], get() {}, run() {} }) }) },
     cli: { register: callback => { command = callback; } },
@@ -44,7 +45,7 @@ async function load(binding, telegram = bridge(), dataFile = "/data/plugins/pers
   });
   await settle();
   for (const stop of stops) stop();   // the plugin is unloaded: its background services stop
-  return { command, instructions, queries, schedules, aiServices, services, rpc: () => rpcHandlers, changeBinding: next => changed(next),
+  return { command, instructions, registeredTools, queries, schedules, aiServices, services, rpc: () => rpcHandlers, changeBinding: next => changed(next),
            contact: threadId => contributed({threadId, projectId: "any"}), contributedFor: (projectId, threadId) => contributed({threadId, projectId}) };
 }
 
@@ -59,9 +60,38 @@ test("coordinator rules apply only to the configured thread in its own project",
   const config = (projectId, threadId) => instructions({project: {id: projectId}, thread: {id: threadId}});
   assert.match(config(owner.projectId, owner.threadId).instructions, /projects\.md/);
   assert.deepEqual(config(owner.projectId, owner.threadId).skills, ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown"]);
-  assert.deepEqual(config(owner.projectId, "group"), {skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown"], tools: []});
-  assert.deepEqual(config("other", owner.threadId), {skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown"], tools: []});
+  for (const guest of [config(owner.projectId, "group"), config("other", owner.threadId)]) {
+    assert.deepEqual(guest.skills, ["task-tracking", "tell-person", "agent-mail", "voice-breakdown"]);
+    assert.equal(guest.instructions, undefined);
+  }
 });
+
+const telegramTools = [
+  "tg_account_connect",
+  "tg_account_disconnect",
+  "tg_account_download",
+  "tg_account_permissions",
+  "tg_account_read",
+  "tg_account_send",
+  "tg_account_status",
+];
+
+for (const providerId of ["codex", "claude-code"]) {
+  test(`bb.agents.configure exposes all seven My Telegram tools to owner and guests (${providerId})`, async () => {
+    const owner = {projectId: "employee", threadId: "owner"};
+    const { instructions, registeredTools } = await load(owner, bridge({kind: "employee"}));
+    assert.deepEqual([...registeredTools.keys()].sort(), telegramTools);
+    for (const [label, projectId, threadId] of [
+      ["owner", owner.projectId, owner.threadId],
+      ["guest group", "team", "group"],
+      ["guest DM", owner.projectId, "guest-dm"],
+    ]) {
+      const config = instructions({project: {id: projectId}, thread: {id: threadId}, provider: {id: providerId}});
+      assert.deepEqual([...config.tools].sort(), telegramTools, label);
+      assert.equal(Boolean(config.instructions), label === "owner", label);
+    }
+  });
+}
 
 test("the credentials store skill comes only where vallis-secret is on the PATH", async () => {
   const { mkdtempSync, writeFileSync } = await import("node:fs");

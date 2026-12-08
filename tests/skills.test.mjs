@@ -16,6 +16,7 @@ test("every skill handed to a conversation exists in the release with its own na
   mkdirSync(join(home, ".secrets", "google-workspace"), { recursive: true });
   process.env.PATH = `${bin}:${process.env.PATH}`;
   process.env.HOME = home;
+  process.env.VALLIS_TG_ENABLED = "1";
   const { default: plugin } = await import("../dist/server.js?skills");
   let configure;
   await plugin({
@@ -31,7 +32,7 @@ test("every skill handed to a conversation exists in the release with its own na
     ...configure({ project: { id: "personal" }, thread: { id: "owner" } }).skills,
     ...configure({ project: { id: "group-project" }, thread: { id: "group" } }).skills,
   ]);
-  assert.ok(handed.has("secrets-store") && handed.has("google-workspace") && handed.has("commitments") && handed.has("my-commitments"),
+  assert.ok(handed.has("secrets-store") && handed.has("google-workspace") && handed.has("commitments") && handed.has("my-commitments") && handed.has("telegram-integration"),
     [...handed].join(", "));
   for (const id of handed) {
     const file = join(root, ".bb", "skills", id, "SKILL.md");

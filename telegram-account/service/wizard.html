@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Мой Telegram — настройка</title>
+<style>
+:root { color-scheme: light; --ink:#17263a; --muted:#4a6078; --line:#d4e0ea; --blue:#075b9c; --soft:#edf6fd; --error:#a12235; }
+* { box-sizing:border-box; }
+body { margin:0; background:#f2f7fb; color:var(--ink); font:1rem/1.5 system-ui,sans-serif; }
+main { width:min(100%,42rem); margin:0 auto; padding:clamp(1rem,5vw,3rem) 1rem; }
+header { margin:0 0 1.25rem; }
+h1,h2,p { margin:0 0 .75rem; }
+h1 { font-size:clamp(1.7rem,6vw,2.4rem); line-height:1.15; }
+h2 { font-size:1.35rem; line-height:1.3; }
+.brand { color:var(--blue); font-size:.875rem; font-weight:700; letter-spacing:.03em; }
+.muted { color:var(--muted); }
+.card { background:#fff; border:1px solid var(--line); border-radius:1.25rem; padding:clamp(1rem,4vw,2rem); box-shadow:0 6px 24px #17263a0a; }
+.step { font-size:.875rem; color:var(--blue); font-weight:700; margin-bottom:.5rem; }
+.status { display:flex; align-items:center; gap:.625rem; color:var(--muted); margin:1rem 0 0; }
+.status::before { content:""; flex:none; width:.6rem; height:.6rem; border-radius:50%; background:var(--blue); }
+.status:empty { display:none; }
+.status.success::before { background:#16764b; }
+.err { color:var(--error); margin:0 0 .75rem; }
+.err:empty { display:none; }
+button { min-height:44px; padding:.6rem 1rem; border:1px solid var(--blue); border-radius:.6rem; background:var(--blue); color:white; cursor:pointer; font:inherit; font-weight:650; }
+button:disabled { opacity:.65; cursor:wait; }
+button:focus-visible, input:focus-visible { outline:3px solid #177bba; outline-offset:3px; }
+input[type=password] { display:block; font:inherit; min-height:44px; width:min(100%,22rem); padding:.55rem .75rem; margin:.35rem 0 .85rem; border:1px solid #8698aa; border-radius:.55rem; }
+.qr { display:block; width:min(100%,20rem); height:auto; aspect-ratio:1; margin:1.1rem auto; border:1px solid var(--line); border-radius:.8rem; background:#fff; }
+.instruction { background:var(--soft); border-radius:.65rem; padding:.75rem; }
+fieldset { margin:.65rem 0; padding:.5rem .75rem; border:1px solid var(--line); border-radius:.6rem; min-width:0; }
+legend { padding:0 .25rem; font-weight:650; overflow-wrap:anywhere; max-width:100%; }
+.flags { display:flex; flex-wrap:wrap; gap:.2rem .75rem; }
+.flags label { display:flex; align-items:center; gap:.4rem; min-height:44px; cursor:pointer; }
+input[type=checkbox] { width:1.1rem; height:1.1rem; accent-color:var(--blue); }
+.chats { max-height:50vh; overflow:auto; margin:0 0 1rem; padding:0 .125rem; }
+</style>
+</head>
+<body>
+<main>
+  <header><p class="brand">Vallis</p><h1>Мой Telegram</h1><p class="muted">Подключите аккаунт и выберите, к каким чатам дать доступ. QR-код и пароль не отправляются в переписку.</p></header>
+  <section class="card" aria-labelledby="stepTitle">
+    <div id="app">Загрузка…</div>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+  </section>
+</main>
+<script>
+const app = document.getElementById("app");
+const statusLine = document.getElementById("status");
+let link = location.hash.slice(1).trim();
+if (link) history.replaceState(null, "", location.pathname);
+let phase = "", pollTimer, pollFailures = 0;
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function screen(step, title, body, status = "") {
+  app.innerHTML = `${step ? `<p class="step">${esc(step)}</p>` : ""}<h2 id="stepTitle" tabindex="-1">${esc(title)}</h2>${body}`;
+  if (phase) document.getElementById("stepTitle").focus();
+  statusLine.classList.toggle("success", phase === "done");
+  statusLine.textContent = status;
+}
+async function api(path, body) {
+  const post = body !== undefined;
+  const response = await fetch(path, {method: post ? "POST" : "GET", cache:"no-store", credentials:"same-origin",
+    ...(post && {headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+  const data = await response.json();
+  if (!data.ok) throw new Error(data.error?.message || "Запрос не выполнен. Попробуйте ещё раз.");
+  return data.result;
+}
+function errorMessage(error) {
+  return error instanceof TypeError || error instanceof SyntaxError ? "Не удалось связаться со страницей настройки. Проверьте соединение и попробуйте ещё раз." : error.message;
+}
+function busy(form, fn) {
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    if (button.disabled) return;
+    const error = form.querySelector(".err");
+    button.disabled = true;
+    error.textContent = "";
+    statusLine.textContent = "Подождите…";
+    try { await fn(); }
+    catch (e) { error.textContent = errorMessage(e); statusLine.textContent = ""; }
+    finally { button.disabled = false; }
+  });
+}
+function start() {
+  if (!link) return errorScreen("Ссылка недоступна. Запросите новую ссылку у бота в личке.");
+  screen("Шаг 1 из 2 · Вход", "Откройте настройку", `<p>Ссылка одноразовая. Если аккаунт уже подключён, сразу откроется выбор чатов.</p>
+    <form id="start"><p class="err" role="alert"></p><button>Открыть настройку</button></form>`);
+  busy(document.getElementById("start"), async () => {
+    const next = await api("/api/start", {token:link});
+    link = "";
+    handle(next);
+  });
+}
+function errorScreen(message) {
+  phase = "error";
+  clearTimeout(pollTimer);
+  screen("", "Не удалось подключиться", `<p class="err" role="alert">${esc(message)}</p>`);
+}
+function polling() {
+  pollTimer = setTimeout(async () => {
+    if (phase !== "qr") return;
+    try {
+      const next = await api("/api/state");
+      pollFailures = 0;
+      if (next.phase === "qr") {
+        statusLine.textContent = "Ожидаем подтверждение в Telegram…";
+        polling();
+      } else handle(next);
+    } catch (e) {
+      if ((e instanceof TypeError || e instanceof SyntaxError) && ++pollFailures <= 3) {
+        statusLine.textContent = "Восстанавливаем соединение…";
+        polling();
+      } else errorScreen(errorMessage(e));
+    }
+  }, 1500);
+}
+function handle(state) {
+  clearTimeout(pollTimer);
+  phase = state.phase;
+  if (phase === "qr") {
+    if (!state.qr_data_url?.startsWith("data:image/svg+xml;base64,")) return errorScreen("QR-код недоступен. Запросите новую ссылку у бота.");
+    screen("Шаг 1 из 2 · Вход", "Отсканируйте QR-код", `<p>Откройте на устройстве, где уже выполнен вход:</p>
+      <p class="instruction"><strong>Telegram → Настройки → Устройства → Подключить устройство</strong></p>
+      <img class="qr" width="320" height="320" alt="QR-код для входа в Telegram" src="${esc(state.qr_data_url)}">`, "Ожидаем подтверждение в Telegram…");
+    polling();
+  } else if (phase === "2fa") {
+    screen("Шаг 1 из 2 · Вход", "Введите облачный пароль", `<p>Telegram запросил пароль двухэтапной защиты.</p>
+      <form id="password"><p class="err" role="alert"></p><label for="pw">Облачный пароль Telegram</label>
+      <input id="pw" type="password" autocomplete="current-password" required><button>Продолжить</button></form>`);
+    const field = document.getElementById("pw");
+    field.focus();
+    busy(document.getElementById("password"), async () => {
+      const password = field.value;
+      field.value = "";
+      try { handle(await api("/api/2fa", {password})); }
+      catch (e) { field.focus(); throw e; }
+    });
+  } else if (phase === "chats") {
+    const existing = state.existing_permissions || {};
+    const names = {read:"Читать",write:"Писать",download:"Скачивать файлы"};
+    const rows = (state.dialogs || []).filter(d => Number.isSafeInteger(d.id)).map(d => {
+      const current = existing[String(d.id)] || {};
+      return `<fieldset><legend>${esc(d.title)}</legend><div class="flags">${Object.entries(names).map(([flag,label]) =>
+        `<label><input type="checkbox" data-id="${d.id}" data-flag="${flag}" ${current[flag] ? "checked" : ""}>${label}</label>`).join("")}</div></fieldset>`;
+    }).join("");
+    screen("Шаг 2 из 2 · Доступ", "Выберите права по чатам", `<p>Без отметок чат закрыт. Права действуют на весь чат, включая его темы.</p>
+      <form id="save"><div class="chats">${rows || '<p class="muted">В этом аккаунте нет чатов для настройки.</p>'}</div>
+      <p class="err" role="alert"></p><button>Сохранить права</button></form>`);
+    busy(document.getElementById("save"), async () => {
+      const permissions = new Map();
+      for (const box of app.querySelectorAll("input[type=checkbox]:checked")) {
+        const chat_id = Number(box.dataset.id);
+        if (!permissions.has(chat_id)) permissions.set(chat_id,{chat_id,read:false,write:false,download:false});
+        permissions.get(chat_id)[box.dataset.flag] = true;
+      }
+      await api("/api/save-permissions", {permissions:[...permissions.values()]});
+      handle({phase:"done"});
+    });
+  } else if (phase === "done") {
+    screen("", "Telegram настроен", "<p>Права сохранены. Вернитесь в личку с ботом — эту страницу можно закрыть.</p>", "Подключение сохранено");
+  } else errorScreen(state.error || "Запросите новую ссылку у бота.");
+}
+if (link) start();
+else api("/api/state").then(handle).catch(() => start());
+</script>
+</body>
+</html>

@@ -194,3 +194,10 @@ tools:
     state_file: /var/lib/bb-decide/state.json   # пишет служба: state, reason (какой провайдер действует или чего нет)
     install: служба сервера — deploy/decide/install.sh; провайдеру нужен ключ OpenAI или собственный вход службы
     installs: [assistant, employee, agents]
+  telegram-integration:
+    what: Интеграция «Мой Telegram» — личный и общий аккаунт Telegram с QR-входом и правами по чатам (С128)
+    kind: service
+    check_commands: [/usr/local/bin/vallis-tg-status]
+    check_status: [/usr/local/bin/vallis-tg-status, --json]
+    install: настройте HTTPS-адрес и ключи приложения Telegram по docs/install.md, затем запустите setup.py telegram-integration
+    installs: [assistant, employee]

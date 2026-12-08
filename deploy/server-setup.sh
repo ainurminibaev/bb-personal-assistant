@@ -26,7 +26,7 @@ install -d -m 0755 -o "$USER_NAME" -g "$USER_NAME" "$RUNTIME" "$RUNTIME/tools"
 install -d -m 1777 -o root -g root /var/lib/vallis-agents /var/lib/vallis-agents/login-prints
 chmod 0755 /var/lib/vallis-agents
 # Only what is missing; age comes with the credentials store from its pinned release (tools.yml), not from the system.
-need=(); for pkg in git python3 python3-yaml bubblewrap curl xz-utils sudo ca-certificates; do
+need=(); for pkg in git python3 python3-venv python3-yaml bubblewrap curl xz-utils sudo ca-certificates; do
   dpkg -s "$pkg" >/dev/null 2>&1 || need+=("$pkg"); done
 if [ ${#need[@]} -gt 0 ]; then
   apt-get update -qq

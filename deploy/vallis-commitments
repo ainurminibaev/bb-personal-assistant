@@ -78,15 +78,18 @@ from zoneinfo import ZoneInfo
 
 PAGE = 200                      # the archive returns at most this many messages per call
 MAX_PAGES = 50                  # a day of 10 000 messages is not a working chat: stop and say so
-KINDS = ("promise", "request", "decision")
+KINDS = ("promise", "request", "decision", "question")
 OPEN, DONE, CANCELLED, NOTED = "open", "done", "cancelled", "noted"
 
 TEXT = {
     "ru": {
         "title": "Поручения и договорённости — {date}", "comment": "За день", "new": "Новое за день",
         "closed": "Закрыто и снято за день", "changed": "Изменено за день", "overdue": "Просрочено",
-        "soon": "Срок сегодня и завтра", "open": "Остальное открытое", "unsure": "Уточнить: поручение ли это",
+        "soon": "Срок сегодня и завтра", "open": "Остальное открытое", "questions": "Открытые вопросы",
+        "unsure": "Уточнить: поручение ли это",
         "agreed": "Договорённости дня", "nothing": "Новых поручений и договорённостей за день нет.",
+        "remind_title": "Напоминание по поручениям и вопросам — {date}", "remind_none": "Напоминать сейчас не о чем.",
+        "stale": "без движения",
         "due": "срок", "no_due": "без срока", "for": "для", "done": "сделано", "cancelled": "снято",
         "next": "дальше", "since": "с", "source": "сообщение", "tracker": "задача", "total": "Открыто всего: {n}",
         "how": "Снять или поправить — словами, по номеру: «12 снято», «7 сделано», «5 — срок до пятницы».",
@@ -101,8 +104,11 @@ TEXT = {
     "en": {
         "title": "Commitments and agreements — {date}", "comment": "The day", "new": "New today",
         "closed": "Closed and dropped today", "changed": "Changed today", "overdue": "Overdue",
-        "soon": "Due today and tomorrow", "open": "Other open", "unsure": "To clarify: is it a commitment",
+        "soon": "Due today and tomorrow", "open": "Other open", "questions": "Open questions",
+        "unsure": "To clarify: is it a commitment",
         "agreed": "Agreements of the day", "nothing": "No new commitments or agreements today.",
+        "remind_title": "Commitments and open questions reminder — {date}", "remind_none": "Nothing to remind about right now.",
+        "stale": "stale",
         "due": "due", "no_due": "no due date", "for": "for", "done": "done", "cancelled": "dropped",
         "next": "next", "since": "since", "source": "message", "tracker": "task", "total": "Open in total: {n}",
         "how": "Drop or correct in words, by number: \"12 dropped\", \"7 done\", \"5 — due Friday\".",
@@ -395,25 +401,55 @@ def brief(item, lang="en"):
     return " — ".join(parts)
 
 
+def require_readable(chat):
+    """Enforce chat visibility via the bridge: a guest conversation sees and changes only chats it may read (С122)."""
+    if not readable(chat):
+        fail(f"chat {chat} is not readable from this conversation")
+
+
 def cmd_collect(args):
     with locked() as root:
         cfg = config(root)
         tz, date = zone(cfg), day(args.date, cfg)
+        local = dt.date.fromisoformat(date)
+        since_start = None
+        if getattr(args, "since", None):
+            since_date = day(args.since, cfg)
+            since_local = dt.date.fromisoformat(since_date)
+            if since_local > local:
+                fail(f"--since {since_date} is after --date {date}", 64)
+            if (local - since_local).days > 90:
+                fail("--since cannot be more than 90 days before --date", 64)
+            since_start = int(dt.datetime.combine(since_local, dt.time.min, tz).timestamp())
         chats = [group(args.chat)] if args.chat else sorted(cfg["chats"])
         if not chats:
             fail("no chats to collect: vallis-commitments chats add <chat ID> --title <title>")
+        def untracked(chat):
+            fail(f"chat {chat} is not in the list or is not readable from this conversation")
+
         for chat in chats:
             if chat not in cfg["chats"]:
-                fail(f"chat {chat} is not in the list: vallis-commitments chats add {chat}")
-        local = dt.date.fromisoformat(date)
+                # Д5: only explicit initialization with --since consults the archive for an untracked chat.
+                if since_start is None or not readable(chat):
+                    untracked(chat)
+                cfg["chats"][chat] = {"title": "", "post": False}
         day_start = int(dt.datetime.combine(local, dt.time.min, tz).timestamp())
         day_end = int(dt.datetime.combine(local, dt.time.max, tz).timestamp())
         book, report = ledger(root), []
         for chat in chats:
             last = cfg["collected"].get(chat)
-            # A missed day is not lost: reading starts after the last message of the previous digest, at most a week back.
-            start = day_start if args.from_start or last is None else max(min(last + 1, day_start), day_start - 7 * 86400)
+            if since_start is not None:
+                start = since_start
+            else:
+                # A missed day is not lost: reading starts after the last message of the previous digest, at most a week back.
+                start = day_start if args.from_start or last is None else max(min(last + 1, day_start), day_start - 7 * 86400)
             messages = fetch(chat, start, day_end)
+            # A bounded archive search can be empty in an allowed chat. Check access before
+            # exposing its title, ledger, or even a transcript path, including in an aggregate.
+            if not messages and not readable(chat):
+                if args.chat:
+                    untracked(chat)
+                continue
             path = root / "transcripts" / date / f"{chat}.txt"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(transcript(messages, tz), encoding="utf-8")
@@ -440,10 +476,11 @@ def cmd_add(args):
     with locked() as root:
         cfg, book = config(root), ledger(root)
         chat = group(args.chat)
+        require_readable(chat)
         if chat not in cfg["chats"]:
             fail(f"chat {chat} is not in the list: vallis-commitments chats add {chat}")
         date = day(args.date, cfg)
-        if args.kind != "decision" and not args.who_id:
+        if args.kind not in ("decision", "question") and not args.who_id:
             # Without the person's ID the promise cannot be shown to them in their private chat or closed by them.
             fail("--who-id is needed: the Telegram ID of the one who promised (the number in brackets after the "
                  "author's name in the transcript)", 64)
@@ -492,6 +529,7 @@ def cmd_close(args):
     with locked() as root:
         cfg, book = config(root), ledger(root)
         item, date = find(book, args.id), day(args.date, cfg)
+        require_readable(item["chat"])
         if item["state"] in (DONE, CANCELLED):
             print(json.dumps({"id": item["id"], "state": item["state"], "repeated": True}))
             return
@@ -507,6 +545,7 @@ def cmd_update(args):
     with locked() as root:
         cfg, book = config(root), ledger(root)
         item, date = find(book, args.id), day(args.date, cfg)
+        require_readable(item["chat"])
         new = {"what": args.what and " ".join(args.what.split()), "who": args.who, "who_id": args.who_id,
                "for": args.for_, "next": args.next, "tracker": args.tracker}
         new = {k: v for k, v in new.items() if v is not None}
@@ -530,6 +569,7 @@ def cmd_reopen(args):
     with locked() as root:
         cfg, book = config(root), ledger(root)
         item, date = find(book, args.id), day(None, cfg)
+        require_readable(item["chat"])
         if item["state"] not in (DONE, CANCELLED):
             fail(f"commitment {item['id']} is not closed")
         item["state"], item["closed"], item["changed"] = OPEN, None, date
@@ -542,7 +582,15 @@ def cmd_reopen(args):
 def cmd_list(args):
     root = home()
     cfg, book = config(root), ledger(root)
-    items = [i for i in book["items"] if (args.all or i["state"] == OPEN) and (not args.chat or i["chat"] == group(args.chat))
+    if args.chat:
+        target = group(args.chat)
+        require_readable(target)
+        items = [i for i in book["items"] if i["chat"] == target]
+    else:
+        seen = {}
+        items = [i for i in book["items"] if seen.setdefault(i["chat"], readable(i["chat"]))]
+    items = [i for i in items if (args.all or i["state"] == OPEN)
+             and (not getattr(args, "kind", None) or i.get("kind") == args.kind)
              and (not args.who or args.who.casefold() in i["who"].casefold())]
     if args.json:
         print(json.dumps(items, ensure_ascii=False, indent=1))
@@ -555,6 +603,83 @@ def cmd_list(args):
             print(brief(i, lang) + state)
     if not items:
         print(TEXT[lang]["total"].format(n=0))
+
+
+def _in_quiet_hours(hour, start, end):
+    if start < 0 or end < 0:
+        return False
+    return (hour >= start or hour < end) if start > end else (start <= hour < end)
+
+
+def cmd_remind(args):
+    """С93 / Д5: due, overdue, and stale open items / questions in readable chats, with quiet hours and cooldown."""
+    with locked() as root:
+        cfg, book = config(root), ledger(root)
+        tz, date = zone(cfg), day(args.date, cfg)
+        lang = cfg["language"] if cfg["language"] in TEXT else "ru"
+        t = TEXT[lang]
+        if args.now:
+            try:
+                hh, mm = (int(p) for p in args.now.split(":", 1))
+                now_dt = dt.datetime.combine(dt.date.fromisoformat(date), dt.time(hh, mm), tz)
+            except ValueError:
+                fail("--now must be HH:MM", 64)
+        else:
+            now_dt = dt.datetime.now(tz)
+        if _in_quiet_hours(now_dt.hour, args.quiet_start, args.quiet_end):
+            out = {"date": date, "quiet": True, "items": []}
+            print(json.dumps(out, ensure_ascii=False) if args.json else "")
+            return
+        if args.chat:
+            target = group(args.chat)
+            require_readable(target)
+            pool = [i for i in book["items"] if i["chat"] == target and i["state"] == OPEN]
+        else:
+            seen = {}
+            pool = [i for i in book["items"] if i["state"] == OPEN and seen.setdefault(i["chat"], readable(i["chat"]))]
+        local_date = dt.date.fromisoformat(date)
+        tomorrow = (local_date + dt.timedelta(days=1)).isoformat()
+        stale_cutoff = (local_date - dt.timedelta(days=max(1, args.stale_days))).isoformat()
+        cooldown = max(0, args.cooldown_hours) * 3600
+        now_ts = int(now_dt.timestamp())
+        due_items = []
+        for item in pool:
+            last_rem = item.get("reminded_at")
+            if isinstance(last_rem, (int, float)) and cooldown and (now_ts - int(last_rem)) < cooldown:
+                continue
+            reason = None
+            if item.get("due"):
+                d = item["due"][:10]
+                if d < date:
+                    reason = "overdue"
+                elif d <= tomorrow:
+                    reason = "soon"
+            if reason is None:
+                touched = item.get("changed") or item.get("opened") or date
+                if touched <= stale_cutoff:
+                    reason = "question" if item.get("kind") == "question" else "stale"
+            if reason:
+                due_items.append((reason, item))
+        if args.mark and due_items:
+            for _, item in due_items:
+                item["reminded_at"] = now_ts
+                journal(root, item, "reminded")
+            write_json(root / "ledger.json", book)
+        if args.json:
+            print(json.dumps({
+                "date": date, "quiet": False,
+                "items": [{"reason": r, **{k: i[k] for k in ("id", "chat", "kind", "who", "what", "due", "opened")}}
+                          for r, i in due_items],
+            }, ensure_ascii=False, indent=1))
+            return
+        if not due_items:
+            print(t["remind_none"])
+            return
+        lines = [t["remind_title"].format(date=date)]
+        for reason, item in due_items:
+            tag = t["questions"] if reason == "question" else t[reason]
+            lines.append(f"- [{tag}] {brief(item, lang)}")
+        print("\n".join(lines))
 
 
 def cmd_mine(args):
@@ -655,13 +780,15 @@ def sections(items, date, t):
     tomorrow = (dt.date.fromisoformat(date) + dt.timedelta(days=1)).isoformat()
     opened = [i for i in items if i["state"] == OPEN]
     sure = [i for i in opened if i["sure"]]
-    new = [i for i in sure if i["opened"] == date]
+    questions = [i for i in sure if i.get("kind") == "question"]
+    tasks = [i for i in sure if i.get("kind") != "question"]
+    new = [i for i in tasks if i["opened"] == date]
     closed = [i for i in items if i["state"] in (DONE, CANCELLED) and i["closed"] == date]
-    changed = [i for i in sure if i["changed"] == date and i["opened"] != date]
-    overdue = [i for i in sure if i.get("due") and i["due"][:10] < date]
-    soon = [i for i in sure if i.get("due") and date <= i["due"][:10] <= tomorrow and i not in new]
+    changed = [i for i in tasks if i["changed"] == date and i["opened"] != date]
+    overdue = [i for i in tasks if i.get("due") and i["due"][:10] < date]
+    soon = [i for i in tasks if i.get("due") and date <= i["due"][:10] <= tomorrow and i not in new]
     shown = {i["id"] for part in (new, changed, overdue, soon) for i in part}
-    rest = [i for i in sure if i["id"] not in shown]
+    rest = [i for i in tasks if i["id"] not in shown]
     out = []
 
     def block(title, part, tail=lambda i: None):
@@ -690,10 +817,12 @@ def sections(items, date, t):
     block("overdue", overdue, overdue_tail)
     block("soon", soon)
     block("open", rest)
+    block("questions", questions)
     unsure = [i for i in opened if not i["sure"]]
     block("unsure", unsure)
     counts = {"agreed": len(agreed), "new": len(new), "closed": len(closed), "changed": len(changed),
-              "overdue": len(overdue), "soon": len(soon), "unsure_new": len([i for i in unsure if i["opened"] == date])}
+              "overdue": len(overdue), "soon": len(soon), "questions": len(questions),
+              "unsure_new": len([i for i in unsure if i["opened"] == date])}
     return out, len(opened), counts
 
 
@@ -708,13 +837,17 @@ def compose(args, root, cfg, book):
         if args.comment_file:
             comment = Path(args.comment_file).read_text(encoding="utf-8").strip()
         chats = [group(args.chat)] if args.chat else sorted(cfg["chats"])
+        if args.chat:
+            require_readable(chats[0])
+        elif not args.for_:
+            chats = [c for c in chats if readable(c)]
         if args.for_:
             if args.chat:
                 fail("--for goes alone: the recipient's chats are found by where that person writes", 64)
             if str(args.for_) not in cfg.get("recipients", {}):
                 fail(f"{args.for_} is not a recipient: vallis-commitments recipients add {args.for_} --name <name>")
             # A person gets only the chats they take part in themselves: a chat's memory does not leave the chat.
-            chats = [c for c in chats if writes_in(int(args.for_), c)]
+            chats = [c for c in chats if readable(c) and writes_in(int(args.for_), c)]
         out, total, any_block, counts = [f"# {t['title'].format(date=date)}", ""], 0, False, {}
         if comment:
             out += [f"## {t['comment']}", comment, ""]
@@ -770,6 +903,7 @@ def cmd_post(args):
         cfg, book = config(root), ledger(root)
         if args.to_group:
             chat = group(args.to_group)
+            require_readable(chat)
             if not cfg["chats"].get(chat, {}).get("post"):
                 fail(f"chat {chat} does not get its digest: the owner turns it on — vallis-commitments chats add {chat} --post on")
             args.chat, args.to_chat, address = chat, True, ["--chat", chat]
@@ -883,7 +1017,7 @@ def main(argv=None):
     p.add_argument("--timezone"); p.add_argument("--language", choices=sorted(TEXT)); p.add_argument("--pdf", choices=("on", "off"))
 
     p = sub.add_parser("collect"); p.set_defaults(run=cmd_collect)
-    p.add_argument("--chat"); p.add_argument("--date"); p.add_argument("--from-start", action="store_true")
+    p.add_argument("--chat"); p.add_argument("--date"); p.add_argument("--since"); p.add_argument("--from-start", action="store_true")
 
     p = sub.add_parser("add"); p.set_defaults(run=cmd_add)
     p.add_argument("--chat", required=True); p.add_argument("--who", required=True); p.add_argument("--what", required=True)
@@ -906,7 +1040,14 @@ def main(argv=None):
     p.add_argument("id"); p.add_argument("--by", required=True); p.add_argument("--note")
 
     p = sub.add_parser("list"); p.set_defaults(run=cmd_list)
-    p.add_argument("--chat"); p.add_argument("--who"); p.add_argument("--all", action="store_true"); p.add_argument("--json", action="store_true")
+    p.add_argument("--chat"); p.add_argument("--who"); p.add_argument("--kind", choices=KINDS)
+    p.add_argument("--all", action="store_true"); p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("remind"); p.set_defaults(run=cmd_remind)
+    p.add_argument("--chat"); p.add_argument("--date"); p.add_argument("--now")
+    p.add_argument("--stale-days", type=int, default=3); p.add_argument("--cooldown-hours", type=int, default=24)
+    p.add_argument("--quiet-start", type=int, default=22); p.add_argument("--quiet-end", type=int, default=9)
+    p.add_argument("--mark", action="store_true"); p.add_argument("--json", action="store_true")
 
     p = sub.add_parser("render"); p.set_defaults(run=cmd_render)
     p.add_argument("--date"); p.add_argument("--chat"); p.add_argument("--comment"); p.add_argument("--comment-file"); p.add_argument("--out")

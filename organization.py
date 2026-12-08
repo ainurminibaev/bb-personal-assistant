@@ -14,7 +14,7 @@ import os
 import subprocess
 from pathlib import Path
 
-EMPLOYEE_FIELDS = {"kind", "machine", "bot", "provider", "model", "timezone", "groups",
+EMPLOYEE_FIELDS = {"kind", "machine", "bot", "bot_id", "provider", "model", "timezone", "groups",
                    "quiet_hours", "reminders", "description", "tools", "mcp", "secrets", "spaces"}
 # С94: the passport — who does what, who gives tasks, who curates, who owns, the state. In employee.yml or in
 # employees/<name>/passport.yml (the passport file wins); `bb personal-assistant team` prints the registry from them.
@@ -221,6 +221,56 @@ def curator_ids(organization, config):
         else:
             missing.append(name)
     return ids, missing
+
+
+def agent_bot_ids(organization, employee_name=None, employee=None, clone=None):
+    """Д8: Telegram bot IDs of other employees of the organization for the bridge's `agentBots` setting.
+    Reads `organization.yml` (`bots: {<name>: <id>}` and/or `agent_bots: [<id>, ...]`) plus any checked-out
+    colleague `employee.yml`/`passport.yml` (`bot_id`), excluding this employee's own bot ID."""
+    own_id = None
+    if isinstance(employee, dict) and employee.get("bot_id") is not None:
+        raw = str(employee["bot_id"]).strip()
+        if raw.isdigit() and int(raw) > 0:
+            own_id = raw
+    found, seen = [], set()
+
+    def add(raw, who=None):
+        if who and employee_name and str(who) == str(employee_name):
+            return
+        text = str(raw).strip()
+        if not text.isdigit() or int(text) <= 0:
+            return
+        if text == own_id or text in seen:
+            return
+        seen.add(text)
+        found.append(text)
+
+    if isinstance(organization, dict):
+        bots = organization.get("bots")
+        if isinstance(bots, dict):
+            for name, bid in bots.items():
+                add(bid, who=name)
+        ab = organization.get("agent_bots")
+        if isinstance(ab, dict):
+            for name, bid in ab.items():
+                add(bid, who=name)
+        elif isinstance(ab, (list, tuple)):
+            for bid in ab:
+                add(bid)
+        if clone is not None:
+            for name in [str(e) for e in organization.get("employees") or []]:
+                if employee_name and name == str(employee_name):
+                    continue
+                data = {}
+                for fname in ("employee.yml", "passport.yml"):
+                    path = Path(clone) / "employees" / name / fname
+                    if path.is_file():
+                        data.update(load_yaml(path) or {})
+                if data.get("state", "active") != "active":
+                    continue
+                if data.get("bot_id") is not None:
+                    add(data["bot_id"], who=name)
+    return found
 
 
 def _same(a, b):

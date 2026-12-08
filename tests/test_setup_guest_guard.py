@@ -38,6 +38,21 @@ class SetupGuard(unittest.TestCase):
             install_guest_guard(package, root, "/data/bb")
 
 
+    def test_installer_persists_my_telegram_socket_for_hooks_without_environment(self):
+        import os
+        from unittest.mock import patch
+
+        package = Path(__file__).resolve().parents[1]
+        socket = "/run/example-tg/custom.sock"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch.dict(os.environ, {"VALLIS_TG_SOCKET": socket}):
+                target = install_guest_guard(package, root, "/data/bb")
+            with patch.dict(os.environ, {"VALLIS_TG_SOCKET": ""}):
+                install_guest_guard(package, root, "/data/bb")
+            self.assertEqual(json.loads(target.with_name("guest-thread-guard.json").read_text())["telegramSocket"], socket)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -5,6 +5,7 @@ A thread that talks to a group or to a person other than the owner is a guest th
 every skill, MCP server, project file and command of the assistant or employee, but it does not
 manage BB itself: it cannot list, read or steer other threads and cannot open the BB data
 directory. The conversation archive is read through the bridge's own reading tool.
+The My Telegram service is reached through the plugin, not directly from guest commands.
 
 A thread is a guest when it, or one of its ancestors, is bound by the Telegram bridge to a group
 topic or a person's private chat. Topics the owner uses alone stay with the owner.
@@ -19,6 +20,7 @@ import os
 import re
 import shlex
 import sqlite3
+import subprocess
 import sys
 import time
 
@@ -55,11 +57,11 @@ def secrets_problem(commands, paths, guest):
     return None
 
 
-COMMITMENTS_REASON = ("This is a guest conversation: of the commitments only `vallis-commitments mine` works here "
-                      "(--chat <this chat> or --person <the person of this private chat>); the whole list is read "
-                      "in the owner's conversation. Tell the person what is not available here.")
-COMMITMENTS = re.compile(r"(\bvallis-commitments\b|\bpersonal-assistant\s+commitments\b|(?:vallis|local)/commitments(?:[/\s'\"]|$)|\bVALLIS_COMMITMENTS_|\bVALLIS_PDF\b)")
-COMMITMENTS_MINE = re.compile(r"(?:^|[\s;&|(/`'\"])(?:vallis-commitments|(?:bb|\$BB_CLI|\"\$BB_CLI\")\s+personal-assistant\s+commitments)\s+mine\b")
+COMMITMENTS_REASON = ("This is a guest conversation: commitments work only through vallis-commitments for this conversation's "
+                      "readable chat (collect, add, close, update, reopen, list, render, remind, post --chat, mine, guide); "
+                      "raw files, global settings (chats, set, recipients), and --owner/--for digests stay in the owner's conversation.")
+COMMITMENTS_RAW = re.compile(r"((?:vallis|local)/commitments(?:[/\s'\"]|$)|\bVALLIS_COMMITMENTS_|\bVALLIS_PDF\b)")
+GUEST_COMMITMENTS_SUBCMDS = {"collect", "add", "close", "update", "reopen", "list", "render", "post", "remind", "mine", "guide"}
 
 
 COMMITMENTS_PLACE_REASON = ("The list of commitments lives in one place of the installation "
@@ -74,15 +76,64 @@ def commitments_place_problem(commands):
     return COMMITMENTS_PLACE_REASON if any(COMMITMENTS_MOVED.search(c) for c in commands) else None
 
 
+def _commitments_invocations(command):
+    """Yield the subcommand+args list for every vallis-commitments or `bb personal-assistant commitments` call."""
+    try:
+        words = shlex.split(command, posix=True)
+    except ValueError:
+        words = command.split()
+    segments, cur = [], []
+    for w in words:
+        if w in (";", "&&", "||", "|"):
+            if cur:
+                segments.append(cur)
+                cur = []
+        else:
+            cur.append(w)
+    if cur:
+        segments.append(cur)
+    for seg in segments:
+        for i, word in enumerate(seg):
+            base = os.path.basename(word.strip("\"'"))
+            if base == "vallis-commitments":
+                yield seg[i + 1:]
+                break
+            if (base == "bb" or word in ("$BB_CLI", "${BB_CLI}") or word == os.environ.get("BB_CLI")) and seg[i + 1:i + 3] == ["personal-assistant", "commitments"]:
+                yield seg[i + 3:]
+                break
+
+
+def _commitments_args_allowed(args):
+    """Guest conversations may run chat-scoped commitments commands; the tool itself enforces readable(chat) via the bridge."""
+    if not args or "--help" in args or "-h" in args:
+        return True
+    sub = args[0]
+    if sub not in GUEST_COMMITMENTS_SUBCMDS:
+        return False
+    rest = args[1:]
+    if "--owner" in rest:
+        return False
+    if sub in ("render", "post") and any(a == "--for" or a.startswith("--for=") for a in rest):
+        return False
+    if sub == "post" and not any(a == "--chat" or a.startswith("--chat=") for a in rest):
+        return False
+    return True
+
+
 def commitments_problem(commands, paths, guest):
-    """A guest turn reads the commitments only through `mine`: the chat it serves or the person's own promises.
-    The command asks the bridge what this conversation may read; its folder and settings stay closed."""
+    """A guest conversation may use chat-scoped vallis-commitments commands (bridge enforces chat readability),
+    never raw ledger/digest files, env overrides, global config (chats/set/recipients), or --owner/--for digests."""
     if not guest:
         return None
-    if any(COMMITMENTS.search(COMMITMENTS_MINE.sub(" ", command)) for command in commands):
+    for command in commands:
+        if COMMITMENTS_RAW.search(command):
+            return COMMITMENTS_REASON
+        for cargs in _commitments_invocations(command):
+            if not _commitments_args_allowed(cargs):
+                return COMMITMENTS_REASON
+    if any(COMMITMENTS_RAW.search(path) for path in paths):
         return COMMITMENTS_REASON
-    if any(COMMITMENTS.search(path) for path in paths):
-        return COMMITMENTS_REASON
+    return None
 PRIVATE_REASON = ("This conversation works in its own folder: the owner's private folder (its notes, files and results) "
                   "is not available here, and nothing from it is sent to this chat. Tell the person it is not available here.")
 
@@ -99,6 +150,81 @@ def guard_settings():
 
 def _inside(path, root):
     return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+TELEGRAM_REASON = ("This is a guest conversation: direct access to the My Telegram service, its socket, files, "
+                   "or service commands is not available here. Use the My Telegram plugin tools (tg_account_*).")
+TELEGRAM_CLIENT_DIR = "/etc/vallis-integrations-clients"
+TELEGRAM_SOCKET = "/run/vallis-integrations/telegram.sock"
+TELEGRAM_ROOTS = (
+    "/etc/vallis-integrations", "/var/lib/vallis-integrations/telegram",
+    "/var/lib/vallis-integrations/telegram-instances", "/opt/vallis-integrations/telegram-releases",
+    "/run/credentials/vallis-tg.service", TELEGRAM_CLIENT_DIR,
+)
+# The health-only vallis-tg-status executable is not a match. Service unit names are.
+TELEGRAM_COMMAND = re.compile(
+    r"(?<![\w.-])(?:vallis-tg(?:@[a-z0-9-]*)?(?:\.service|\.socket)?|service\.main)(?![\w.-])"
+    r"|\bVALLIS_TG_(?:SOCKET|STATE|DOWNLOADS|KEY_FILE|APP_CREDS)\b"
+)
+TELEGRAM_CREDENTIALS = re.compile(r"^/run/credentials/vallis-tg@[a-z0-9-]+\.service(?:/|$)")
+TELEGRAM_SOURCE = re.compile(r"/(?:telegram-account/service|deploy/telegram-integration/install\.py)(?:/|$)")
+TELEGRAM_PATH_SEPARATORS = re.compile(r"""[\s'"`=:,;|&<>()\[\]{}*?]+""")
+
+
+def telegram_client_settings():
+    # Hooks run as the BB UID even when provider launch does not preserve the BB environment.
+    try:
+        with open(os.path.join(TELEGRAM_CLIENT_DIR, f"{os.getuid()}.json")) as f:
+            record = json.load(f)
+            return record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def telegram_problem(commands, paths, cwd, settings):
+    """Check literal references, including paths in inline code and in arguments such as UNIX-CONNECT:/path."""
+    def absolute(value):
+        return isinstance(value, str) and os.path.isabs(value) and "\0" not in value
+
+    def path_forms(path):
+        # Check both spellings: /var/run, relative paths and symlinks should not hide a protected path.
+        return {os.path.normpath(path), os.path.realpath(path)}
+
+    binding = telegram_client_settings()
+    protected = set(TELEGRAM_ROOTS)
+    for socket in (TELEGRAM_SOCKET, binding.get("socketPath"), settings.get("telegramSocket"),
+                   os.environ.get("VALLIS_TG_SOCKET")):
+        if absolute(socket):
+            forms = path_forms(socket)
+            # A custom socket should live in a dedicated directory. Do not ban the filesystem root.
+            protected.update(forms | {os.path.dirname(p) for p in forms})
+    for extra in (binding.get("protectedPaths"), settings.get("telegramProtectedPaths")):
+        if isinstance(extra, list):
+            protected.update(p for p in extra if absolute(p))
+    roots = {form for path in protected for form in path_forms(path)} - {"/", "//"}
+
+    def reaches(raw):
+        if not raw or "\0" in raw:
+            return False
+        return any(TELEGRAM_SOURCE.search(path) or TELEGRAM_CREDENTIALS.match(path)
+                   or any(_inside(path, root) for root in roots)
+                   for path in path_forms(os.path.join(cwd, os.path.expanduser(raw))))
+
+    if reaches(cwd) or any(reaches(path) for path in paths):
+        return TELEGRAM_REASON
+    for command in commands:
+        if TELEGRAM_COMMAND.search(command) or any(reaches(word) for word in TELEGRAM_PATH_SEPARATORS.split(command)):
+            return TELEGRAM_REASON
+        # Keep whole shell arguments too, e.g. a quoted socket path with spaces.
+        try:
+            words = shlex.split(command, posix=True)
+        except ValueError:
+            continue
+        for word in words:
+            value = re.split(r"[=:]", word, maxsplit=1)[-1]
+            if TELEGRAM_COMMAND.search(word) or reaches(word) or (value != word and reaches(value)):
+                return TELEGRAM_REASON
+    return None
 
 
 def private_problem(commands, paths, cwd, settings):
@@ -236,6 +362,62 @@ def group_memory(con, chat):
     return "separate" if kind and json.loads(kind[0]) == "employee" else "shared"
 
 
+WORK_TOOLS_REASON = ("Working tools are switched off for this group: the tool catalog and browser are unavailable. "
+                     "Images, reactions, messages and the group's commitments are still available.")
+
+
+def working_tools_enabled(thread, data_dir, bb):
+    """Use live group settings for both the group thread and children; no guest-cache delay."""
+    if not thread or not bb or not data_dir:
+        return False
+    con = open_ro(os.path.join(data_dir, "plugins", "telegram-projects", "data.db"))
+    if not con:
+        return True  # Not a Telegram installation.
+
+    def get(key):
+        row = con.execute("select value from state where key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    seen = set()
+    try:
+        while thread and thread not in seen and len(seen) < 16:
+            seen.add(thread)
+            binding = get("group:thread:" + thread)
+            policy = get(binding) if isinstance(binding, str) else None
+            if isinstance(policy, dict):
+                chat = policy.get("chatId")
+                if type(chat) is int and chat < 0 and not policy.get("privateChat"):
+                    bot = policy.get("botId") or get("bot:id")
+                    settings = (get(f"rights:{bot}:group:{chat}") if type(bot) is int else None) or {}
+                    value = settings.get("workingTools")
+                    return value if type(value) is bool else settings.get("who", "access") == "access"
+            row = bb.execute("select parent_thread_id from threads where id=?", (thread,)).fetchone()
+            thread = row[0] if row else None
+        return thread is None
+    finally:
+        con.close()
+
+
+def catalog_tool(tool):
+    # BB aggregates agent tools under its MCP namespace; the catalog also has its own server on some clients.
+    parts = tool.lower().split("__")
+    name = parts[-1]
+    if name.startswith(("tool_", "catalog_")):
+        return True
+    if parts[0] != "mcp" or len(parts) < 3:
+        return False
+    server = parts[1].replace("-", "_")
+    # The unified search/get entries do not carry the family prefix in BB's shared namespace.
+    return server in {"tool_catalog", "bb_tool_catalog"} or (server in {"bb", "bb_bridge"} and name in {"search", "get", "machine_status"})
+
+
+def working_tools_call(commands, event):
+    if catalog_tool(str(event.get("tool_name") or "")):
+        return True
+    return any(args[:1] == ["tools"] or (args[:1] == ["browser-automation"] and "--help" not in args and "-h" not in args)
+               for command in commands for args in (*bb_calls(command), *embedded_bb_calls(command)))
+
+
 def unwrap_shell(words):
     """Codex runs commands as [bash, -lc, SCRIPT]: the guard checks SCRIPT itself."""
     if len(words) == 3 and os.path.basename(str(words[0])) in ("bash", "sh", "zsh") and words[1] in ("-c", "-lc"):
@@ -322,6 +504,7 @@ class Scope:
     """The guest conversation's own reach: itself and its descendants, its project."""
     def __init__(self, thread, bb, data_dir):
         self.thread, self.bb, self.data_dir = thread, bb, data_dir
+        self.authorized_schedule_edits = set()
         row = bb.execute("select project_id from threads where id=?", (thread,)).fetchone() if bb and thread else None
         self.project = row[0] if row else None
 
@@ -379,15 +562,99 @@ def limit(name, default):
         return default
 
 
+BROWSER_REASON = ("This conversation can use an isolated headless browser only: "
+                  "bb browser-automation open --backend local --headless --machine <host-id>. "
+                  "Use that session in this thread. Desktop browsers are not available here.")
+
+
+def browser_sessions(scope):
+    if not scope.thread:
+        return None
+    try:
+        call = subprocess.run([os.environ.get("BB_CLI") or "bb", "browser-automation", "list", "--thread", scope.thread, "--json"],
+                              capture_output=True, text=True, timeout=5,
+                              env={**os.environ, "BB_THREAD_ID": scope.thread})
+        if call.returncode != 0:
+            return None
+        data = json.loads(call.stdout)
+        if isinstance(data, dict) and data.get("ok") is True:
+            data = data.get("data")
+        return data if isinstance(data, list) and all(isinstance(s, dict) for s in data) else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def browser_allowed(args, scope):
+    action = args[0] if args else ""
+    if action not in {"open", "list", "run", "pages", "screenshot", "preview", "stop", "close"}:
+        return False
+    values = {"--thread", "--machine", "--backend"} if action == "open" else {"--thread"}
+    switches = {"--json", "--headless"} if action == "open" else {"--json"}
+    if action == "run":
+        # The CLI resolves --script-file on the explicitly named host, not necessarily this workspace.
+        values |= {"--script", "--timeout", "--timeout-ms"}
+    elif action == "screenshot":
+        values.add("--page")
+    elif action == "preview":
+        values |= {"--after-sequence", "--size"}
+    opts, positional = {}, []
+    it = iter(args[1:])
+    for arg in it:
+        if not arg.startswith("-"):
+            positional.append(arg)
+            continue
+        key, eq, value = arg.partition("=")
+        if key in opts:
+            return False
+        if key in switches and not eq:
+            opts[key] = True
+        elif key in values:
+            val = value if eq else next(it, "")
+            if not val or (not eq and val.startswith("--") and key != "--script"):
+                return False
+            opts[key] = val
+        else:
+            return False
+    if "--thread" in opts and opts["--thread"] != scope.thread:
+        return False
+    if action == "open":
+        return not positional and opts.get("--backend") == "local" and opts.get("--headless") is True and bool(opts.get("--machine"))
+    sessions = browser_sessions(scope)
+    if sessions is None:
+        return False
+    if action == "list":
+        return not positional and all(s.get("backend") == "local" and s.get("threadId") == scope.thread for s in sessions)
+    return len(positional) == 1 and any(s.get("id") == positional[0] and s.get("backend") == "local"
+                                        and s.get("threadId") == scope.thread for s in sessions)
+
+
 def guest_bb_allowed(args, scope):
     head = args[:2]
     # Help only describes commands; it changes nothing.
     if "--help" in args or "-h" in args or args[:1] == ["help"]:
         return True
-    # The bridge itself checks where a guest conversation may send.
-    if args[:1] == ["status"] or head in (["voice", "transcribe"], ["telegram-projects", "search-history"], ["telegram-projects", "send"], ["telegram-projects", "topic"],
-                                          ["telegram-projects", "delete"], ["telegram-projects", "edit"],   # С80, С82: the bridge checks whose message it is
-                                          ["skill", "list"], ["skill", "show"]):
+    # Agent's own capabilities in guest conversations (owner principle 07.12):
+    # open everything the agent can do (images, reactions, schedules, chat messages, commitments for readable chats,
+    # tool catalog, isolated headless browser, transcription); keep closed only OTHER people's data, owner's private
+    # data/secrets/Chrome/Mac/KB, and installation/BB management.
+    if args[:1] == ["status"] or head in (
+        ["voice", "transcribe"],
+        ["telegram-projects", "search-history"], ["telegram-projects", "send"], ["telegram-projects", "topic"],
+        ["telegram-projects", "delete"], ["telegram-projects", "edit"],   # С80, С82: bridge checks whose message it is
+        ["telegram-projects", "react"],                                   # reactions: bridge checks chat rights
+        ["telegram-projects", "bind-schedule"],                           # Д4: bridge binds to verified turn author
+        ["skill", "list"], ["skill", "show"],
+        ["image-gen", "generate"], ["image-gen", "edit"], ["image-gen", "status"],
+        ["image-gen", "services"], ["image-gen", "retry"], ["image-gen", "cancel"],
+        ["tools", "search"], ["tools", "get"], ["tools", "describe"], ["tools", "call"], ["tools", "run"], ["tools", "machines"],
+    ):
+        return True
+    if args[:1] == ["browser-automation"]:
+        allowed = browser_allowed(args[1:], scope)
+        if not allowed:
+            scope.reason = BROWSER_REASON
+        return allowed
+    if args[:1] == ["local-transcribe"]:
         return True
     if len(head) == 2 and head[0] == "thread":
         if head[1] in ("spawn", "create"):
@@ -424,6 +691,9 @@ def guest_bb_allowed(args, scope):
     if head == ["personal-assistant", "case"]:
         # С65: a guest keeps the cases of its own chat; the command itself refuses another chat's case, and --all.
         return "--all" not in args
+    if head == ["personal-assistant", "commitments"]:
+        # Д5: chat-scoped commitments; commitments_problem enforces subcommand/flag rules and the tool enforces readable(chat).
+        return _commitments_args_allowed(args[2:])
     if head == ["personal-assistant", "trace"]:
         # Mycelium step 1: a guest appends a trace of its own place and finds what its place may see; the command decides.
         return True
@@ -448,8 +718,55 @@ def guest_bb_allowed(args, scope):
         if head[1] in ("create", "list"):
             return bool(target) and scope.owns(target)
         ids = positionals(args[2:])
-        return bool(ids) and all(scope.owns_automation(a) for a in ids) and (target is None or scope.owns(target))
+        # For a bound edit the author controls the schedule, not the existing target. Forcing a run
+        # still acts in the target conversation, and choosing a new target still requires reach there.
+        edits = scope.authorized_schedule_edits if head[1] in {"update", "delete", "pause", "resume"} else ()
+        return (bool(ids) and all(a in edits or scope.owns_automation(a) for a in ids)
+                and (target is None or scope.owns(target)))
     return False
+
+
+SCHEDULE_EDIT_REASON = ("Only the person who requested this bound schedule or the owner can change or delete it. "
+                        "Their current Telegram request could not be verified.")
+SCHEDULE_MUTATIONS = {"update", "delete", "pause", "resume", "run"}
+SCHEDULE_ID = re.compile(r"auto_[a-zA-Z0-9_-]{1,120}")
+
+
+def schedule_mutations(commands):
+    return [args for command in commands for args in (*bb_calls(command), *embedded_bb_calls(command))
+            if args[:1] == ["automation"] and len(args) > 1 and args[1] in SCHEDULE_MUTATIONS
+            and args[2:] not in (["--help"], ["-h"])]
+
+
+def bound_schedule_problem(commands, mutations, scope):
+    # The binding follows the automation ID, regardless of the caller or current target thread.
+    if not scope.data_dir:
+        return None
+    bridge = open_ro(os.path.join(scope.data_dir, "plugins", "telegram-projects", "data.db"))
+    if not bridge:
+        return None
+    try:
+        for args in mutations:
+            ids = positionals(args[2:])
+            if not ids or any(not SCHEDULE_ID.fullmatch(a) for a in ids):
+                return SCHEDULE_EDIT_REASON
+            for automation in ids:
+                if automation in scope.authorized_schedule_edits:
+                    continue
+                bound = bridge.execute("select 1 from state where key glob ? limit 1",
+                                       ("schedule:req:*:" + automation,)).fetchone()
+                if not bound:
+                    continue
+                if not scope.thread or any(overrides_identity(command) for command in commands):
+                    return SCHEDULE_EDIT_REASON
+                check = subprocess.run([os.environ.get("BB_CLI") or "bb", "telegram-projects", "check-schedule-edit", automation],
+                                       capture_output=True, timeout=5, env={**os.environ, "BB_THREAD_ID": scope.thread})
+                if check.returncode != 0:
+                    return SCHEDULE_EDIT_REASON
+                scope.authorized_schedule_edits.add(automation)
+        return None
+    finally:
+        bridge.close()
 
 
 ALERTS = "guest-thread-guard-alerts.jsonl"
@@ -537,19 +854,46 @@ def main():
         return 0
     tool_input = event.get("tool_input") or {}
     commands, paths = commands_of(tool_input), paths_of(tool_input)
-    if not commands and not paths:
+    work_tools = working_tools_call(commands, event)
+    if not commands and not paths and not work_tools:
         return 0
     try:
         guest, data_dir, thread, bb = is_guest(event)
     except Exception:
         guest, data_dir, thread, bb = True, data_dir_setting(), None, None
+    if work_tools:
+        try:
+            enabled = working_tools_enabled(thread, data_dir, bb)
+        except (OSError, sqlite3.Error, ValueError, AttributeError):
+            enabled = False
+        if not enabled:
+            print(WORK_TOOLS_REASON, file=sys.stderr)
+            return 2
     problem = (secrets_problem(commands, paths, guest) or commitments_place_problem(commands)
                or commitments_problem(commands, paths, guest))
     if not problem and guest:
-        problem = private_problem(commands, paths, event.get("cwd"), guard_settings())
+        settings = guard_settings()
+        cwd = event.get("cwd") or os.getcwd()
+        workdir = tool_input.get("workdir") if isinstance(tool_input, dict) else None
+        command_cwd = os.path.join(cwd, workdir) if isinstance(workdir, str) and workdir else cwd
+        problem = (telegram_problem(commands, paths, command_cwd, settings)
+                   or private_problem(commands, paths, cwd, settings))
     if problem:
         print(problem, file=sys.stderr)
         return 2
+    try:
+        scope = Scope(thread, bb, data_dir)
+    except (sqlite3.Error, ValueError, AttributeError):
+        scope = Scope(thread, None, data_dir)
+    mutations = schedule_mutations(commands)
+    if mutations:
+        try:
+            problem = bound_schedule_problem(commands, mutations, scope)
+        except (OSError, sqlite3.Error, ValueError, AttributeError, subprocess.TimeoutExpired):
+            problem = SCHEDULE_EDIT_REASON
+        if problem:
+            print(problem, file=sys.stderr)
+            return 2
     if not guest:
         return 0
     if assistant_guest_closed(data_dir):
@@ -558,10 +902,6 @@ def main():
         if commands or outside:
             print(ASSISTANT_REASON, file=sys.stderr)
             return 2
-    try:
-        scope = Scope(thread, bb, data_dir)
-    except Exception:
-        scope = Scope(None, None, "")
     scope.reason = None
     for command in commands:
         if (any(not guest_bb_allowed(args, scope) for args in bb_calls(command))

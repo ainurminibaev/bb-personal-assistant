@@ -1,0 +1,75 @@
+#!/usr/bin/python3 -I
+"""Check the local Telegram RPC from the BB account; does not log in to Telegram."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import re
+import sys
+
+
+SOCKET = "/run/vallis-integrations/telegram.sock"
+CLIENT_DIR = Path("/etc/vallis-integrations-clients")
+
+
+def client_binding():
+    try:
+        record = json.loads((CLIENT_DIR / f"{os.getuid()}.json").read_text())
+    except FileNotFoundError:
+        return os.environ.get("VALLIS_TG_SOCKET") or SOCKET, None
+    if not isinstance(record, dict):
+        raise ValueError("invalid binding")
+    name = record["instance"]
+    path = record["socketPath"]
+    if (name is not None and not re.fullmatch(r"[a-z][a-z0-9-]{0,20}", name)) or not os.path.isabs(path) or "\0" in path:
+        raise ValueError("invalid binding")
+    return path, name
+
+
+def status():
+    try:
+        path, name = client_binding()
+    except (OSError, ValueError, KeyError, TypeError):
+        return dict(state="error", reason="invalid My Telegram client binding", action="rerun the host setup as root")
+    unit = f"vallis-tg@{name}" if name else "vallis-tg"
+    config = "/etc/vallis-integrations" + (f"/telegram-instances/{name}" if name else "")
+    action = (f"check {config}/telegram-app.env and rerun setup.py telegram-integration"
+              f"{' --instance ' + name if name else ''} as root; see systemctl status {unit}.socket {unit}.service")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(8)
+            client.connect(path)
+            client.sendall(b'{"action":"health"}\n')
+            with client.makefile("rb") as incoming:
+                reply = json.loads(incoming.readline(4096))
+        if reply.get("ok") is True and reply["result"]["service"] == "vallis-tg" and reply["result"]["status"] == "ok":
+            return dict(state="installed", reason="ok — vallis-tg answered on the local socket", action="")
+        if reply.get("error", {}).get("code") == "unauthorized_uid":
+            raise PermissionError
+    except (FileNotFoundError, ConnectionRefusedError):
+        return dict(state="needs_setup", reason=f"{unit}.socket is not listening", action=action)
+    except PermissionError:
+        return dict(state="error", reason="run the check as the Linux account running BB (the configured socket owner)",
+                    action=action)
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        pass
+    return dict(state="error", reason="vallis-tg did not return a healthy response", action=action)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="machine-readable tool state")
+    args = parser.parse_args()
+    result = status()
+    ok = result["state"] == "installed"
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print("telegram-integration: " + ("ok" if ok else f"{result['reason']}; {result['action']}"),
+              file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

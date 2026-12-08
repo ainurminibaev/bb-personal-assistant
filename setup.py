@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import os
 import json
+import pwd
 import urllib.request
 import uuid
 import re
@@ -103,12 +104,54 @@ def configure_bridge(kind, inbox, machine=None):
     # другом сервере", 25.11: the owner's picture in a new employee's private chat). Set when empty.
     if machine and "telegramFileHostId" in values and not values.get("telegramFileHostId"):
         bb("plugin", "config", "telegram-projects", "set", "telegramFileHostId", machine)
+    # Д8: approved people may request access to an employee's private chat out of the box (С62).
+    if kind == "employee" and "employeePrivateRequests" in values and values.get("employeePrivateRequests") is not True:
+        bb("plugin", "config", "telegram-projects", "set", "employeePrivateRequests", "true")
     # Voice of the bridge goes through the server's speech service when it is installed (a path that no longer
     # exists, e.g. a retired local recognizer, is replaced; a working custom router stays).
     router = VOICE_ROUTER
     current = values.get("voiceRouterPath") or ""
     if router.exists() and current != str(router) and (not current or not Path(current).exists()):
         bb("plugin", "config", "telegram-projects", "set", "voiceRouterPath", str(router))
+
+
+def configure_agent_bots(description, employee_name, employee=None, clone=None):
+    """Д8: populate the bridge's `agentBots` from the organization's employee registry, keeping any manually added IDs."""
+    ids = organization.agent_bot_ids(description, employee_name, employee, clone)
+    if not ids:
+        return
+    values = bb("plugin", "config", "telegram-projects")
+    values = values.get("values", values)
+    if "agentBots" not in values:
+        return
+    existing = [x for x in re.split(r"[\s,]+", str(values.get("agentBots") or "").strip()) if x.isdigit() and int(x) > 0]
+    merged = list(existing)
+    for bid in ids:
+        if bid not in merged:
+            merged.append(bid)
+    wanted = ",".join(merged)
+    if wanted != str(values.get("agentBots") or "").strip():
+        bb("plugin", "config", "telegram-projects", "set", "agentBots", wanted)
+
+
+def configure_image_gen(kind, machine, plugins=None):
+    """Д6: on an employee server with image-gen installed, configure this machine as executor when workerHosts is empty."""
+    if kind != "employee" or not machine:
+        return
+    if plugins is not None:
+        plugin = plugins.get("image-gen")
+        if not plugin or not plugin.get("enabled", True):
+            return
+    try:
+        cfg = bb("plugin", "config", "image-gen")
+    except Exception:
+        return
+    values = cfg.get("values", cfg)
+    if "workerHosts" not in values:
+        return
+    current = str(values.get("workerHosts") or "").strip()
+    if current in ("", "[]"):
+        bb("plugin", "config", "image-gen", "set", "workerHosts", json.dumps([machine]))
 
 
 EMPLOYEE_IDLE_SESSION_MINUTES = 10
@@ -331,7 +374,7 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
         target.write_bytes(source)
         target.chmod(0o755)
     # Agents start hooks without BB variables: the hook finds BB's data here.
-    # Only dataDir is the installer's; limits set next to it by hand (maxSchedules, guestSchedules...) stay.
+    # Keep settings set by hand (guestSchedules, etc.) next to the installation paths.
     settings = target.with_name("guest-thread-guard.json")
     try:
         current = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
@@ -340,6 +383,10 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
     if not isinstance(current, dict):
         raise SystemExit(f"{settings} must hold a JSON object; fix or remove it, then run setup again.")
     wanted = {**current, "dataDir": str(data_dir)}
+    # Use the same socket override as the plugin; persist it for hooks started without this environment.
+    socket = os.environ.get("VALLIS_TG_SOCKET")
+    if socket and os.path.isabs(socket):
+        wanted["telegramSocket"] = socket
     if private:  # С76: the owner's folder, closed to conversations that live in their own folders
         folder, allow = private
         wanted.update(privateRoot=str(folder), privateAllow=[str(a) for a in allow])
@@ -364,12 +411,30 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
     return target
 
 
+TELEGRAM_HOST_STEP = Path(__file__).resolve().parent / "deploy/telegram-integration/install.py"
+
+
+def telegram_host_setup(*args, elevate=False):
+    # Keep BB, its managed files and its plugins under the BB user, not under sudo.
+    command = ["/usr/bin/python3", "-I", str(TELEGRAM_HOST_STEP), *args]
+    if elevate and os.geteuid() != 0:
+        command = ["/usr/bin/sudo", "--", *command]
+    try:
+        subprocess.run(command, check=True)
+    except FileNotFoundError as error:
+        raise SystemExit("The Telegram host step requires Linux and administrator privileges. "
+                         "See docs/install.md for the separate root command.") from error
+
+
 def main():
     if sys.argv[1:2] == ["acceptance"]:
         sys.exit(acceptance_main(sys.argv[2:]))
     if sys.argv[1:2] == ["tools"]:
         # setup.py tools status [--json] [--workspace <folder>]: the state of every tool of this installation.
         sys.exit(tools.main(sys.argv[2:]))
+    if sys.argv[1:2] == ["telegram-integration"]:
+        telegram_host_setup(*sys.argv[2:])
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--machine", required=True, help="BB host ID of this folder")
     parser.add_argument("--name", default="Personal Assistant", help="Display name for a newly created BB project")
@@ -398,7 +463,13 @@ def main():
                         help="Put new groups and people's chats into folders of their own (С76); off by default until the owner's word")
     parser.add_argument("--inbox", type=Path,
                         help="Folder for received Telegram files (default: telegram-inbox next to the workspace)")
+    parser.add_argument("--telegram-public-origin", metavar="HTTPS_ORIGIN",
+                        help="Install My Telegram for the current BB user (requires sudo; see docs/install.md for split setup)")
+    parser.add_argument("--telegram-instance", metavar="NAME",
+                        help="Name of this My Telegram instance when using --telegram-public-origin")
     args = parser.parse_args()
+    if args.telegram_instance and not args.telegram_public_origin:
+        parser.error("--telegram-instance requires --telegram-public-origin")
     package = Path(__file__).resolve().parent
     root = args.workspace.expanduser().resolve()
     if root == package or package in root.parents:
@@ -449,6 +520,12 @@ def main():
     if len(projects) > 1:
         raise SystemExit("Multiple BB projects use this folder. Check their workspace bindings.")
     decisions, tool_problems = tools.select(REGISTRY, args.kind, description, employee)
+    if args.telegram_public_origin:
+        if not decisions["telegram-integration"][0]:
+            raise SystemExit("My Telegram is excluded by the installation's tools policy.")
+        instance_args = ("--instance", args.telegram_instance) if args.telegram_instance else ()
+        telegram_host_setup("--bb-user", pwd.getpwuid(os.getuid()).pw_name,
+                            "--public-origin", args.telegram_public_origin, *instance_args, elevate=True)
     sources = dict(s.split("=", 1) for s in args.tool_source if "=" in s)
     missing = [src for pid, src in SOURCES.items() if pid not in installed]
     # General plugins of the list (knowledge base, pictures...): what this installation gets and does not have yet.
@@ -490,8 +567,10 @@ def main():
                          "Transferring coordinator instructions requires stable Telegram Bridge 0.9.21 or later.")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     configure_bridge(args.kind, (args.inbox or root.parent / "telegram-inbox").expanduser().resolve(), args.machine)
+    configure_image_gen(args.kind, args.machine, {p["id"]: p for p in bb("plugin", "list")["plugins"]})
     if clone is not None:
         configure_curators(description, employee)
+        configure_agent_bots(description, args.employee, employee, clone)
     try:
         with (root / "projects.md").open("x", encoding="utf-8") as registry:
             registry.write((package / "projects.md").read_text(encoding="utf-8"))

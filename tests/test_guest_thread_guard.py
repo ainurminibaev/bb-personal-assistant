@@ -1,6 +1,9 @@
 """Guest thread guard: a group thread loses BB control, the owner's thread keeps it.
 The calling thread comes from the agent session ID, as Codex and Claude Code start hooks without BB variables."""
-import json, os, shutil, sqlite3, subprocess, sys, tempfile, unittest
+import importlib.util
+import json, os, shlex, shutil, sqlite3, subprocess, sys, tempfile, unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 HOOK = os.path.join(os.path.dirname(__file__), "..", "hooks", "guest-thread-guard.py")
 
@@ -8,13 +11,15 @@ HOOK = os.path.join(os.path.dirname(__file__), "..", "hooks", "guest-thread-guar
 class GuestGuard(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
         data = os.path.join(self.dir, ".bb-data")
         os.makedirs(os.path.join(data, "plugins", "telegram-projects"))
         con = sqlite3.connect(os.path.join(data, "plugins", "telegram-projects", "data.db"))
         con.execute("create table state(key text primary key, value text)")
-        rows = {"group:thread:thr_group": "group:policy:-100:3", "group:policy:-100:3": {"chatId": -100, "topicId": 3},
+        rows = {"group:thread:thr_group": "group:policy:-100:3", "group:policy:-100:3": {"chatId": -100, "topicId": 3, "botId": 5},
                 "group:thread:thr_ownertopic": "group:policy:-200:4", "group:policy:-200:4": {"chatId": -200, "topicId": 4, "ownerTopic": True},
                 "group:thread:thr_ownergroup": "group:policy:-300:0", "group:policy:-300:0": {"chatId": -300, "topicId": 0},
+                "group:thread:thr_person": "group:policy:123:0", "group:policy:123:0": {"chatId": 123, "privateChat": True},
                 "rights:5:group:-300": {"memory": "shared"}, "rights:5:group:-100": {"memory": "separate"},
                 "rights:install-kind": "employee"}
         for k, v in rows.items():
@@ -24,7 +29,7 @@ class GuestGuard(unittest.TestCase):
         bb.execute("create table events(thread_id text, provider_thread_id text)")
         bb.execute("create table threads(id text primary key, parent_thread_id text, project_id text, status text)")
         for thread, session, parent in [("thr_group", "s-group", None), ("thr_child", "s-child", "thr_group"),
-                                        ("thr_owner", "s-owner", None), ("thr_ownertopic", "s-ownertopic", None), ("thr_ownergroup", "s-ownergroup", None)]:
+                                        ("thr_person", "s-person", None), ("thr_owner", "s-owner", None), ("thr_ownertopic", "s-ownertopic", None), ("thr_ownergroup", "s-ownergroup", None)]:
             bb.execute("insert into events values(?,?)", (thread, session))
             bb.execute("insert into threads values(?,?,?,?)", (thread, parent, "proj_team", "idle"))
         bb.commit(); bb.close()
@@ -40,14 +45,138 @@ class GuestGuard(unittest.TestCase):
         with open(os.path.join(hooks, "guest-thread-guard.json"), "w") as f:
             json.dump({"dataDir": data, "guestSchedules": True}, f)
 
-    def run_hook(self, session, tool_input, thread=None, cwd=None):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("BB_")}
+    def hook_result(self, session, tool_input, thread=None, cwd=None, tool="Bash", extra_env=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BB_", "VALLIS_TG_"))}
+        env.update(extra_env or {})
         env["XDG_RUNTIME_DIR"] = self.dir
         if thread: env["BB_THREAD_ID"] = thread
-        event = {"session_id": session, "tool_name": "Bash", "tool_input": tool_input}
+        event = {"session_id": session, "tool_name": tool, "tool_input": tool_input}
         if cwd: event["cwd"] = cwd
         return subprocess.run([sys.executable, self.hook], input=json.dumps(event),
-                              capture_output=True, text=True, env=env).returncode
+                              capture_output=True, text=True, env=env)
+
+    def run_hook(self, *args, **kwargs):
+        return self.hook_result(*args, **kwargs).returncode
+
+    def assert_telegram_blocked(self, session, tool_input, **kwargs):
+        result = self.hook_result(session, tool_input, **kwargs)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("direct access to the My Telegram service", result.stderr)
+        self.assertIn("tg_account_*", result.stderr)
+        self.assertNotIn("/run/vallis-integrations", result.stderr)
+
+    def test_my_telegram_denies_direct_socket_clients_for_guests(self):
+        socket = "/run/vallis-integrations/telegram.sock"
+        commands = (
+            f"nc -U {socket}",
+            f"socat - UNIX-CONNECT:{socket}",
+            ["curl", "--unix-socket", socket, "http://example.test/"],
+            f"curl --unix-socket={socket} http://example.test/",
+            ["/usr/bin/bash", "-lc", f"python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{socket}\")'"],
+            f"python3 - <<'PY'\nimport socket\nsocket.socket(socket.AF_UNIX).connect({socket!r})\nPY",
+            "nc -U /var/run/vallis-integrations/telegram.sock",
+            "nc -U \"$VALLIS_TG_SOCKET\"",
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                self.assert_telegram_blocked("s-group", {"command": command})
+                self.assert_telegram_blocked("s-person", {"command": command})
+                self.assert_telegram_blocked("s-child", {"command": command}, tool="exec_command")
+                self.assertEqual(self.run_hook("s-owner", {"command": command}), 0)
+
+    def test_my_telegram_denies_direct_files_and_directories_for_guests(self):
+        for tool_input, cwd in (
+            ({"command": "ls /run/vallis-integrations"}, None),
+            ({"command": "ls /var/lib/vallis-integrations/telegram/"}, None),
+            ({"command": "cat /etc/vallis-integrations/telegram.key"}, None),
+            ({"command": "ls -R /etc/vallis-integrations"}, None),
+            ({"file_path": "/var/lib/vallis-integrations/telegram/audit.jsonl"}, None),
+            ({"path": "/etc/vallis-integrations/telegram-app.env"}, None),
+            ({"file_path": "../vallis-integrations/telegram/state.enc"}, "/var/lib/example"),
+            ({"pattern": "/run/credentials/vallis-tg.service/*"}, None),
+            ({"command": "ls", "workdir": "vallis-integrations"}, "/run"),
+        ):
+            with self.subTest(tool_input=tool_input):
+                self.assert_telegram_blocked("s-group", tool_input, cwd=cwd)
+                self.assertEqual(self.run_hook("s-owner", tool_input, cwd=cwd), 0)
+        self.assertEqual(self.run_hook("s-group", {"command": "ls /var/lib/vallis-integrations/telegram-test"}), 0)
+        self.assertEqual(self.run_hook("s-group", {"path": "test/telegram.sock"}), 0)
+
+    def test_my_telegram_denies_service_launchers_but_allows_health_probe(self):
+        for command in (
+            "python3 -EsB -m service.main", "python3 telegram-account/service/main.py",
+            "python3 deploy/telegram-integration/install.py",
+            "/opt/vallis-integrations/telegram-releases/fixture/venv/bin/python -V",
+            "systemctl restart vallis-tg.service", "systemctl stop vallis-tg.socket",
+            "journalctl -u vallis-tg", "/usr/local/bin/vallis-tg",
+        ):
+            with self.subTest(command=command):
+                self.assert_telegram_blocked("s-group", {"command": command})
+                self.assertEqual(self.run_hook("s-ownertopic", {"command": command}), 0)
+        for command in ("vallis-tg-status", ["/usr/local/bin/vallis-tg-status", "--json"]):
+            self.assertEqual(self.run_hook("s-group", {"command": command}), 0)
+
+    def test_my_telegram_protects_configured_socket_parent_and_extra_paths(self):
+        socket = os.path.join(self.dir, "fake runtime", "service.sock")
+        state = os.path.join(self.dir, "fake-state")
+        cfg = os.path.join(os.path.dirname(self.hook), "guest-thread-guard.json")
+        with open(cfg, "w") as f:
+            json.dump({"dataDir": self.data, "telegramSocket": socket, "telegramProtectedPaths": [state]}, f)
+        # The socket need not exist yet. Only the guard runs, never any of these commands.
+        for tool_input in (
+            {"command": f"socat - UNIX-CONNECT:{shlex.quote(socket)}"},
+            {"command": ["nc", "-U", socket]},
+            {"path": os.path.dirname(socket)},
+            {"file_path": os.path.join(state, "example.key")},
+            {"command": "ls /run/vallis-integrations"},
+        ):
+            with self.subTest(tool_input=tool_input):
+                self.assert_telegram_blocked("s-group", tool_input)
+                self.assertEqual(self.run_hook("s-owner", tool_input), 0)
+        alias = os.path.join(self.dir, "example-link")
+        os.symlink(os.path.dirname(socket), alias)
+        self.assert_telegram_blocked("s-group", {"command": "ls example-link"}, cwd=self.dir)
+        self.assert_telegram_blocked("s-group", {"path": "/tmp/example-tg-env/service.sock"},
+                                     extra_env={"VALLIS_TG_SOCKET": "/tmp/example-tg-env/service.sock"})
+
+    def test_my_telegram_named_units_and_uid_binding(self):
+        # Point the copied hook at a synthetic host registry instead of altering /etc.
+        from pathlib import Path
+        registry = Path(self.dir) / "bindings"
+        registry.mkdir()
+        fixture = Path(self.hook)
+        fixture.write_text(fixture.read_text().replace('TELEGRAM_CLIENT_DIR = "/etc/vallis-integrations-clients"',
+                                                       f"TELEGRAM_CLIENT_DIR = {str(registry)!r}"))
+        sock = Path(self.dir) / "named-runtime/telegram-beta.sock"
+        state = Path(self.dir) / "named-state/beta"
+        (registry / f"{os.getuid()}.json").write_text(json.dumps({
+            "instance": "beta", "socketPath": str(sock), "protectedPaths": [str(state)],
+        }))
+        for tool_input in (
+            {"command": ["nc", "-U", str(sock)]}, {"file_path": str(state / "shared.enc")},
+            {"command": "systemctl status vallis-tg@beta.socket"},
+            {"path": "/var/lib/vallis-integrations/telegram-instances/beta"},
+            {"path": "/run/credentials/vallis-tg@beta.service/telegram.key"},
+        ):
+            with self.subTest(tool_input=tool_input):
+                self.assert_telegram_blocked("s-group", tool_input)
+                self.assert_telegram_blocked("s-child", tool_input, tool="exec_command")
+                self.assertEqual(self.run_hook("s-owner", tool_input), 0)
+
+    def test_my_telegram_plugin_tools_remain_available_in_guest_threads(self):
+        for tool, args in (
+            ("tg_account_connect", {"mode": "personal"}), ("tg_account_status", {}),
+            ("tg_account_permissions", {"chat_id": 123, "read": True}),
+            ("tg_account_read", {"operation": "read_history", "chat_id": 123}),
+            ("tg_account_download", {"chat_id": 123, "message_id": 1}),
+            ("tg_account_send", {"chat_id": 123, "file_path": "outputs/example.txt"}),
+            ("tg_account_disconnect", {"mode": "personal"}),
+        ):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.run_hook("s-group", args, tool=f"mcp__bb__{tool}"), 0)
+        # An official tool name doesn't exempt a directly supplied service path.
+        self.assert_telegram_blocked("s-group", {"file_path": "/etc/vallis-integrations/telegram.key"},
+                                     tool="mcp__bb__tg_account_send")
 
     def test_credentials_store(self):
         # everyone: the store and the age key are not read directly
@@ -75,21 +204,35 @@ class GuestGuard(unittest.TestCase):
                             "BB_THREAD_ID=thr_owner bb personal-assistant commitments list"):
                 self.assertEqual(self.run_hook(who, {"command": command}), 2, command)
         self.assertEqual(self.run_hook("s-owner", {"command": "HOME=/tmp/x npm test; vallis-commitments list"}), 0)
-        for command in ("vallis-commitments list", "x; /usr/local/bin/vallis-commitments render --chat -1009990001111",
-                        "cat ~/.local/share/vallis/commitments/ledger.json", "bb personal-assistant commitments list",
-                        "cat /srv/x/local/commitments/ledger.json"):
+        # Raw ledger/digest files and global/owner commands stay blocked for guests
+        for command in ("cat ~/.local/share/vallis/commitments/ledger.json",
+                        "cat /srv/x/local/commitments/ledger.json",
+                        "vallis-commitments chats add -1009990001111",
+                        "vallis-commitments set --language en",
+                        "vallis-commitments recipients add 9002",
+                        "vallis-commitments render --for 9002",
+                        "vallis-commitments post --owner --comment ok",
+                        "vallis-commitments post --for 9002 --comment ok",
+                        "bb personal-assistant commitments chats list",
+                        "bb personal-assistant commitments post --owner"):
             self.assertEqual(self.run_hook("s-group", {"command": command}), 2, command)
             self.assertEqual(self.run_hook("s-child", {"command": command}), 2, command)
             self.assertEqual(self.run_hook("s-owner", {"command": command}), 0, command)
         self.assertEqual(self.run_hook("s-group", {"file_path": "/var/lib/e/.local/share/vallis/commitments/digests/2026-03-10.md"}), 2)
         self.assertEqual(self.run_hook("s-group", {"command": "git log --grep commitments"}), 0)
-        # a guest reads only through `mine`: the chat it serves, or the person's own promises
+        # Д5: chat-scoped commitments commands work in guest conversations (tool enforces readable(chat) via bridge)
         for command in ("vallis-commitments mine --chat -1009990001111", "vallis-commitments mine --person 9002 --done 3",
-                        ["bash", "-lc", "vallis-commitments mine --chat -1009990001111 --who Борис"]):
+                        ["bash", "-lc", "vallis-commitments mine --chat -1009990001111 --who Борис"],
+                        "vallis-commitments collect --chat -1009990001111 --since 2026-03-01",
+                        "vallis-commitments add --chat -1009990001111 --who Борис --who-id 9002 --for Анна --what смета --message 10",
+                        "vallis-commitments list --chat -1009990001111",
+                        "vallis-commitments remind --chat -1009990001111",
+                        "vallis-commitments render --chat -1009990001111",
+                        "vallis-commitments post --chat -1009990001111 --comment ok",
+                        "bb personal-assistant commitments list --chat -1009990001111"):
             self.assertEqual(self.run_hook("s-group", {"command": command}), 0, command)
-        for command in ("vallis-commitments mine --chat -1 ; vallis-commitments list",
+        for command in ("vallis-commitments mine --chat -1 ; vallis-commitments recipients add 9002",
                         "VALLIS_COMMITMENTS_HISTORY=./fake vallis-commitments mine --person 9002",
-                        "vallis-commitments recipients add 9002", "vallis-commitments render --for 9002",
                         "vallis-commitments mine --person 1 && cat ~/.local/share/vallis/commitments/ledger.json"):
             self.assertEqual(self.run_hook("s-group", {"command": command}), 2, command)
     def test_c76_a_group_in_its_own_folder_does_not_reach_the_owners_folder(self):
@@ -192,6 +335,112 @@ class GuestGuard(unittest.TestCase):
         no("bb personal-assistant tools")
         no("bb personal-assistant tools --guest --all")
         no("bb personal-assistant alerts")
+
+    def test_guest_browser_requires_local_headless(self):
+        def run(command):
+            return self.run_hook("s-group", {"command": command})
+
+        self.assertEqual(run("bb browser-automation open --backend local --headless --machine host_demo"), 0)
+        self.assertEqual(run("bb browser-automation open --backend desktop --machine host_demo --desktop demo"), 2)
+        self.assertEqual(run("bb browser-automation open --backend local --machine host_demo"), 2)
+        self.assertEqual(run("bb browser-automation open --backend local --headless --machine host_demo --tab demo"), 2)
+        self.assertEqual(run("bb tools search знания"), 0)
+
+    def test_guest_browser_accepts_only_its_headless_session_for_followup(self):
+        spec = importlib.util.spec_from_file_location("guest_guard_fixture", HOOK)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        scope = SimpleNamespace(thread="thr_group")
+        sessions = [
+            {"id":"local-fixture","backend":"local","threadId":"thr_group"},
+            {"id":"desktop-fixture","backend":"desktop","threadId":"thr_group"},
+            {"id":"other-fixture","backend":"local","threadId":"thr_other"},
+        ]
+        with patch.object(guard,"browser_sessions",return_value=sessions):
+            self.assertTrue(guard.browser_allowed(["run","local-fixture","--script","return 1"],scope))
+            self.assertFalse(guard.browser_allowed(["run","desktop-fixture","--script","return 1"],scope))
+            self.assertFalse(guard.browser_allowed(["pages","other-fixture"],scope))
+            self.assertFalse(guard.browser_allowed(["list"],scope))
+
+    def test_group_working_tools_toggle_preserves_group_capabilities(self):
+        def set_group(**settings):
+            with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+                con.execute("update state set value=? where key=?", (json.dumps({"memory": "separate", **settings}), "rights:5:group:-100"))
+
+        catalog = {"command": "bb tools search знания"}
+        browser = {"command": "bb browser-automation open --backend local --headless --machine host_demo"}
+        for settings, expected in (({"who":"all"}, 2), ({"who":"access"}, 0),
+                                   ({"who":"all","workingTools":True}, 0), ({"who":"access","workingTools":False}, 2)):
+            with self.subTest(settings=settings):
+                set_group(**settings)
+                for session in ("s-group", "s-child"):
+                    for args in (catalog, browser):
+                        self.assertEqual(self.run_hook(session, args), expected)
+                    self.assertEqual(self.run_hook(session, {"query":"знания"}, tool="mcp__bb__catalog_search"), expected)
+                    for command in ("bb image-gen services", "bb telegram-projects react --message 2", "vallis-commitments list"):
+                        self.assertEqual(self.run_hook(session, {"command":command}), 0, command)
+        self.assertEqual(self.run_hook("s-owner", catalog), 0)
+
+    def test_working_tools_off_closes_the_catalog_family(self):
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.execute("update state set value=? where key=?", (json.dumps({"memory":"separate","workingTools":False}), "rights:5:group:-100"))
+        tools = ("mcp__bb__search", "mcp__bb__get", "mcp__bb__tool_search", "mcp__bb__tool_describe",
+                 "mcp__bb__tool_call", "mcp__bb__tool_run", "mcp__bb__catalog_search",
+                 "mcp__bb__catalog_fixture", "mcp__tool-catalog__future_operation", "mcp__bb_bridge__machine_status")
+        for session in ("s-group", "s-child"):
+            for tool in tools:
+                with self.subTest(session=session, tool=tool):
+                    self.assertEqual(self.run_hook(session, {}, tool=tool), 2)
+            for command in ("bb tools search fixture", "bb tools get fixture", "bb tools --help"):
+                self.assertEqual(self.run_hook(session,{"command":command}),2,command)
+            self.assertEqual(self.run_hook(session, {}, tool="mcp__bb__image_generate"), 0)
+            self.assertEqual(self.run_hook(session,{"command":["bash", "-lc", "bb tools get fixture"]},tool="exec_command"),2)
+        self.assertEqual(self.run_hook("s-owner", {}, tool="mcp__bb__search"), 0)
+
+    def test_bound_schedule_mutations_require_bridge_authorization(self):
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.execute("insert into state values(?,?)", ("schedule:req:5:thr_group:auto_mine", "102"))
+        stub = os.path.join(self.dir, "bb")
+        with open(stub,"w") as f:
+            f.write('#!/bin/sh\n[ "$1 $2 $3" = "telegram-projects check-schedule-edit auto_mine" ] || exit 1\n'
+                    '[ "$FIXTURE_APPROVED" = yes ] || [ "$BB_THREAD_ID" = thr_owner ]\n')
+        os.chmod(stub,0o700)
+        with patch.dict(os.environ, {"PATH":self.dir+os.pathsep+os.environ.get("PATH", ""), "FIXTURE_APPROVED":"no"}):
+            with sqlite3.connect(os.path.join(self.data,"plugins","telegram-projects","data.db")) as con:
+                con.execute("update state set value=? where key=?", (json.dumps({"memory":"shared"}),"rights:5:group:-100"))
+            self.assertEqual(self.run_hook("s-group", {"command":"bb automation update auto_mine --prompt fixture"}),2)
+            with sqlite3.connect(os.path.join(self.data,"plugins","telegram-projects","data.db")) as con:
+                con.execute("update state set value=? where key=?", (json.dumps({"memory":"separate"}),"rights:5:group:-100"))
+            for mutation in ("update auto_mine --prompt fixture", "delete auto_mine", "pause auto_mine"):
+                with self.subTest(mutation=mutation):
+                    self.assertEqual(self.run_hook("s-group", {"command":"bb automation "+mutation}),2)
+            self.assertEqual(self.run_hook("s-group", {"command":"bb automation show auto_mine"}),0)
+            self.assertEqual(self.run_hook("s-owner", {"command":"bb automation update auto_mine --prompt fixture"}),0)
+        with patch.dict(os.environ, {"PATH":self.dir+os.pathsep+os.environ.get("PATH", ""), "FIXTURE_APPROVED":"yes"}):
+            self.assertEqual(self.run_hook("s-group", {"command":"bb automation update auto_mine --prompt fixture"}),0)
+
+    def test_bound_permissions_keep_schedule_identity_separate_from_target_reach(self):
+        spec = importlib.util.spec_from_file_location("schedule_policy_guard", HOOK)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as bridge:
+            bridge.execute("insert into state values(?,?)", ("schedule:req:5:thr_origin:auto_owner", "102"))
+        with sqlite3.connect(os.path.join(self.data, "bb.db")) as db:
+            for thread, allowed in (("thr_owner", False), ("thr_group", True)):
+                for verb in ("update", "delete"):
+                    with self.subTest(thread=thread, verb=verb):
+                        scope = guard.Scope(thread, db, self.data)
+                        args = ["automation", verb, "auto_owner"]
+                        with patch.object(guard.subprocess, "run", return_value=SimpleNamespace(returncode=0 if allowed else 1)) as verify:
+                            self.assertEqual(guard.bound_schedule_problem([], [args], scope),
+                                             None if allowed else guard.SCHEDULE_EDIT_REASON)
+                        self.assertEqual(verify.call_args.args[0][-2:], ["check-schedule-edit", "auto_owner"])
+                        self.assertEqual(verify.call_args.kwargs["env"]["BB_THREAD_ID"], thread)
+                        if allowed:
+                            self.assertTrue(guard.guest_bb_allowed(args, scope))
+                            self.assertTrue(guard.guest_bb_allowed(["automation", "update", "auto_owner", "--target-thread", "thr_child"], scope))
+                            self.assertFalse(guard.guest_bb_allowed(["automation", "update", "auto_owner", "--target-thread", "thr_owner"], scope))
+                            self.assertFalse(guard.guest_bb_allowed(["automation", "run", "auto_owner"], scope))
 
     def test_guest_may_read_help_and_its_own_thread(self):
         for cmd in ("bb thread spawn --help", "bb thread show --json", "bb thread context --self --json",

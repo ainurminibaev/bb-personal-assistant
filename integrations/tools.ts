@@ -1,0 +1,254 @@
+import { z } from "zod";
+import type { BridgeCallerResolver, IntegrationResult, TrustedCaller } from "./provider.ts";
+import { IntegrationRegistry, stripCallerSpoofing } from "./provider.ts";
+import { UnixSocketClient, type SocketTransport } from "./socket-client.ts";
+import { TelegramIntegrationProvider } from "./telegram-provider.ts";
+
+type SourceMessage = { chat_id: number; message_id: number };
+export type AttachmentRequest = { path: string } | { archive: SourceMessage };
+export type BridgeHelpers = {
+  resolveCaller: BridgeCallerResolver;
+  publicOrigin?: () => string | undefined;
+  readAttachment?: (threadId: string, input: AttachmentRequest) => Promise<{name: string; data: string} | null>;
+  sendDm?: (telegramUserId: number, text: string) => Promise<{ ok: boolean; reason?: string }>;
+};
+
+export type ToolRegistrar = {
+  registerTool(def: {
+    name: string;
+    description: string;
+    parameters: z.ZodTypeAny;
+    execute: (args: Record<string, unknown>, ctx: { threadId?: string }) => Promise<string>;
+  }): void;
+};
+
+const modeSchema = z.enum(["personal", "shared"]).default("personal");
+
+async function requireCaller(resolve: BridgeCallerResolver, threadId: string | undefined): Promise<TrustedCaller> {
+  if (!threadId) throw new Error("caller_context_missing: BB threadId is required.");
+  const caller = await resolve(threadId);
+  if (!caller) throw new Error("caller_not_bound: this conversation is not bound to Telegram.");
+  return caller;
+}
+
+function formatResult(res: IntegrationResult): string {
+  return JSON.stringify(res);
+}
+
+/**
+ * Registers Vallis Telegram integration tools on BB so Claude Code and Codex invoke them identically.
+ * Caller identity always comes from telegram-projects RPC via ctx.threadId (never from model arguments).
+ */
+export function registerTelegramIntegrationTools(
+  agents: ToolRegistrar,
+  bridge: BridgeHelpers,
+  transport: SocketTransport = new UnixSocketClient(),
+): { registry: IntegrationRegistry; telegram: TelegramIntegrationProvider; toolNames: string[] } {
+  const registry = new IntegrationRegistry();
+  const telegram = new TelegramIntegrationProvider(transport);
+  registry.register(telegram);
+  const toolNames: string[] = [];
+  const registerTool: ToolRegistrar["registerTool"] = def => {
+    agents.registerTool(def);
+    toolNames.push(def.name);
+  };
+
+  async function deliverSetup(caller: TrustedCaller, mode: "personal" | "shared"): Promise<IntegrationResult> {
+    const deliveryFailed = { ok: false as const, error: {
+      code: "setup_dm_not_delivered", message: "Setup link was not delivered. Open your private chat with the bot and try again.",
+      delivered_to_dm: false,
+    } };
+    if (!bridge.sendDm || !caller.telegramUserId) return deliveryFailed;
+    const res = await telegram.startConnect(caller, { mode });
+    if (!res.ok) return res;
+    const { url, expires_in_seconds } = res.result ?? {};
+    if (typeof url !== "string" || !url.startsWith("https://")) return deliveryFailed;
+    try {
+      const origin = bridge.publicOrigin?.();
+      if (origin && new URL(url).origin !== origin) return deliveryFailed;
+      const delivery = await bridge.sendDm(caller.telegramUserId,
+        `Одноразовая ссылка для настройки Telegram (действует 15 минут):\n${url}`);
+      if (delivery?.ok !== true) return deliveryFailed;
+    } catch {
+      // Do not surface transport errors: they can contain the message body.
+      return deliveryFailed;
+    }
+    return { ok: true, result: { delivered_to_dm: true, mode, expires_in_seconds: Number(expires_in_seconds) || 900 } };
+  }
+
+  async function finishAction(caller: TrustedCaller, res: IntegrationResult): Promise<string> {
+    if (!res.ok) {
+      const { needs_setup, mode, can_setup } = res.error;
+      if (needs_setup && can_setup && (mode === "personal" || mode === "shared")) {
+        const delivery = await deliverSetup(caller, mode);
+        return formatResult({ ok: false, error: { ...res.error, delivered_to_dm: delivery.ok } });
+      }
+    }
+    return formatResult(res);
+  }
+
+  registerTool({
+    name: "tg_account_connect",
+    description:
+      "Create a one-time 15-minute HTTPS setup link to connect a Telegram account or update per-chat permissions (С128). QR and 2FA stay strictly on the web page.",
+    parameters: z.object({
+      mode: z.enum(["personal", "shared"]).describe("Connection mode: 'personal' (caller's own account) or 'shared' (company account, admin only)."),
+    }),
+    async execute(args, ctx) {
+      const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
+      const mode = modeSchema.parse(args.mode);
+      return formatResult(await deliverSetup(caller, mode));
+    },
+  });
+
+  registerTool({
+    name: "tg_account_status",
+    description:
+      "Check status of the caller's personal Telegram connection and/or the shared company connection, including permitted chats.",
+    parameters: z.object({
+      mode: z.enum(["personal", "shared"]).optional(),
+      check_live: z.boolean().optional().describe("Verify live Telegram authorization via get_me()."),
+    }),
+    async execute(args, ctx) {
+      const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
+      return formatResult(await telegram.status(caller, stripCallerSpoofing(args)));
+    },
+  });
+
+  registerTool({
+    name: "tg_account_permissions",
+    description:
+      "Set per-chat Telegram permissions (read, write, download; default-deny). Allowed only for the connection owner (personal) or admin (shared). Confirm the change with the user in conversation first.",
+    parameters: z.object({
+      mode: modeSchema.optional(),
+      chat_id: z.number().int().optional(),
+      chat_query: z.string().max(120).optional(),
+      read: z.boolean().optional(),
+      write: z.boolean().optional(),
+      download: z.boolean().optional(),
+    }),
+    async execute(args, ctx) {
+      const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
+      return finishAction(caller, await telegram.setPermissions(caller, stripCallerSpoofing(args)));
+    },
+  });
+
+  registerTool({
+    name: "tg_account_read",
+    description:
+      "Read permitted Telegram chats: list_chats, list_topics, read_history, search_messages, dump_messages, reactions_check (dry-run), or prepare_digest. Returns needs_setup=true when Telegram is not connected or the chat lacks read permission.",
+    parameters: z.object({
+      operation: z.enum([
+        "list_chats",
+        "list_topics",
+        "read_history",
+        "search_messages",
+        "dump_messages",
+        "reactions_check",
+        "prepare_digest",
+      ]),
+      mode: modeSchema.optional(),
+      chat_id: z.number().int().optional(),
+      topic_id: z.number().int().positive().optional(),
+      query: z.string().max(200).optional(),
+      since: z.string().max(64).optional(),
+      until: z.string().max(64).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+      ids: z.array(z.number().int().positive()).max(100).optional(),
+    }),
+    async execute(args, ctx) {
+      const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
+      const clean = stripCallerSpoofing(args);
+      const op = String(clean.operation);
+      return finishAction(caller, await telegram.callAction(caller, op, clean));
+    },
+  });
+
+  registerTool({
+    name: "tg_account_download",
+    description:
+      "Download an attachment from a message in a Telegram chat that has both 'read' and 'download' permissions enabled. Returns needs_setup=true if permission is missing.",
+    parameters: z.object({
+      mode: modeSchema.optional(),
+      chat_id: z.number().int(),
+      message_id: z.number().int().positive(),
+      topic_id: z.number().int().positive().optional(),
+      max_size_bytes: z.number().int().positive().optional(),
+    }),
+    async execute(args, ctx) {
+      const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
+      return finishAction(caller, await telegram.callAction(caller, "download_media", stripCallerSpoofing(args)));
+    },
+  });
+
+  registerTool({
+    name: "tg_account_send",
+    description:
+      "Execute an agreed Telegram write action (send_message, edit_message, forward_message, click_button, mark_reactions_read). In personal mode allowed only from the connection owner's DM; always requires write permission on target chat. Returns needs_setup=true if not connected or write permission is missing.",
+    parameters: z.object({
+      mode: modeSchema.optional(),
+      action_kind: z.enum(["send_message", "edit_message", "forward_message", "click_button", "mark_reactions_read"]).default("send_message"),
+      chat_id: z.number().int(),
+      topic_id: z.number().int().positive().optional(),
+      source_chat_id: z.number().int().optional(),
+      message_id: z.number().int().positive().optional(),
+      text: z.string().max(4096).optional(),
+      file_path: z.string().max(512).optional().describe("Path under outputs/ in this BB thread’s own storage ($BB_THREAD_STORAGE), not the checkout."),
+      archive_attachment: z.object({ chat_id: z.number().int(), message_id: z.number().int().positive() }).optional(),
+      connection_attachment: z.object({ chat_id: z.number().int(), message_id: z.number().int().positive() }).optional(),
+      voice: z.boolean().optional(),
+      as_media: z.boolean().optional(),
+      no_preview: z.boolean().optional(),
+      button_text: z.string().max(128).optional(),
+      button_index: z.number().int().nonnegative().optional(),
+      kinds: z.array(z.enum(["reactions", "mentions"])).optional(),
+    }),
+    async execute(args, ctx) {
+      const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
+      const clean = stripCallerSpoofing(args);
+      delete clean.attachment;
+      delete clean.attachment_source;
+      const {file_path, archive_attachment, connection_attachment} = clean;
+      delete clean.file_path;
+      delete clean.archive_attachment;
+      delete clean.connection_attachment;
+      if (caller.chatKind === "group" && clean.mode !== "shared") {
+        return finishAction(caller, {ok: false, error: {
+          code: "personal_dm_only", message: "Continue with the bot in your private chat.",
+          ...(caller.telegramUserId && caller.hasBotAccess && {needs_setup: true, mode: "personal", can_setup: true}),
+        }});
+      }
+      if ([file_path, archive_attachment, connection_attachment].filter(value => value !== undefined).length > 1 ||
+          ((file_path || archive_attachment || connection_attachment) && (clean.action_kind ?? "send_message") !== "send_message")) {
+        return formatResult({ok: false, error: {code: "invalid_attachment", message: "Choose one attachment source for send_message."}});
+      }
+      if (file_path || archive_attachment) {
+        if (!caller.telegramUserId || !caller.hasBotAccess) {
+          return formatResult({ok: false, error: {code: "access_denied", message: "No authorized Telegram caller."}});
+        }
+        const input = typeof file_path === "string" ? {path: file_path} : {archive: archive_attachment as SourceMessage};
+        const file = await bridge.readAttachment?.(caller.threadId, input).catch(() => null);
+        if (!file) return formatResult({ok: false, error: {code: "attachment_unavailable", message: "File must be under outputs/ in this thread's own storage ($BB_THREAD_STORAGE), or from an archive message you may read."}});
+        clean.attachment = file;
+      } else if (connection_attachment) {
+        clean.attachment_source = connection_attachment;
+      }
+      return finishAction(caller, await telegram.callAction(caller, "execute_write", clean));
+    },
+  });
+
+  registerTool({
+    name: "tg_account_disconnect",
+    description:
+      "Disconnect a personal (owner) or shared (admin) Telegram connection: revoke session, cancel active links, delete encrypted file, and remind user to check Telegram → Devices.",
+    parameters: z.object({
+      mode: modeSchema.optional(),
+    }),
+    async execute(args, ctx) {
+      const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
+      return formatResult(await telegram.disconnect(caller, stripCallerSpoofing(args)));
+    },
+  });
+
+  return { registry, telegram, toolNames };
+}

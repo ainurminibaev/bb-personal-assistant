@@ -88,6 +88,82 @@ Speech, the quick decision service and PDF are one per server and are set up by 
 - **After a plugin update.** `bb personal-assistant tools` checks the tools again when its saved check is older than the
   loaded plugin; no BB restart is needed for the platform plugin's background work.
 
+## My Telegram (assistant and employee)
+
+My Telegram uses a separate Linux systemd service. BB must run under a dedicated **non-root** Linux
+account. On a shared host, use one named instance per BB account and one HTTPS hostname per instance.
+A pre-existing single installation can continue without `--instance`, even alongside new named instances.
+A BB UID cannot use two instances; do not rename a live instance or reuse its name for another employee.
+
+1. Prepare the host with `deploy/server-setup.sh`. An already prepared Ubuntu host needs `python3-venv` for
+   this step. Choose a dedicated public HTTPS hostname for each wizard (no path or custom port).
+2. An administrator runs the host step from a **verified platform checkout not writable by the employee**.
+   For example, to prepare two employees on the same host:
+
+   ```sh
+   sudo /usr/bin/python3 setup.py telegram-integration \
+     --instance employee-one --bb-user employee-one --public-origin https://telegram-employee-one.example.org
+   sudo /usr/bin/python3 setup.py telegram-integration \
+     --instance employee-two --bb-user employee-two --public-origin https://telegram-employee-two.example.org
+   ```
+
+   On the first run, each command prepares private files and exits nonzero if the Telegram **application**
+   credentials are not yet valid. It does not activate that socket. Use approved secret delivery to put
+   `TELEGRAM_API_ID=<integer>` and `TELEGRAM_API_HASH=<32 hex characters>` on separate lines in each
+   `/etc/vallis-integrations/telegram-instances/<instance>/telegram-app.env` (`root:root`, `0600`).
+   A single approved credential source can be copied into both separate files. Never copy `telegram.key`
+   from one instance to another. Then rerun the same commands to activate both sockets.
+
+3. Run normal `setup.py` for each employee **as the account that runs their BB**. The plugin, guest hook and
+   status command all use the root-owned `/etc/vallis-integrations-clients/<UID>.json`; no shared environment
+   variables or manual plugin socket setting are needed. For a trusted BB user that **already has** admin
+   privileges the steps may be combined with `--telegram-public-origin <origin> --telegram-instance <name>`
+   on the normal setup command. Only the host step then runs under sudo.
+4. Add each printed site block to **existing Caddy**, validate and reload that configuration separately. Use the
+   exact loopback port printed for each hostname; do not guess the ports or reuse one backend for both names.
+   Named instances are allocated free ports in `18342–19341`, saved on disk and kept on rerun. The legacy layout
+   uses `127.0.0.1:18341`. Setup does not install or configure a web server, obtain TLS certificates or open ports.
+5. Check each local service and its public HTTPS route without logging in to Telegram:
+
+   ```sh
+   sudo -u employee-one /usr/local/bin/vallis-tg-status
+   sudo -u employee-two /usr/local/bin/vallis-tg-status
+   curl --fail --silent --show-error https://telegram-employee-one.example.org/connect -o /dev/null
+   curl --fail --silent --show-error https://telegram-employee-two.example.org/connect -o /dev/null
+   ```
+
+   `python3 setup.py tools status --json --workspace <workspace>` as the respective BB account also checks its
+   own socket (`state: installed`, reason starting with `ok`). `/connect` without a setup token does not start a
+   sign-in. Agent tool calls additionally require the platform and bridge releases that support the trusted-caller RPC.
+
+Named units are `vallis-tg@<instance>.socket` and `vallis-tg@<instance>.service`, running the service as the locked
+`vallis-tg-<instance>` user. The socket at `/run/vallis-integrations/telegram-<instance>.sock` has mode `0600`
+with the BB user as owner; the service checks the peer UID as well. State is private to the service at
+`/var/lib/vallis-integrations/telegram-instances/<instance>` (`0700`). systemd passes the two credential files via
+`LoadCredential`. Only the read-only, root-owned code and hash-pinned Python environment under
+`/opt/vallis-integrations/telegram-releases/` are shared. Back up the UID binding, configuration, original key and
+encrypted state securely for that instance. Rerunning does not rotate the key, erase state or restart an unchanged
+instance. Changes to the release, origin or credentials can interrupt an in-progress wizard session.
+
+For the old installation, omit `--instance` and use the same BB user and HTTPS origin as before. Its `vallis-tg`
+user and units, `/run/vallis-integrations/telegram.sock`, `/var/lib/vallis-integrations/telegram` and
+`/etc/vallis-integrations/telegram-app.env` stay in place; no migration is required. Add `--instance` only for a
+new BB account, not to switch an existing legacy account.
+
+### Disable or roll back My Telegram
+
+1. Remove only the affected My Telegram site block from Caddy; validate and reload.
+2. Disable and stop only the affected units, for example `sudo systemctl disable --now vallis-tg@employee-one.socket`
+   then `sudo systemctl stop vallis-tg@employee-one.service`. For the legacy installation omit `@employee-one`.
+   Do not stop BB or the Telegram Bot API service.
+3. Keep the UID binding, credentials, UID and state for recovery. Do not remove the shared templates, status
+   helper or runtime while another instance uses them. Cleaning up Telegram device sessions or permanently
+   deleting credentials/data is a separate, explicitly authorized operation.
+4. To roll back a named instance, rerun its host step from a verified release that supports `--instance`.
+   An older single-instance-only installer cannot manage named instances; leave the named units disabled if
+   rolling back before multi-instance support. A legacy instance can be restored by rerunning the earlier host
+   step with the same BB user and public origin.
+
 ## Google Drive, Docs and Sheets
 
 As the agent's account, with the OAuth app keys in its credentials store (`GOOGLE_OAUTH_CLIENT_ID`,

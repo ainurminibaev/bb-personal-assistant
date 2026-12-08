@@ -1,0 +1,337 @@
+"""Direct write actions and digest source bundle (Stage 4 — simplified per owner decision)."""
+from __future__ import annotations
+
+import base64
+import binascii
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from .audit import AuditLogger
+from .client_adapter import ClientFactory, SessionRevokedError
+from .crypto_store import EncryptedConnectionStore
+from .models import ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller
+from .operations_read import DEFAULT_MAX_DOWNLOAD_BYTES, ReadOperations, _safe_filename
+
+WRITE_ACTIONS = frozenset({
+    "send_message",
+    "edit_message",
+    "forward_message",
+    "click_button",
+    "mark_reactions_read",
+})
+
+
+class WriteOperations:
+    """Executes write operations enforcing owner-only DM in personal mode, write rights, and needs_setup refusals."""
+
+    def __init__(
+        self,
+        *,
+        store: EncryptedConnectionStore,
+        audit: AuditLogger,
+        client_factory: ClientFactory,
+        reader: ReadOperations,
+    ):
+        self.store = store
+        self.audit = audit
+        self.client_factory = client_factory
+        self.reader = reader
+
+    def _resolve_connection(self, caller: TrustedCaller, mode: IntegrationMode) -> ConnectionRecord:
+        uid = caller.require_user()
+        if mode == "personal":
+            if caller.chat_kind == "group":
+                raise ServiceError(
+                    "personal_dm_only",
+                    "Personal Telegram sending is coordinated and executed only in your private chat with the bot.",
+                    details={"needs_setup": True, "setup_reason": "personal_dm_only", "mode": "personal", "can_setup": True},
+                )
+            rec = self.store.load("personal", uid)
+            if rec is None or rec.owner_user_id != uid:
+                raise ServiceError(
+                    "not_connected",
+                    "Personal Telegram account is not connected.",
+                    details={
+                        "needs_setup": True,
+                        "setup_reason": "not_connected",
+                        "mode": "personal",
+                        "can_setup": True,
+                    },
+                )
+            return rec
+        if mode == "shared":
+            rec = self.store.load("shared")
+            if rec is None:
+                raise ServiceError(
+                    "not_connected",
+                    "Shared Telegram account is not connected.",
+                    details={
+                        "needs_setup": True,
+                        "setup_reason": "not_connected",
+                        "mode": "shared",
+                        "can_setup": caller.is_admin,
+                    },
+                )
+            return rec
+        raise ServiceError("invalid_mode", f"Unsupported mode: {mode}")
+
+    def _check_write_permissions(
+        self,
+        caller: TrustedCaller,
+        rec: ConnectionRecord,
+        *,
+        mode: IntegrationMode,
+        action_kind: str,
+        target_chat_id: int,
+        source_chat_id: int | None,
+    ) -> None:
+        can_setup = mode == "personal" or caller.is_admin
+        if not rec.get_chat_permissions(target_chat_id).allows("write"):
+            raise ServiceError(
+                "chat_write_denied",
+                "Write permission is not enabled for this chat.",
+                details={
+                    "needs_setup": True,
+                    "setup_reason": "missing_permission",
+                    "missing_permission": "write",
+                    "mode": mode,
+                    "can_setup": can_setup,
+                },
+            )
+        if action_kind == "forward_message":
+            if source_chat_id is None or not isinstance(source_chat_id, int) or isinstance(source_chat_id, bool):
+                raise ServiceError("invalid_source_chat", "Forwarding requires a valid source_chat_id.")
+            if not rec.get_chat_permissions(source_chat_id).allows("read"):
+                raise ServiceError(
+                    "source_read_denied",
+                    "Read permission is required on the source chat to forward.",
+                    details={
+                        "needs_setup": True,
+                        "setup_reason": "missing_permission",
+                        "missing_permission": "read",
+                        "mode": mode,
+                        "can_setup": can_setup,
+                    },
+                )
+
+    async def _materialize_attachment(self, client: Any, directory: Path, payload: Any, source: Any) -> Path:
+        limit = DEFAULT_MAX_DOWNLOAD_BYTES
+        if source is not None:
+            chat, mid = source["chat_id"], source["message_id"]
+            messages = await client.iter_messages(chat, ids=[mid], limit=1)
+            if not messages or messages[0].attachment is None:
+                raise ServiceError("attachment_not_found", "Message has no downloadable attachment.")
+            attachment = messages[0].attachment
+            if attachment.size_bytes > limit:
+                raise ServiceError("file_too_large", "Attachment exceeds the maximum size.")
+            try:
+                dest = directory / _safe_filename(attachment.filename, "attachment.bin")
+                saved = await client.download_media(chat, mid, dest, limit)
+                if saved.resolve().parent != directory or not saved.is_file() or saved.stat().st_size > limit:
+                    raise ValueError("Invalid downloaded attachment.")
+                return saved
+            except (ValueError, FileNotFoundError) as exc:
+                raise ServiceError("attachment_unavailable", "The source attachment could not be downloaded.") from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), str):
+            raise ServiceError("invalid_attachment", "Expected a validated attachment from BB.")
+        data = payload["data"]
+        if len(data) > ((limit + 2) // 3) * 4:
+            raise ServiceError("file_too_large", "Attachment exceeds the maximum size.")
+        try:
+            content = base64.b64decode(data, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ServiceError("invalid_attachment", "Invalid attachment data.") from exc
+        if len(content) > limit:
+            raise ServiceError("file_too_large", "Attachment exceeds the maximum size.")
+        path = directory / _safe_filename(str(payload.get("name") or ""), "attachment.bin")
+        path.write_bytes(content)
+        return path
+
+    async def execute_write(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:
+        """Execute a user-agreed write action (immediately or from a BB automation schedule)."""
+        uid = caller.require_user()
+        mode: IntegrationMode = params.get("mode", "personal")
+        action_kind = str(params.get("action_kind") or "send_message").strip()
+        if action_kind not in WRITE_ACTIONS:
+            raise ServiceError("invalid_write_action", f"Unsupported write action: {action_kind}")
+
+        target_chat_id = params.get("chat_id") or params.get("target_chat_id")
+        if not isinstance(target_chat_id, int) or isinstance(target_chat_id, bool):
+            raise ServiceError("chat_id_required", "Explicit target chat_id is required (account-wide actions are forbidden).")
+
+        topic_id = params.get("topic_id")
+        if topic_id is not None and (not isinstance(topic_id, int) or isinstance(topic_id, bool)):
+            raise ServiceError("invalid_topic_id", "topic_id must be an integer.")
+
+        source_chat_id = params.get("source_chat_id")
+        message_id = params.get("message_id")
+        if action_kind in ("edit_message", "forward_message", "click_button"):
+            if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
+                raise ServiceError("message_id_required", f"{action_kind} requires a valid positive message_id.")
+
+        rec = self._resolve_connection(caller, mode)
+        self._check_write_permissions(
+            caller,
+            rec,
+            mode=mode,
+            action_kind=action_kind,
+            target_chat_id=target_chat_id,
+            source_chat_id=source_chat_id,
+        )
+
+        text = str(params.get("text") or params.get("new_text") or "")
+        if "file_path" in params:
+            raise ServiceError("attachment_path_not_allowed", "The service does not accept file paths.")
+        payload = params.get("attachment")
+        source = params.get("attachment_source")
+        has_attachment = payload is not None or source is not None
+        if has_attachment and (action_kind != "send_message" or (payload is not None and source is not None)):
+            raise ServiceError("invalid_attachment", "Choose one attachment source for send_message.")
+        if source is not None:
+            if not isinstance(source, dict):
+                raise ServiceError("invalid_attachment", "Expected a source chat and message.")
+            chat, mid = source.get("chat_id"), source.get("message_id")
+            if type(chat) is not int or type(mid) is not int or mid <= 0:
+                raise ServiceError("invalid_attachment", "Expected a source chat and message.")
+            self.reader._require_chat_permission(caller, mode, chat, "download")
+
+        if action_kind == "send_message" and not text.strip() and not has_attachment:
+            raise ServiceError("empty_message", "Message text or attachment is required.")
+        if action_kind == "edit_message" and not text.strip():
+            raise ServiceError("empty_message", "New message text is required for edit_message.")
+
+        client = self.client_factory(rec.session_string)
+        result_meta: dict[str, Any] = {}
+        try:
+            await client.connect()
+            if action_kind == "send_message":
+                async def send(file: Path | None = None) -> int:
+                    return await client.send_message(
+                        target_chat_id, text=text, topic_id=topic_id, file_path=file,
+                        voice=bool(params.get("voice", False)), as_media=bool(params.get("as_media", False)),
+                    )
+
+                if has_attachment:
+                    with tempfile.TemporaryDirectory(prefix="vallis-tg-send-") as temporary:
+                        file = await self._materialize_attachment(client, Path(temporary).resolve(), payload, source)
+                        mid = await send(file)
+                else:
+                    mid = await send()
+                result_meta["message_id"] = mid
+            elif action_kind == "edit_message":
+                assert isinstance(message_id, int)
+                await client.edit_message(
+                    target_chat_id,
+                    message_id,
+                    text,
+                    no_preview=bool(params.get("no_preview", False)),
+                )
+                result_meta["edited_message_id"] = message_id
+            elif action_kind == "forward_message":
+                assert isinstance(source_chat_id, int) and isinstance(message_id, int)
+                mid = await client.forward_message(
+                    source_chat_id,
+                    message_id,
+                    target_chat_id,
+                    target_topic_id=topic_id,
+                )
+                result_meta["message_id"] = mid
+            elif action_kind == "click_button":
+                assert isinstance(message_id, int)
+                btn_text = str(params["button_text"]) if params.get("button_text") is not None else None
+                btn_idx = int(params["button_index"]) if isinstance(params.get("button_index"), int) else None
+                result_meta["button_response"] = await client.click_button(
+                    target_chat_id,
+                    message_id,
+                    text=btn_text,
+                    index=btn_idx,
+                )
+            elif action_kind == "mark_reactions_read":
+                kinds = list(params["kinds"]) if isinstance(params.get("kinds"), list) else None
+                await client.mark_reactions_read(target_chat_id, topic_id=topic_id, kinds=kinds)
+                result_meta["marked_read"] = True
+        except SessionRevokedError as exc:
+            raise ServiceError(
+                "session_revoked",
+                "Telegram session is revoked.",
+                details={"needs_setup": True, "setup_reason": "not_connected", "mode": mode, "can_setup": mode == "personal" or caller.is_admin},
+            ) from exc
+        finally:
+            await client.disconnect()
+
+        self.audit.record(
+            actor_user_id=uid,
+            mode=mode,
+            connection_id=rec.connection_id,
+            action=f"write:{action_kind}",
+            chat_id=target_chat_id,
+            topic_id=topic_id,
+            outcome="ok",
+        )
+        return {
+            "sent": True,
+            "mode": mode,
+            "action_kind": action_kind,
+            "chat_id": target_chat_id,
+            **result_meta,
+        }
+
+    async def prepare_digest(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:
+        """Collect permitted messages with source links so the employee's agent itself writes the digest."""
+        uid = caller.require_user()
+        mode: IntegrationMode = params.get("mode", "personal")
+        chat_id = params.get("chat_id")
+        topic_id = params.get("topic_id")
+        since_iso = params.get("since")
+        until_iso = params.get("until")
+        limit = max(1, min(int(params.get("limit", 150)), 200))
+
+        if chat_id is not None:
+            data = await self.reader.dump_messages(caller, {
+                "mode": mode,
+                "chat_id": chat_id,
+                "topic_id": topic_id,
+                "since": since_iso,
+                "until": until_iso,
+                "limit": limit,
+            })
+            chats = [{
+                "chat_id": chat_id,
+                "chat_title": data["chat_title"],
+                "messages": data["messages"],
+            }]
+        else:
+            listed = await self.reader.list_chats(caller, {"mode": mode})
+            chats = []
+            for item in listed["chats"]:
+                if not item["read"]:
+                    continue
+                data = await self.reader.dump_messages(caller, {
+                    "mode": mode,
+                    "chat_id": item["chat_id"],
+                    "since": since_iso,
+                    "until": until_iso,
+                    "limit": limit,
+                })
+                chats.append({
+                    "chat_id": item["chat_id"],
+                    "chat_title": item["title"],
+                    "messages": data["messages"],
+                })
+
+        self.audit.record(
+            actor_user_id=uid,
+            mode=mode,
+            action="prepare_digest",
+            chat_id=chat_id if isinstance(chat_id, int) else None,
+            outcome="ok",
+        )
+        return {
+            "mode": mode,
+            "since": since_iso,
+            "until": until_iso,
+            "topic_id": topic_id,
+            "chats": chats,
+            "total_messages": sum(len(c["messages"]) for c in chats),
+        }
