@@ -10,21 +10,13 @@
 #
 # Then, as <user>: run setup.py from the assistant release with --kind employee (see README).
 set -euo pipefail
-(( EUID == 0 )) || { echo "Run as root." >&2; exit 1; }
 USER_NAME=${1:?user}; PORT=${2:?port}; BB_VERSION=${3:-latest}; AGENT=${4:-@openai/codex}
-[[ $USER_NAME =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || { echo "Invalid BB user." >&2; exit 1; }
-[[ $PORT =~ ^[1-9][0-9]{3,4}$ ]] && (( PORT >= 1024 && PORT <= 65534 )) || {
-  echo "BB server port must be in 1024..65534 (host daemon uses port + 1)." >&2; exit 1;
-}
-BB_ISOLATION=$(dirname -- "${BASH_SOURCE[0]}")/bb-isolation.sh
 NODE_VERSION=${NODE_VERSION:-24.11.1}
 HOME_DIR=/var/lib/$USER_NAME
 RUNTIME=$HOME_DIR/runtime
 DATA=$HOME_DIR/.bb-$USER_NAME
 
 id "$USER_NAME" >/dev/null 2>&1 || useradd --system --home-dir "$HOME_DIR" --create-home --shell /usr/sbin/nologin "$USER_NAME"
-BB_UID=$(id -u "$USER_NAME")
-(( BB_UID != 0 )) || { echo "Use a dedicated non-root BB user." >&2; exit 1; }
 install -d -m 0750 -o "$USER_NAME" -g "$USER_NAME" "$HOME_DIR" "$HOME_DIR/workspace"
 install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$DATA" "$HOME_DIR/.secrets" "$HOME_DIR/telegram-inbox"
 install -d -m 0755 -o "$USER_NAME" -g "$USER_NAME" "$RUNTIME" "$RUNTIME/tools"
@@ -34,14 +26,12 @@ install -d -m 0755 -o "$USER_NAME" -g "$USER_NAME" "$RUNTIME" "$RUNTIME/tools"
 install -d -m 1777 -o root -g root /var/lib/vallis-agents /var/lib/vallis-agents/login-prints
 chmod 0755 /var/lib/vallis-agents
 # Only what is missing; age comes with the credentials store from its pinned release (tools.yml), not from the system.
-need=(); for pkg in git python3 python3-venv python3-yaml bubblewrap curl xz-utils sudo ca-certificates nftables; do
+need=(); for pkg in git python3 python3-venv python3-yaml bubblewrap curl xz-utils sudo ca-certificates; do
   dpkg -s "$pkg" >/dev/null 2>&1 || need+=("$pkg"); done
 if [ ${#need[@]} -gt 0 ]; then
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-upgrade "${need[@]}" >/dev/null
 fi
-
-bash "$BB_ISOLATION" install "$USER_NAME" "$PORT"
 
 if [ ! -x "$RUNTIME/node/bin/node" ]; then
   tmp=$(mktemp -d)
@@ -56,7 +46,7 @@ sudo -u "$USER_NAME" env HOME="$HOME_DIR" PATH="$RUNTIME/node/bin:/usr/bin:/bin"
 cat > "/etc/systemd/system/$USER_NAME-bb.service" <<UNIT
 [Unit]
 Description=BB of the digital employee $USER_NAME
-After=network-online.target nftables.service
+After=network-online.target
 Wants=network-online.target
 
 [Service]
@@ -64,10 +54,7 @@ User=$USER_NAME
 Group=$USER_NAME
 WorkingDirectory=$HOME_DIR
 Environment=HOME=$HOME_DIR
-Environment=BB_SERVER_URL=http://127.0.0.1:$PORT
-Environment=BB_HOST_DAEMON_PORT=$((PORT + 1))
 Environment=PATH=$RUNTIME/node/bin:$RUNTIME/tools/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
-ExecStartPre=+/etc/vallis-bb-isolation/$BB_UID-activate activate $BB_UID
 ExecStart=$RUNTIME/tools/node_modules/.bin/bb-app --bundled --no-in-app-updates --data-dir $DATA --server-bind-host 127.0.0.1 --server-port $PORT --host-daemon-port $((PORT + 1))
 UMask=0077
 NoNewPrivileges=yes

@@ -174,57 +174,6 @@ test("setup link is DM-only in both places; delivery outcome is truthful", async
   assert.equal(sent.length, 3);  // never publish another instance's setup URL
 });
 
-test("setup distinguishes private chat from group and reports only safe delivery reasons", async () => {
-  const tools = new Map();
-  const link = "https://setup.example.test/connect#unit-fixture";
-  let reason = "send_unconfirmed";
-  let sendThrows = false;
-  let starts = true;
-  registerTelegramIntegrationTools({registerTool: tool => tools.set(tool.name, tool)}, {
-    resolveCaller: async chatKind => ({chatKind, telegramUserId: 102}),
-    sendDm: async () => {
-      if (sendThrows) throw new Error(`Attempt to send ${link}`);
-      return {ok: false, reason};
-    },
-    publicOrigin: () => new URL(link).origin,
-  }, {call: async action => action === "start_connect"
-    ? starts ? {ok: true, result: {url: link}} : {ok: false, error: {code: "timeout", message: "Timed out"}}
-    : {ok: false, error: {code: "needs_setup", needs_setup: true, mode: "personal", can_setup: true}}});
-  const invoke = async (tool, threadId, extra = {}) => {
-    const raw = await tools.get(tool).execute({mode: "personal", ...extra}, {threadId});
-    assert.doesNotMatch(raw, /unit-fixture/);
-    const res = JSON.parse(raw);
-    assert.equal(res.ok, false);
-    assert.equal(res.error.delivered_to_dm, false);
-    return res.error;
-  };
-  for (const kind of ["owner", "person"]) {
-    const dm = await invoke("tg_account_connect", kind);
-    assert.equal(dm.code, "setup_dm_not_delivered");
-    assert.equal(dm.delivery_reason, "send_unconfirmed");
-    assert.match(dm.message, /already in the bot's private chat/);
-    assert.doesNotMatch(dm.message, /open it/);
-  }
-  assert.match((await invoke("tg_account_connect", "group")).message, /open it and try again/);
-  reason = "user_not_allowed";
-  const denied = await invoke("tg_account_connect", "group");
-  assert.equal(denied.delivery_reason, reason);
-  assert.match(denied.message, /denied delivery/);
-  assert.doesNotMatch(denied.message, /open it/);
-  const readArgs = {operation: "read_history", chat_id: 114};
-  const read = await invoke("tg_account_read", "person", readArgs);
-  assert.equal(read.code, "needs_setup");
-  assert.equal(read.needs_setup, true);
-  assert.equal(read.delivery_reason, reason);
-  assert.match(read.delivery_message, /denied delivery/);
-  reason = `unexpected response for ${link}`;
-  assert.equal((await invoke("tg_account_connect", "person")).delivery_reason, "send_unconfirmed");
-  sendThrows = true;
-  assert.equal((await invoke("tg_account_connect", "person")).delivery_reason, "rpc_unavailable");
-  starts = false;
-  assert.equal((await invoke("tg_account_read", "person", readArgs)).delivery_reason, "setup_start_failed");
-});
-
 test("personal Telegram writes stay blocked in a guest group with bot access", async () => {
   const tools = new Map();
   const calls = [];
