@@ -177,7 +177,8 @@ agent's PATH. If the app is in testing mode, the agent's address must be in its 
 ## A second employee on the same server
 
 - `deploy/server-setup.sh <user> <port>` with a free port pair: `<port>` for the server, `<port>+1` for BB's host
-  daemon (the first BB keeps 38886/38887).
+  daemon (the first BB keeps 38886/38887). The installer requires a dedicated non-root Linux account
+  and registers both ports in the host firewall before starting BB. See [BB port isolation](#bb-port-isolation).
 - Without access to the organization's GitHub yet: give `--organization` a local copy (a git bundle cloned bare into
   the employee's home) and switch the copy's origin to GitHub when the access is given.
 - The server's local Telegram Bot API (one per server): the employee's account gets only passage (`--x`) on its data
@@ -195,6 +196,46 @@ agent's PATH. If the app is in testing mode, the agent's address must be in its 
   can_communicate_with_bots; `switch --to local` does it too). The local Bot API server must be 10.5 or later —
   `sudo deploy/telegram-local.sh upgrade` recreates it from the pinned image, the previous container stays stopped as
   `vallis-telegram-api-prev` for a rollback. A bot with group privacy on sees another bot's messages only as an admin.
+
+## BB port isolation
+
+Port numbers and a loopback bind distinguish installations but do not authorize a local client. On Ubuntu
+24.04 with cgroup v2, the installer configures nftables (`inet`, for IPv4 and IPv6). Only the owning
+Linux UID and root can initiate local traffic to the BB service's TCP/UDP listeners, including ports
+chosen dynamically by the host daemon. Non-loopback clients are denied. Replies to connections initiated
+by the service are not filtered, so shared services such as the local Telegram Bot API can still respond.
+Both configured BB TCP ports are also protected independently of the cgroup lookup.
+
+BB's systemd service sets `BB_SERVER_URL` and `BB_HOST_DAEMON_PORT` explicitly. A root-only helper and
+registration in `/etc/vallis-bb-isolation/` resolve the service cgroup before every start. If the cgroup
+lookup or atomic nftables transaction fails, BB does not start. Outside that service environment, use
+the installed CLI with both variables set for the account. Bare CLI with no connection settings can still
+pick the standard port, but the firewall denies it when it belongs to another account. These variables are
+not an access control.
+
+The filter applies to INET listeners in the service cgroup, not Unix sockets or services outside that
+cgroup. Do not forward BB ports or grant employees `sudo` or network administration privileges. Verify that
+any additional local sockets have appropriate permissions, and any remote route is separately authenticated.
+The classifier uses skb priority on loopback; check for host-local traffic shaping or any rules that rewrite
+that field. It does not set skb mark or alter tables owned by agents, Docker or other services. A global
+`nft flush ruleset` also clears the isolation: coordinate such maintenance, keep BB stopped until its own
+tables are restored, and do not restart `nftables.service` as part of this install.
+
+To migrate an existing instance, first record its pinned BB, Node and provider versions, the service and
+its drop-ins, UID, listeners, and the firewall state in a root-only backup. Inventory proxies, extra
+listeners and running work. In the approved window stop only that BB service, verify the port pair is free,
+and run the pinned installer with the same account and port. It refuses to register an occupied pair or
+one that overlaps another registration. Check owner and administrative access without dumping conversations.
+On the hardened **test** instance verify denial from a different test UID (CLI, both fixed ports and every
+dynamic listener). Recheck after a BB restart and, if a dedicated test host is available, after reboot.
+Verify the approved normal reply path and the shared Telegram Bot API.
+
+To roll back, first stop that instance. Restore its saved unit and drop-ins (and runtime if changed), then
+restore its prior registration, helper and netfilter state. Do not flush the ruleset. Remove only the new
+`inet vallis_bb_<uid>` table and that UID's `.conf` and `-activate` files if absent before. Leave shared
+`inet vallis_bb_classify` in place while any other BB uses it; remove it only if no installations need it.
+Reload systemd; an unprotected instance must not be restarted on a host shared with untrusted accounts.
+Leave it stopped until isolation is restored or move it to a dedicated host. No data migration is needed.
 
 ## A confirmation code for the owner
 

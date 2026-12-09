@@ -8,7 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMMITMENTS_USAGE, commitmentsScript, runCommitments } from "./commitments-command";
 import { refreshGuardCopies } from "./guard-refresh";
-import { conversationKind, kindLine } from "./conversation-kind";
+import { conversationKind, kindLine, platformWorkingTools } from "./conversation-kind";
 import { deliver, deliverScheduleAlerts } from "./schedule-alerts";
 import { ownerContact } from "./owner-contact";
 import { toolsReport, accountsReport, acceptanceRun } from "./tools-status";
@@ -25,10 +25,12 @@ import { registerServerSpeech } from "./server-speech";
 import { telegramClientConfig } from "./integrations/client-config.ts";
 import { registerTelegramIntegrationTools } from "./integrations/tools.ts";
 import type { TrustedCaller } from "./integrations/provider.ts";
+import { livePlatformTools, liveToolRpc } from "./live-tools.ts";
 
 /** For the bridge: the rules in force for a conversation's project and their fingerprint (0.4.4). */
 // The contract object as defineRpcContract would return it (an identity helper): the plugin has no runtime SDK import.
 export const rpcContract = ({
+  ...liveToolRpc,
   turnRules: {
     input: z.object({ projectId: z.string().min(1) }).strict(),
     output: z.object({ version: z.string(), text: z.string() }).nullable(),
@@ -186,7 +188,11 @@ export default async function personalAssistant(bb: BbPluginApi) {
       turnRules(folders.get(projectId), "")?.text ?? null,
       openCasesHint(casesRoot(projectId))]
       .filter(Boolean).join("\n\n") || null);
+  const platformTools = livePlatformTools(bb.agents as never, threadId =>
+    platformWorkingTools(guardPath(), pluginFolder ? join(pluginFolder, "../..") : process.env.BB_DATA_DIR, threadId));
   bb.rpc.register(rpcContract, {
+    listLiveTools: platformTools.listLiveTools,
+    callLiveTool: platformTools.callLiveTool,
     turnRules: async ({ projectId }) => {
       if (!folders.has(projectId)) await refreshFolders().catch(() => {});
       return turnRules(folders.get(projectId), [accessLine(), common].filter(Boolean).join("\n"), installationFolder());
@@ -202,7 +208,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
   });
 
   // С128: Vallis Telegram account integration tools (first provider in Integration Catalog).
-  const { toolNames: telegramToolNames } = registerTelegramIntegrationTools(bb.agents as never, {
+  registerTelegramIntegrationTools(platformTools, {
     publicOrigin: () => telegramClientConfig().publicOrigin,
     resolveCaller: async (threadId: string) =>
       (await bb.sdk.plugins.callRpc({
@@ -231,9 +237,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
   // The credentials store (С37): its skill only where the installer put vallis-secret on the PATH of this BB.
   bb.agents.configure(({project, thread}) =>
     matches(project.id, thread.id)
-      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: [...telegramToolNames] }
+      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: platformTools.names() }
       // Every conversation keeps the tasks given in it, passes words to people (С90) and can get the agent's own mail: groups and people's chats too.
-      : { skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(false), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: [...telegramToolNames] }
+      : { skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(false), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: platformTools.names() }
   );
 
   // The built plugin runs from dist/; the guard ships next to it in the package root.

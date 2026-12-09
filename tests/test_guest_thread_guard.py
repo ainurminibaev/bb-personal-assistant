@@ -373,6 +373,9 @@ class GuestGuard(unittest.TestCase):
                                    ({"who":"all","workingTools":True}, 0), ({"who":"access","workingTools":False}, 2)):
             with self.subTest(settings=settings):
                 set_group(**settings)
+                for thread in ("thr_group", "thr_child"):
+                    out = subprocess.check_output([sys.executable, self.hook, "--working-tools", thread, self.data], text=True)
+                    self.assertEqual(out.strip(), "denied" if expected else "allowed")
                 for session in ("s-group", "s-child"):
                     for args in (catalog, browser):
                         self.assertEqual(self.run_hook(session, args), expected)

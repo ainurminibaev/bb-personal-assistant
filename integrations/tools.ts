@@ -18,11 +18,27 @@ export type ToolRegistrar = {
     name: string;
     description: string;
     parameters: z.ZodTypeAny;
-    execute: (args: Record<string, unknown>, ctx: { threadId?: string }) => Promise<string>;
+    execute: (args: Record<string, unknown>, ctx: { threadId?: string; signal?: AbortSignal }) => Promise<string>;
   }): void;
 };
 
 const modeSchema = z.enum(["personal", "shared"]).default("personal");
+
+// Only fixed bridge reason codes can leave this boundary. Transport errors may contain the one-time URL.
+const dmFailureMessages = {
+  bridge_not_ready: "The Telegram bridge is not ready.",
+  bridge_off: "Telegram chat delivery is disabled on this installation.",
+  invalid_user_id: "The bridge rejected the recipient identity.",
+  user_not_allowed: "The bridge denied delivery to this recipient.",
+  empty_text: "The bridge rejected an empty delivery message.",
+  send_unconfirmed: "Telegram did not confirm delivery.",
+  rpc_unavailable: "The Telegram bridge could not confirm delivery (RPC unavailable).",
+} as const;
+
+function bridgeFailureReason(reason: unknown): keyof typeof dmFailureMessages {
+  return typeof reason === "string" && Object.hasOwn(dmFailureMessages, reason)
+    ? reason as keyof typeof dmFailureMessages : "send_unconfirmed";
+}
 
 async function requireCaller(resolve: BridgeCallerResolver, threadId: string | undefined): Promise<TrustedCaller> {
   if (!threadId) throw new Error("caller_context_missing: BB threadId is required.");
@@ -54,24 +70,39 @@ export function registerTelegramIntegrationTools(
   };
 
   async function deliverSetup(caller: TrustedCaller, mode: "personal" | "shared"): Promise<IntegrationResult> {
-    const deliveryFailed = { ok: false as const, error: {
-      code: "setup_dm_not_delivered", message: "Setup link was not delivered. Open your private chat with the bot and try again.",
-      delivered_to_dm: false,
-    } };
-    if (!bridge.sendDm || !caller.telegramUserId) return deliveryFailed;
+    const failed = (delivery_reason: string, cause: string, mayNeedPrivateChat = false): IntegrationResult => {
+      const alreadyPrivate = caller.chatKind === "owner" || caller.chatKind === "person";
+      const next = alreadyPrivate ? " You are already in the bot's private chat."
+        : mayNeedPrivateChat ? " If you have not started a private chat with the bot, open it and try again."
+        : "";
+      return { ok: false, error: {
+        code: "setup_dm_not_delivered", message: `Setup link delivery failed: ${cause}${next}`,
+        delivered_to_dm: false, delivery_reason,
+      } };
+    };
+    if (!bridge.sendDm) return failed("dm_sender_unavailable", "Private delivery is unavailable on this installation.");
+    if (!caller.telegramUserId) return failed("recipient_missing", "The bridge could not identify the recipient.");
     const res = await telegram.startConnect(caller, { mode });
     if (!res.ok) return res;
     const { url, expires_in_seconds } = res.result ?? {};
-    if (typeof url !== "string" || !url.startsWith("https://")) return deliveryFailed;
     try {
+      if (typeof url !== "string") throw new Error("missing setup URL");
+      const setup = new URL(url);
+      if (setup.protocol !== "https:" || setup.username || setup.password) throw new Error("invalid setup URL");
       const origin = bridge.publicOrigin?.();
-      if (origin && new URL(url).origin !== origin) return deliveryFailed;
+      if (origin && setup.origin !== origin) return failed("setup_url_origin_mismatch", "The setup URL does not match this installation.");
+    } catch {
+      return failed("setup_url_invalid", "The setup service did not return a usable HTTPS URL.");
+    }
+    try {
       const delivery = await bridge.sendDm(caller.telegramUserId,
         `Одноразовая ссылка для настройки Telegram (действует 15 минут):\n${url}`);
-      if (delivery?.ok !== true) return deliveryFailed;
+      if (delivery?.ok !== true) {
+        const reason = bridgeFailureReason(delivery?.reason);
+        return failed(reason, dmFailureMessages[reason], reason === "send_unconfirmed");
+      }
     } catch {
-      // Do not surface transport errors: they can contain the message body.
-      return deliveryFailed;
+      return failed("rpc_unavailable", dmFailureMessages.rpc_unavailable);
     }
     return { ok: true, result: { delivered_to_dm: true, mode, expires_in_seconds: Number(expires_in_seconds) || 900 } };
   }
@@ -81,7 +112,13 @@ export function registerTelegramIntegrationTools(
       const { needs_setup, mode, can_setup } = res.error;
       if (needs_setup && can_setup && (mode === "personal" || mode === "shared")) {
         const delivery = await deliverSetup(caller, mode);
-        return formatResult({ ok: false, error: { ...res.error, delivered_to_dm: delivery.ok } });
+        return formatResult({ ok: false, error: {
+          ...res.error, delivered_to_dm: delivery.ok,
+          ...(!delivery.ok && {
+            delivery_reason: delivery.error.delivery_reason ?? "setup_start_failed",
+            delivery_message: delivery.error.delivery_reason ? delivery.error.message : "Could not create a setup link.",
+          }),
+        } });
       }
     }
     return formatResult(res);

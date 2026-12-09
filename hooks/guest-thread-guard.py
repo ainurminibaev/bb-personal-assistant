@@ -845,6 +845,15 @@ def guest_thread(thread, data_dir):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--working-tools":
+        _, _, thread, data_dir = sys.argv
+        bb = open_ro(os.path.join(data_dir, "bb.db"))
+        try:
+            print("allowed" if working_tools_enabled(thread, data_dir, bb) else "denied")
+        finally:
+            if bb:
+                bb.close()
+        return 0
     if len(sys.argv) == 4 and sys.argv[1] == "--thread":
         print("guest" if guest_thread(sys.argv[2], sys.argv[3]) else "owner")
         return 0

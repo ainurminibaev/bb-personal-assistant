@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -22,6 +22,15 @@ export function conversationKind(guard: string, folder: string | undefined, thre
     const out = run([guard, "--thread", threadId, dataDir]).trim();
     return out === "owner" || out === "guest" ? out : null;
   } catch { return null; }
+}
+
+/** Read the same live policy as the guest PreToolUse hook, without trusting the model or CLI. */
+export async function platformWorkingTools(guard: string, dataDir: string | undefined, threadId: string): Promise<boolean> {
+  if (!dataDir) return false;
+  return new Promise(resolve => {
+    execFile("python3", [guard, "--working-tools", threadId, dataDir], { encoding: "utf8", timeout: 5000 },
+      (error, output) => resolve(!error && output.trim() === "allowed"));
+  });
 }
 
 export function kindLine(kind: ConversationKind | null): string | null {

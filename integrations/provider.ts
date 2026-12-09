@@ -20,7 +20,7 @@ export type TrustedCaller = {
 
 export type IntegrationResult<T = Record<string, unknown>> =
   | { ok: true; result: T }
-  | { ok: false; error: { code: string; message: string; needs_setup?: boolean; mode?: IntegrationMode; can_setup?: boolean; delivered_to_dm?: boolean } };
+  | { ok: false; error: { code: string; message: string; needs_setup?: boolean; mode?: IntegrationMode; can_setup?: boolean; delivered_to_dm?: boolean; delivery_reason?: string; delivery_message?: string } };
 
 export interface IntegrationProvider {
   readonly id: string;
