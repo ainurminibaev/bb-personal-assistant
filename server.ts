@@ -27,6 +27,7 @@ import { telegramClientConfig } from "./integrations/client-config.ts";
 import { registerTelegramIntegrationTools } from "./integrations/tools.ts";
 import type { TrustedCaller } from "./integrations/provider.ts";
 import { livePlatformTools, liveToolRpc } from "./live-tools.ts";
+import { registerPlatformMcp } from "./live-tools-mcp.ts";
 
 /** For the bridge: the rules in force for a conversation's project and their fingerprint (0.4.4). */
 // The contract object as defineRpcContract would return it (an identity helper): the plugin has no runtime SDK import.
@@ -234,14 +235,15 @@ export default async function personalAssistant(bb: BbPluginApi) {
         outputSchema: z.any(),
       } as never).catch(() => ({ ok: false, reason: "rpc_unavailable" }))) as { ok: boolean; reason?: string },
   });
-  // configure() selects this plugin's registered tools for each session.
+  const usesMcp = registerPlatformMcp(bb, platformTools);
+  // Keep the direct definitions registered for saved sessions, but do not select them alongside MCP.
   // Advertise the same entry points to owner and guests; the tools check caller identity and permissions on use.
   // The credentials store (С37): its skill only where the installer put vallis-secret on the PATH of this BB.
-  bb.agents.configure(({project, thread}) =>
+  bb.agents.configure(({project, thread, provider}) =>
     matches(project.id, thread.id)
-      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: platformTools.names() }
+      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
       // Every conversation keeps the tasks given in it, passes words to people (С90) and can get the agent's own mail: groups and people's chats too.
-      : { skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(false), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: platformTools.names() }
+      : { skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(false), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
   );
 
   // The built plugin runs from dist/; the guard ships next to it in the package root.

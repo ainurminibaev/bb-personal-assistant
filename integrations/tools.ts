@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PlatformToolError } from "../live-tools.ts";
 import type { BridgeCallerResolver, IntegrationResult, TrustedCaller } from "./provider.ts";
 import { IntegrationRegistry, stripCallerSpoofing } from "./provider.ts";
 import { UnixSocketClient, type SocketTransport } from "./socket-client.ts";
@@ -41,9 +42,9 @@ function bridgeFailureReason(reason: unknown): keyof typeof dmFailureMessages {
 }
 
 async function requireCaller(resolve: BridgeCallerResolver, threadId: string | undefined): Promise<TrustedCaller> {
-  if (!threadId) throw new Error("caller_context_missing: BB threadId is required.");
+  if (!threadId) throw new PlatformToolError("caller_context_missing: BB threadId is required.");
   const caller = await resolve(threadId);
-  if (!caller) throw new Error("caller_not_bound: this conversation is not bound to Telegram.");
+  if (!caller) throw new PlatformToolError("caller_not_bound: this conversation is not bound to Telegram.");
   return caller;
 }
 

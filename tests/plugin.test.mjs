@@ -22,15 +22,20 @@ function bridge({kind = "assistant", owner = "assistant-main", off = false} = {}
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 10));
 
-async function load(binding, telegram = bridge(), dataFile = "/data/plugins/personal-assistant/data.db") {
-  let command, instructions, changed, contributed, rpcHandlers;
+async function load(binding, telegram = bridge(), dataFile = "/data/plugins/personal-assistant/data.db", mcpEnabled = false) {
+  let command, instructions, changed, contributed, rpcHandlers, mcpContribution, mcpKey;
   const queries = [], schedules = [], aiServices = [], services = [], stops = [];
   const registeredTools = new Map();
   await plugin({
     settings: { define: () => ({ get: async () => binding, onChange: fn => { changed = fn; } }) },
     agents: { configure: callback => { instructions = callback; }, registerTool: tool => { registeredTools.set(tool.name, tool); },
-              contributeInstructions: provider => { contributed = provider; } },
-    storage: { database: () => ({ exec() {}, prepare: () => ({ all: () => [{ name: "main", file: dataFile }], get() {}, run() {} }) }) },
+              contributeInstructions: provider => { contributed = provider; },
+              ...(mcpEnabled && { experimental_contributeMcpServers: fn => { mcpContribution = fn; } }) },
+    ...(mcpEnabled && { http: { route() {} } }),
+    storage: { database: () => ({ exec() {}, prepare: sql => ({ all: () => [{ name: "main", file: dataFile }],
+      get: () => sql.includes("SELECT secret") ? { secret: mcpKey } : undefined,
+      run: value => { if (sql.includes("INSERT OR IGNORE INTO live_mcp_key")) mcpKey ??= value; },
+    }) }) },
     cli: { register: callback => { command = callback; } },
     rpc: { register: (_contract, handlers) => { rpcHandlers = handlers; } },
     background: { schedule: (name, cron) => { schedules.push([name, cron]); },
@@ -45,7 +50,7 @@ async function load(binding, telegram = bridge(), dataFile = "/data/plugins/pers
   });
   await settle();
   for (const stop of stops) stop();   // the plugin is unloaded: its background services stop
-  return { command, instructions, registeredTools, queries, schedules, aiServices, services, rpc: () => rpcHandlers, changeBinding: next => changed(next),
+  return { command, instructions, mcpContribution, registeredTools, queries, schedules, aiServices, services, rpc: () => rpcHandlers, changeBinding: next => changed(next),
            contact: threadId => contributed({threadId, projectId: "any"}), contributedFor: (projectId, threadId) => contributed({threadId, projectId}) };
 }
 
@@ -75,6 +80,21 @@ const telegramTools = [
   "tg_account_send",
   "tg_account_status",
 ];
+
+test("BB MCP sessions do not also select direct definitions; already known tools remain registered", async () => {
+  const { instructions, mcpContribution, registeredTools } = await load({}, bridge(), undefined, true);
+  for (const id of ["codex", "claude-code", "pi"]) {
+    const ctx = { project: { id: "fixture" }, thread: { id: "thr_fixture" }, provider: { id } };
+    if (id === "pi") {
+      assert.deepEqual([...instructions(ctx).tools].sort(), telegramTools);
+      assert.equal(mcpContribution(ctx), null);
+    } else {
+      assert.deepEqual(instructions(ctx).tools, []);
+      assert.equal(mcpContribution(ctx)[0].name, "vallis");
+    }
+  }
+  assert.deepEqual([...registeredTools.keys()].sort(), telegramTools);
+});
 
 for (const providerId of ["codex", "claude-code"]) {
   test(`bb.agents.configure exposes all seven My Telegram tools to owner and guests (${providerId})`, async () => {

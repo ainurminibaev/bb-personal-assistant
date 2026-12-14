@@ -21,6 +21,10 @@ Each socket is owned by its BB user (`0600`) and the service verifies the peer U
 user owns each private state directory (`0700`); root-owned credentials are passed into that service with
 systemd `LoadCredential`. Keep the key and state together for recovery; see the installation guide for paths.
 
+## Tools
+
+Vallis MCP uses the personal-assistant plugin's local-auth BB HTTP route and is contributed to native Codex and Claude Code on BB 0.52.0+. The per-installation signing secret is in the plugin database; never include request headers or the secret in logs. Recover with the normal plugin data backup. See [the release stand gate](docs/live-tools-release-check.md).
+
 ## Updated
 
-2026-12-08
+2026-12-14

@@ -18,12 +18,15 @@ export const liveToolRpc = {
   },
 };
 
-/** Direct and catalog calls share the definition, validation, execution, and group policy. */
+/** Only these errors have public, fixed messages; transport exceptions can contain private values. */
+export class PlatformToolError extends Error {}
+
+/** All transports share the definition, validation, execution, and group policy. */
 export function livePlatformTools(native: ToolRegistrar, canUse: (threadId: string) => Promise<boolean>) {
   const definitions = new Map<string, Definition>();
   const authorize = async (id: string | undefined) => {
-    if (!id) throw new Error("caller_context_missing: BB threadId is required.");
-    if (!await canUse(id)) throw new Error("working_tools_disabled: Working tools are off or conversation policy is unavailable.");
+    if (!id) throw new PlatformToolError("caller_context_missing: BB threadId is required.");
+    if (!await canUse(id)) throw new PlatformToolError("working_tools_disabled: Working tools are off or conversation policy is unavailable.");
   };
   const invoke = async (def: Definition, args: Record<string, unknown>, ctx: Context) => {
     ctx.signal?.throwIfAborted();
@@ -31,7 +34,7 @@ export function livePlatformTools(native: ToolRegistrar, canUse: (threadId: stri
     ctx.signal?.throwIfAborted();
     // Do not echo raw values or schema issues into the model. Identity is never read from args.
     const parsed = await def.parameters.safeParseAsync(args);
-    if (!parsed.success) throw new Error("invalid_tool_arguments: check the platform tool's input schema.");
+    if (!parsed.success) throw new PlatformToolError("invalid_tool_arguments: check the platform tool's input schema.");
     ctx.signal?.throwIfAborted();
     return def.execute(parsed.data as Record<string, unknown>, ctx);
   };
@@ -41,25 +44,33 @@ export function livePlatformTools(native: ToolRegistrar, canUse: (threadId: stri
       throw new Error("native_catalog_required: platform tools require the agent's native catalog tool.");
     }
   };
+  const listForThread = async (id: string) => {
+    if (!await canUse(id)) return [];
+    return [...definitions.values()].map(def => ({
+      name: def.name, description: def.description,
+      inputSchema: z.toJSONSchema(def.parameters, { io: "input" }) as Record<string, unknown>,
+    }));
+  };
+  const callForThread = async (id: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+    const def = definitions.get(name);
+    if (!def) throw new PlatformToolError("unknown_platform_tool: no such platform tool is registered.");
+    return invoke(def, args, { threadId: id, signal });
+  };
   return {
     registerTool(def: Definition) {
       native.registerTool({ ...def, execute: (args, ctx) => invoke(def, args, ctx) });
       definitions.set(def.name, def);
     },
     names: () => [...definitions.keys()],
+    listForThread,
+    callForThread,
     async listLiveTools(input: z.infer<typeof liveToolRpc.listLiveTools.input>, ctx: RpcContext) {
       requireCatalog(ctx);
-      if (!await canUse(input.threadId)) return [];
-      return [...definitions.values()].map(def => ({
-        name: def.name, description: def.description,
-        inputSchema: z.toJSONSchema(def.parameters, { io: "input" }) as Record<string, unknown>,
-      }));
+      return listForThread(input.threadId);
     },
     async callLiveTool(input: z.infer<typeof liveToolRpc.callLiveTool.input>, ctx: RpcContext) {
       requireCatalog(ctx);
-      const def = definitions.get(input.name);
-      if (!def) throw new Error("unknown_platform_tool: no such platform tool is registered.");
-      return invoke(def, input.arguments, { threadId: input.threadId, signal: ctx.experimental_signal });
+      return callForThread(input.threadId, input.name, input.arguments, ctx.experimental_signal);
     },
   };
 }
