@@ -16,7 +16,8 @@ USER_NAME=${1:?user}; PORT=${2:?port}; BB_VERSION=${3:-latest}; AGENT=${4:-@open
 [[ $PORT =~ ^[1-9][0-9]{3,4}$ ]] && (( PORT >= 1024 && PORT <= 65534 )) || {
   echo "BB server port must be in 1024..65534 (host daemon uses port + 1)." >&2; exit 1;
 }
-BB_ISOLATION=$(dirname -- "${BASH_SOURCE[0]}")/bb-isolation.sh
+DEPLOY_DIR=$(dirname -- "${BASH_SOURCE[0]}")
+BB_ISOLATION=$DEPLOY_DIR/bb-isolation.sh
 NODE_VERSION=${NODE_VERSION:-24.11.1}
 HOME_DIR=/var/lib/$USER_NAME
 RUNTIME=$HOME_DIR/runtime
@@ -53,7 +54,8 @@ fi
 sudo -u "$USER_NAME" env HOME="$HOME_DIR" PATH="$RUNTIME/node/bin:/usr/bin:/bin" \
   npm install --prefix "$RUNTIME/tools" --no-audit --no-fund "bb-app@$BB_VERSION" "$AGENT" >/dev/null
 
-cat > "/etc/systemd/system/$USER_NAME-bb.service" <<UNIT
+BB_UNIT=/etc/systemd/system/$USER_NAME-bb.service
+cat > "$BB_UNIT" <<UNIT
 [Unit]
 Description=BB of the digital employee $USER_NAME
 After=network-online.target nftables.service
@@ -77,6 +79,9 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
+# BB 0.52+ probes the shell from this service environment; keep the account nologin.
+mkdir -p -m 0755 -- "$BB_UNIT.d"
+install -o root -g root -m 0644 -- "$DEPLOY_DIR/bb-service-shell.conf" "$BB_UNIT.d/95-vallis-bb-service-shell.conf"
 systemctl daemon-reload
 systemctl enable --now "$USER_NAME-bb.service"
 echo "BB of $USER_NAME runs on 127.0.0.1:$PORT. Data: $DATA. Received files: $HOME_DIR/telegram-inbox."

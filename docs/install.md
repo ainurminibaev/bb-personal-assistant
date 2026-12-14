@@ -213,6 +213,14 @@ the installed CLI with both variables set for the account. Bare CLI with no conn
 pick the standard port, but the firewall denies it when it belongs to another account. These variables are
 not an access control.
 
+The employee's account keeps `/usr/sbin/nologin`. The service-only drop-in
+`95-vallis-bb-service-shell.conf` sets `SHELL=/bin/bash` for BB's environment
+probe (BB 0.52.0 checks this variable before the account shell). It does not
+change passwd, grant SSH or sudo access, or modify the nftables isolation.
+When checking an upgrade, verify the live BB process has this variable, the
+account still reports `nologin`, and the service journal has no `nologin`
+events from startup onward.
+
 The filter applies to INET listeners in the service cgroup, not Unix sockets or services outside that
 cgroup. Do not forward BB ports or grant employees `sudo` or network administration privileges. Verify that
 any additional local sockets have appropriate permissions, and any remote route is separately authenticated.
