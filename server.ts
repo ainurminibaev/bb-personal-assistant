@@ -235,7 +235,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
         outputSchema: z.any(),
       } as never).catch(() => ({ ok: false, reason: "rpc_unavailable" }))) as { ok: boolean; reason?: string },
   });
-  const usesMcp = registerPlatformMcp(bb, platformTools);
+  const usesMcp = registerPlatformMcp(bb, platformTools, (projectId, threadId) =>
+    !matches(projectId, threadId) && conversationKind(guardPath(), folders.get(projectId), threadId) === "guest");
   // Keep the direct definitions registered for saved sessions, but do not select them alongside MCP.
   // Advertise the same entry points to owner and guests; the tools check caller identity and permissions on use.
   // The credentials store (С37): its skill only where the installer put vallis-secret on the PATH of this BB.

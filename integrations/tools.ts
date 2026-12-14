@@ -1,3 +1,4 @@
+import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { PlatformToolError } from "../live-tools.ts";
 import type { BridgeCallerResolver, IntegrationResult, TrustedCaller } from "./provider.ts";
@@ -18,6 +19,7 @@ export type ToolRegistrar = {
   registerTool(def: {
     name: string;
     description: string;
+    mcpAnnotations?: ToolAnnotations;
     parameters: z.ZodTypeAny;
     execute: (args: Record<string, unknown>, ctx: { threadId?: string; signal?: AbortSignal }) => Promise<string>;
   }): void;
@@ -127,6 +129,7 @@ export function registerTelegramIntegrationTools(
 
   registerTool({
     name: "tg_account_connect",
+    mcpAnnotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     description:
       "Create a one-time 15-minute HTTPS setup link to connect a Telegram account or update per-chat permissions (С128). QR and 2FA stay strictly on the web page.",
     parameters: z.object({
@@ -141,6 +144,7 @@ export function registerTelegramIntegrationTools(
 
   registerTool({
     name: "tg_account_status",
+    mcpAnnotations: { readOnlyHint: true, openWorldHint: true },
     description:
       "Check status of the caller's personal Telegram connection and/or the shared company connection, including permitted chats.",
     parameters: z.object({
@@ -155,6 +159,7 @@ export function registerTelegramIntegrationTools(
 
   registerTool({
     name: "tg_account_permissions",
+    mcpAnnotations: { readOnlyHint: false, openWorldHint: true },
     description:
       "Set per-chat Telegram permissions (read, write, download; default-deny). Allowed only for the connection owner (personal) or admin (shared). Confirm the change with the user in conversation first.",
     parameters: z.object({
@@ -173,6 +178,7 @@ export function registerTelegramIntegrationTools(
 
   registerTool({
     name: "tg_account_read",
+    mcpAnnotations: { readOnlyHint: false, openWorldHint: true },
     description:
       "Read permitted Telegram chats: list_chats, list_topics, read_history, search_messages, dump_messages, reactions_check (dry-run), or prepare_digest. Returns needs_setup=true when Telegram is not connected or the chat lacks read permission.",
     parameters: z.object({
@@ -204,6 +210,7 @@ export function registerTelegramIntegrationTools(
 
   registerTool({
     name: "tg_account_download",
+    mcpAnnotations: { readOnlyHint: false, openWorldHint: true },
     description:
       "Download an attachment from a message in a Telegram chat that has both 'read' and 'download' permissions enabled. Returns needs_setup=true if permission is missing.",
     parameters: z.object({
@@ -221,6 +228,7 @@ export function registerTelegramIntegrationTools(
 
   registerTool({
     name: "tg_account_send",
+    mcpAnnotations: { readOnlyHint: false, openWorldHint: true },
     description:
       "Execute an agreed Telegram write action (send_message, edit_message, forward_message, click_button, mark_reactions_read). In personal mode allowed only from the connection owner's DM; always requires write permission on target chat. Returns needs_setup=true if not connected or write permission is missing.",
     parameters: z.object({
@@ -277,6 +285,7 @@ export function registerTelegramIntegrationTools(
 
   registerTool({
     name: "tg_account_disconnect",
+    mcpAnnotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     description:
       "Disconnect a personal (owner) or shared (admin) Telegram connection: revoke session, cancel active links, delete encrypted file, and remind user to check Telegram → Devices.",
     parameters: z.object({

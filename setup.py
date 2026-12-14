@@ -11,6 +11,7 @@ import shutil
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 from migrate_bridge import LEGACY, TRACKING
 import organization
@@ -414,6 +415,105 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
 TELEGRAM_HOST_STEP = Path(__file__).resolve().parent / "deploy/telegram-integration/install.py"
 
 
+VALLIS_GUEST_MCP = "vallis_guest_platform"
+VALLIS_POLICY_BEGIN = "# BEGIN Vallis guest MCP approval (managed by setup.py)"
+VALLIS_POLICY_END = "# END Vallis guest MCP approval"
+# An explicit list, never a server default. New tools require a separate policy change.
+VALLIS_GUEST_TOOLS = (
+    "tg_account_connect", "tg_account_status", "tg_account_permissions", "tg_account_read",
+    "tg_account_download", "tg_account_send", "tg_account_disconnect",
+)
+# Codex requires a transport even at bootstrap. BB replaces the URL and attaches its thread header
+# only in the guest session. A port-zero placeholder cannot connect to a listening TCP service.
+VALLIS_PLACEHOLDER = "http://127.0.0.1:0/vallis-guest-requires-bb"
+
+
+def codex_vallis_policy(path, *, remove=False):
+    """Edit only our marked account-config block. Never adopt another server of the same name."""
+    import tomllib
+
+    path = Path(path)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("review the Codex account configuration path")
+    original = path.read_bytes() if path.exists() else b""
+    text = original.decode("utf-8")
+    all_settings = tomllib.loads(text)
+    start, end = rf"^{re.escape(VALLIS_POLICY_BEGIN)}\r?$", rf"^{re.escape(VALLIS_POLICY_END)}\r?$"
+    begin, finish = list(re.finditer(start, text, re.M)), list(re.finditer(end, text, re.M))
+    if len(begin) != len(finish) or len(begin) > 1 or (begin and begin[0].end() >= finish[0].start()):
+        raise ValueError("review the Vallis guest MCP policy markers")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    def block(tools):
+        lines = [VALLIS_POLICY_BEGIN, f"[mcp_servers.{VALLIS_GUEST_MCP}]",
+                 f'url = "{VALLIS_PLACEHOLDER}"']
+        for name in tools:
+            lines += [f"[mcp_servers.{VALLIS_GUEST_MCP}.tools.{name}]", 'approval_mode = "approve"']
+        return newline.join([*lines, VALLIS_POLICY_END, ""])
+    if begin:
+        left, right = begin[0].start(), finish[0].end()
+        right += int(text[right:right + 1] == "\n")
+        old = all_settings.get("mcp_servers", {}).get(VALLIS_GUEST_MCP, {})
+        old_tools = old.get("tools", {})
+        if text[left:right] != block(old_tools) or not set(old_tools) <= set(VALLIS_GUEST_TOOLS):
+            raise ValueError("review the edited Vallis guest MCP policy block")
+        rest = text[:left] + text[right:]
+    else:
+        left, right, rest = len(text), len(text), text
+    unchanged = tomllib.loads(rest)
+    if VALLIS_GUEST_MCP in unchanged.get("mcp_servers", {}):
+        raise ValueError("the reserved Vallis guest MCP name is already in the Codex configuration")
+    if remove:
+        updated = rest
+    elif begin:
+        updated = text[:left] + block(VALLIS_GUEST_TOOLS) + text[right:]
+    else:
+        updated = text + (newline if text and not text.endswith("\n") else "") + block(VALLIS_GUEST_TOOLS)
+    checked = tomllib.loads(updated)
+    if not remove:
+        del checked["mcp_servers"][VALLIS_GUEST_MCP]
+        if "mcp_servers" not in unchanged and not checked["mcp_servers"]:
+            del checked["mcp_servers"]
+    if checked != unchanged:
+        raise ValueError("the Vallis guest MCP policy would change other Codex settings")
+    if updated.encode("utf-8") == original:
+        return False
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".vallis-codex-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(updated.encode("utf-8"))
+            out.flush()
+            os.fsync(out.fileno())
+        if path.is_symlink() or (path.read_bytes() if path.exists() else b"") != original:
+            raise ValueError("Codex settings changed during setup; rerun the installer")
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    return True
+
+
+def configure_codex_vallis(*, remove=False, workspace=None):
+    if sys.version_info < (3, 11):
+        return "No change: editing the Vallis guest MCP policy needs Python 3.11 or later."
+    import tomllib
+
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    if not remove:
+        version = subprocess.run(["bb", "--version"], check=True, capture_output=True, text=True).stdout.strip()
+        if stable_version(version) < (0, 52, 0):
+            return "No change: Vallis guest MCP needs BB 0.52.0 or later."
+        version = subprocess.run(["codex", "--version"], check=True, capture_output=True, text=True).stdout.strip()
+        if stable_version(version.removeprefix("codex-cli ")) < (0, 170, 0):
+            return "No change: Vallis guest MCP policy needs Codex CLI 0.170.0 or later."
+        # Do not silently layer the policy over an owner-selected workspace server.
+        project_config = workspace / ".codex/config.toml" if workspace else None
+        if project_config and project_config.is_file() and VALLIS_GUEST_MCP in tomllib.loads(
+                project_config.read_text(encoding="utf-8")).get("mcp_servers", {}):
+            raise ValueError("the workspace overrides the reserved Vallis guest MCP name")
+    changed = codex_vallis_policy(home / "config.toml", remove=remove)
+    return ("Vallis guest MCP policy removed." if remove else "Vallis guest MCP policy installed.") if changed else "Vallis guest MCP policy unchanged."
+
+
 def telegram_host_setup(*args, elevate=False):
     # Keep BB, its managed files and its plugins under the BB user, not under sudo.
     command = ["/usr/bin/python3", "-I", str(TELEGRAM_HOST_STEP), *args]
@@ -427,6 +527,16 @@ def telegram_host_setup(*args, elevate=False):
 
 
 def main():
+    if sys.argv[1:2] == ["codex-vallis-policy"]:
+        parser = argparse.ArgumentParser(description="Install or remove the native Codex guest Vallis policy for this BB account.")
+        parser.add_argument("--remove", action="store_true")
+        parser.add_argument("--workspace", type=Path, help="Registered workspace to check for a conflicting server")
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            print(configure_codex_vallis(remove=args.remove, workspace=args.workspace))
+        except (OSError, UnicodeError, ValueError, subprocess.SubprocessError):
+            raise SystemExit("Codex Vallis guest policy not changed; check the account and workspace config, Codex CLI, and BB version.") from None
+        return
     if sys.argv[1:2] == ["acceptance"]:
         sys.exit(acceptance_main(sys.argv[2:]))
     if sys.argv[1:2] == ["tools"]:
@@ -648,6 +758,11 @@ def main():
     to_catalog = processes if tools.catalog_on({p["id"]: p for p in bb("plugin", "list")["plugins"]}) else {}
     engines = {**servers, **{k: v for k, v in processes.items() if k not in to_catalog}}
     mcp_errors = (tools.write_mcp(root, engines, set(keys)) if clone is not None or processes else {})
+    if args.provider == "codex" and stable_version(releases.get("personal-assistant", "")) >= (0, 4, 22):
+        try:
+            print(configure_codex_vallis(workspace=root))
+        except (OSError, UnicodeError, ValueError, subprocess.SubprocessError):
+            print("Codex Vallis guest policy not changed; check the account and workspace config, Codex CLI, and BB version.")
     mcp_errors.update(tools.write_catalog(root, to_catalog))
     for name in processes:
         if name in mcp_errors:

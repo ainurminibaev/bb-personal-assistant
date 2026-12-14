@@ -48,6 +48,7 @@ export function livePlatformTools(native: ToolRegistrar, canUse: (threadId: stri
     if (!await canUse(id)) return [];
     return [...definitions.values()].map(def => ({
       name: def.name, description: def.description,
+      ...(def.mcpAnnotations && { annotations: def.mcpAnnotations }),
       inputSchema: z.toJSONSchema(def.parameters, { io: "input" }) as Record<string, unknown>,
     }));
   };
@@ -58,7 +59,8 @@ export function livePlatformTools(native: ToolRegistrar, canUse: (threadId: stri
   };
   return {
     registerTool(def: Definition) {
-      native.registerTool({ ...def, execute: (args, ctx) => invoke(def, args, ctx) });
+      const { mcpAnnotations: _mcpOnly, ...nativeDef } = def;
+      native.registerTool({ ...nativeDef, execute: (args, ctx) => invoke(def, args, ctx) });
       definitions.set(def.name, def);
     },
     names: () => [...definitions.keys()],

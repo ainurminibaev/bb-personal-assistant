@@ -73,7 +73,9 @@ test('MCP rechecks working tools and resolves the author of the current group tu
   const mcp = platformMcp(secret, tools, async () => running);
   const client = await clientFor(mcp, guest);
   t.after(() => client.close());
-  assert.ok((await client.listTools()).tools.some(tool => tool.name === 'tg_account_status'));
+  const definitions = (await client.listTools()).tools;
+  assert.deepEqual(definitions.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name), ['tg_account_status']);
+  assert.equal(definitions.find(tool => tool.name === 'tg_account_disconnect').annotations.destructiveHint, true);
   const args = { name: 'tg_account_status', arguments: { mode: 'personal', threadId: owner, telegramUserId: 999, isOwner: true } };
   const idle = await client.callTool(args);
   assert.equal(idle.isError, true);
@@ -119,11 +121,13 @@ test('BB contributions use local HTTP and the same stored secret on reload, with
     http: { route: (method, path, handler, options) => routes.set(method, { path, handler, options }) },
   };
   const tools = registry();
-  const select = registerPlatformMcp(bb, tools);
-  const config = (provider, id = guest) => contribution({ provider: { id: provider }, thread: { id } });
+  const classify = (project, id) => project === "fixture" && id === guest;
+  const select = registerPlatformMcp(bb, tools, classify);
+  const config = (provider, id = guest) => contribution({ provider: { id: provider }, project: { id: "fixture" }, thread: { id } });
   const saved = config('codex');
-  assert.equal(saved[0].name, 'vallis');
-  assert.deepEqual(config('claude-code'), saved);
+  assert.equal(saved[0].name, 'vallis_guest_platform');
+  assert.deepEqual(config('claude-code'), [{ ...saved[0], name: 'vallis' }]);
+  assert.equal(config('codex', owner)[0].name, 'vallis');
   assert.equal(select('claude-code', guest), true);
   assert.equal(select('codex', guest), true);
   assert.notDeepEqual(config('codex', owner), saved);
@@ -135,6 +139,6 @@ test('BB contributions use local HTTP and the same stored secret on reload, with
     assert.equal(routes.get(method).path, saved[0].route);
     assert.deepEqual(routes.get(method).options, { auth: 'local' });
   }
-  registerPlatformMcp(bb, tools);
+  registerPlatformMcp(bb, tools, classify);
   assert.deepEqual(config('codex'), saved);
 });

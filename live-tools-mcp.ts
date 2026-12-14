@@ -6,6 +6,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from "@model
 import { PlatformToolError, type livePlatformTools } from "./live-tools.ts";
 
 const serverName = "vallis";
+export const codexGuestServerName = "vallis_guest_platform";
 const route = "/mcp";
 const header = "x-vallis-thread-key";
 const threadIdPattern = /^thr_[a-z0-9]{1,96}$/;
@@ -103,7 +104,7 @@ export function platformMcp(secret: Buffer, tools: Registry, isActive: (id: stri
 }
 
 /** On older BB or other providers keep selecting the registered native tools. */
-export function registerPlatformMcp(bb: BbPluginApi, tools: Registry) {
+export function registerPlatformMcp(bb: BbPluginApi, tools: Registry, isGuest: (projectId: string, threadId: string) => boolean = () => false) {
   if (!bb.agents.experimental_contributeMcpServers || !bb.http?.route) return () => false;
   const mcp = platformMcp(installationSecret(bb), tools, async threadId => {
     const thread = await bb.sdk.threads.get({ threadId }).catch(() => undefined);
@@ -114,8 +115,8 @@ export function registerPlatformMcp(bb: BbPluginApi, tools: Registry) {
   for (const method of ["POST", "GET", "DELETE"] as const) {
     bb.http.route(method, route, ctx => mcp.serve(ctx.req.raw), { auth: "local" });
   }
-  bb.agents.experimental_contributeMcpServers(({ provider, thread }) => usesMcp(provider.id, thread.id)
-    ? [{ name: serverName, route, headers: { [header]: mcp.keyFor(thread.id) } }]
+  bb.agents.experimental_contributeMcpServers(({ provider, project, thread }) => usesMcp(provider.id, thread.id)
+    ? [{ name: provider.id === "codex" && isGuest(project.id, thread.id) ? codexGuestServerName : serverName, route, headers: { [header]: mcp.keyFor(thread.id) } }]
     : null);
   return usesMcp;
 }
