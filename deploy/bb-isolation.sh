@@ -33,6 +33,11 @@ table inet vallis_bb_$uid {
         type filter hook output priority filter; policy accept;
         oifname "lo" meta skuid $uid meta priority set $class
         oifname "lo" tcp dport { $port, $((port + 1)) } meta skuid { 0, $uid } return
+        # Never grant a socket owned by another UID access to either listener.
+        oifname "lo" tcp dport { $port, $((port + 1)) } meta skuid 0-4294967294 reject with tcp reset
+        # A Linux TIME_WAIT socket has no skuid. Let its final ACK finish an
+        # already authenticated loopback flow, not a SYN or a new connection.
+        oifname "lo" tcp dport { $port, $((port + 1)) } ct direction original ct state established ct status assured tcp flags == ack meta priority set $class counter return
         oifname "lo" tcp dport { $port, $((port + 1)) } reject with tcp reset
     }
     chain service_sockets {

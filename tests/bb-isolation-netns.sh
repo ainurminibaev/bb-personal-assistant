@@ -56,6 +56,39 @@ for family, addr, alias in ((socket.AF_INET, '0.0.0.0', '127.0.0.2'),
                 assert result == (0 if uid in (0, OWNER) else (42 if port else 43)), (uid, alias, port, result)
     print(f'{alias}: owner/root allowed; peer denied on both fixed ports and a dynamic TCP port')
 
+# The original client closes first. Its TIME_WAIT ACK has no full socket/UID
+# for nftables to inspect; ensure the server is not stuck waiting for that ACK.
+close_client = """
+import socket, sys
+with socket.create_connection((sys.argv[1], 45210), timeout=1) as sock:
+    print(sock.getsockname()[1], flush=True)
+    assert sock.recv(1) == b'x'
+"""
+for family, addr in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+    with socket.socket(family) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.settimeout(2)
+        listener.bind((addr, 45210))
+        listener.listen()
+        with subprocess.Popen(as_uid(OWNER, close_client, addr), stdout=subprocess.PIPE, text=True) as proc:
+            with listener.accept()[0] as conn:
+                conn.settimeout(1)
+                conn.sendall(b'x')
+                assert conn.recv(1) == b''
+            out, _ = proc.communicate(timeout=2)
+            assert proc.returncode == 0
+        src = int(out.strip())
+        # ss performs a kernel round trip for each sample; the old rules keep
+        # LAST-ACK until retransmissions expire, rather than a brief transition.
+        for _ in range(10):
+            lingering = subprocess.check_output(
+                ['ss', '-Hnt', 'state', 'last-ack', f'( sport = :45210 and dport = :{src} )'],
+                text=True).strip()
+            if not lingering:
+                break
+        assert not lingering, (addr, 'client final ACK blocked; server in LAST-ACK', lingering)
+print('owner connections close without leaving the server in LAST-ACK (IPv4/IPv6)')
+
 udp_send = """
 import socket, sys
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:

@@ -224,6 +224,11 @@ events from startup onward.
 The filter applies to INET listeners in the service cgroup, not Unix sockets or services outside that
 cgroup. Do not forward BB ports or grant employees `sudo` or network administration privileges. Verify that
 any additional local sockets have appropriate permissions, and any remote route is separately authenticated.
+When Linux closes an authorized TCP connection, a final ACK may come from a `TIME_WAIT` socket
+with no UID visible to nftables. The fixed-port rules permit that ACK only for an already established,
+assured loopback flow in its original direction. New connections and packets with a foreign socket UID
+still fail the original UID check.
+
 The classifier uses skb priority on loopback; check for host-local traffic shaping or any rules that rewrite
 that field. It does not set skb mark or alter tables owned by agents, Docker or other services. A global
 `nft flush ruleset` also clears the isolation: coordinate such maintenance, keep BB stopped until its own
