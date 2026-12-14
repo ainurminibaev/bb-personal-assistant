@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMMITMENTS_USAGE, commitmentsScript, runCommitments } from "./commitments-command";
 import { refreshGuardCopies } from "./guard-refresh";
+import { conversationRefresh, REFRESH_USAGE } from "./conversation-refresh";
 import { conversationKind, kindLine, platformWorkingTools } from "./conversation-kind";
 import { deliver, deliverScheduleAlerts } from "./schedule-alerts";
 import { ownerContact } from "./owner-contact";
@@ -179,7 +180,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
     (binding.projectId && folders.get(binding.projectId)) || pluginFolder || (projectId ? folders.get(projectId) : undefined);
   // С94: the owner pauses this employee; while paused every turn but the owner's private chat waits in BB's queue.
   const pause = pauseControl(bb);
-  bb.experimental_hooks?.on("message.dispatch", ctx => pause.decide(ctx));
+  const refresh = conversationRefresh(bb, async () => { await pause.ready; return pause.isPaused(); });
+  bb.experimental_hooks?.on("message.dispatch", ctx => refresh.gate(ctx) ?? pause.decide(ctx));
   // A new session gets the organization's rules as they are now (a running session keeps what it started with:
   // the bridge brings later edits on every Telegram turn).
   bb.agents.contributeInstructions(({threadId, projectId}) =>
@@ -269,6 +271,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     name: "personal-assistant",
     summary: "Check the coordinator and its project tasks without starting a model.",
     commands: [
+      { name: "refresh-conversation", usage: REFRESH_USAGE, summary: "Refresh one Telegram conversation session silently; preview unless --apply." },
       { name: "doctor", usage: "bb personal-assistant doctor", summary: "Check the configured coordinator thread and project." },
       { name: "work", usage: "bb personal-assistant work", summary: "List open child tasks from the personal coordinator." },
       { name: "owner-thread", usage: "bb personal-assistant owner-thread", summary: "The assistant conversation that reaches the owner in Telegram now." },
@@ -285,6 +288,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
       { name: "accounts", usage: "bb personal-assistant accounts", summary: "What is connected and checked, what waits for the owner and which step (С110), without values." },
     ],
     async run(argv, ctx) {
+      if (argv[0] === "refresh-conversation") return refresh.run(argv.slice(1), ctx);
       if (argv[0] === "commitments") {
         // One list per installation (С91, С92): the coordinator project's folder, else this plugin's own data folder.
         if (binding.projectId && !folders.has(binding.projectId)) await refreshFolders().catch(() => {});
