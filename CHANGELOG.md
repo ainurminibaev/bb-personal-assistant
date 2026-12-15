@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.26
+
+- Save Telegram chat permission changes as they are made, without overwriting untouched chats or flags.
+- Keep an active permissions page open beyond 15 minutes, with a one-hour limit from link issuance. If the page expires, confirm what was saved and explain how to open a new link.
+
 ## 0.4.25
 
 - Refresh an expired Telegram login QR code in the same wizard so the user can scan a new code without reopening the link.
