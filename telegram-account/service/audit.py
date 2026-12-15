@@ -10,6 +10,7 @@ from typing import Any
 ALLOWED_AUDIT_FIELDS = frozenset({
     "ts",
     "actor_user_id",
+    "attempt_id",
     "mode",
     "connection_id",
     "action",
@@ -32,6 +33,7 @@ class AuditLogger:
         action: str,
         outcome: str,
         mode: str | None = None,
+        attempt_id: str | None = None,
         connection_id: str | None = None,
         chat_id: int | None = None,
         topic_id: int | None = None,
@@ -40,6 +42,7 @@ class AuditLogger:
         entry: dict[str, Any] = {
             "ts": int(time.time() * 1000),
             "actor_user_id": actor_user_id,
+            "attempt_id": attempt_id,
             "mode": mode,
             "connection_id": connection_id,
             "action": str(action)[:64],

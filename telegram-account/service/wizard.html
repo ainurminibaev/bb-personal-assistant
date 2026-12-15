@@ -412,6 +412,9 @@ function polling() {
       const next = await api("/api/state");
       pollFailures = 0;
       if (next.phase === "qr") {
+        const image = document.getElementById("loginQr");
+        if (!isQrImage(next.qr_data_url)) return errorScreen("QR-код недоступен. Запросите новую ссылку у бота.");
+        if (image.getAttribute("src") !== next.qr_data_url) image.src = next.qr_data_url;
         statusLine.textContent = "Ожидаем подтверждение в Telegram…";
         polling();
       } else handle(next);
@@ -735,14 +738,17 @@ function renderChatsStep(state) {
     handle({ phase: "done" });
   });
 }
+function isQrImage(url) {
+  return typeof url === "string" && url.startsWith("data:image/svg+xml;base64,");
+}
 function handle(state) {
   clearTimeout(pollTimer);
   phase = state.phase;
   if (phase === "qr") {
-    if (!state.qr_data_url?.startsWith("data:image/svg+xml;base64,")) return errorScreen("QR-код недоступен. Запросите новую ссылку у бота.");
+    if (!isQrImage(state.qr_data_url)) return errorScreen("QR-код недоступен. Запросите новую ссылку у бота.");
     screen("Шаг 1 из 2 · Вход", "Отсканируйте QR-код", `<p>Откройте на устройстве, где уже выполнен вход:</p>
       <p class="instruction"><strong>Telegram → Настройки → Устройства → Подключить устройство</strong></p>
-      <img class="qr" width="320" height="320" alt="QR-код для входа в Telegram" src="${esc(state.qr_data_url)}">`, "Ожидаем подтверждение в Telegram…");
+      <img id="loginQr" class="qr" width="320" height="320" alt="QR-код для входа в Telegram" src="${esc(state.qr_data_url)}">`, "Ожидаем подтверждение в Telegram…");
     polling();
   } else if (phase === "2fa") {
     screen("Шаг 1 из 2 · Вход", "Введите облачный пароль", `<p>Telegram запросил пароль двухэтапной защиты.</p>

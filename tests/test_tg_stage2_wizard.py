@@ -20,11 +20,11 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from fake_tg_client import FakeTelegramBackend  # noqa: E402
 from service.audit import AuditLogger  # noqa: E402
-from service.client_adapter import TelethonAdapter, TgDialog, TgUser  # noqa: E402
+from service.client_adapter import TelethonAdapter, TgDialog, TgQrLoginHandle, TgUser  # noqa: E402
 from service.crypto_store import EncryptedConnectionStore, generate_key_file  # noqa: E402
 from service.models import ChatPermissions, ConnectionRecord, ServiceError, TrustedCaller  # noqa: E402
 from service.unix_server import TelegramIntegrationDispatcher  # noqa: E402
-from service.wizard import LINK_TTL_SECONDS, WizardHttpServer, WizardManager, render_qr_data_url  # noqa: E402
+from service.wizard import LINK_TTL_SECONDS, QR_REFRESH_LEAD_SECONDS, WizardHttpServer, WizardManager, render_qr_data_url  # noqa: E402
 
 
 def make_caller(uid: int, *, is_admin: bool = False, chat_kind: str = "person") -> TrustedCaller:
@@ -206,6 +206,155 @@ class Stage2WizardTests(unittest.TestCase):
         audit_text = self.audit.log_path.read_text(encoding="utf-8")
         for secret in (DEMO_2FA, DEMO_SESSION, "demo-qr-secret-payload"):
             self.assertNotIn(secret, audit_text)
+        entries = self._audit_entries()
+        self.assertEqual([e["action"] for e in entries], [
+            "start_connect", "wizard_link_opened", "wizard_qr_shown", "wizard_qr_scan_accepted",
+            "wizard_2fa_requested", "wizard_2fa", "wizard_signin", "wizard_save_permissions",
+        ])
+        self.assertEqual(entries[5]["reason"], "invalid_password")
+        self.assertEqual(len({e["attempt_id"] for e in entries}), 1)
+
+    def _audit_entries(self) -> list[dict]:
+        return [json.loads(line) for line in self.audit.log_path.read_text(encoding="utf-8").splitlines()]
+
+    def test_qr_refresh_under_same_cookie_then_sign_in(self) -> None:
+        for returns_same_token in (False, True):
+            with self.subTest(returns_same_token=returns_same_token):
+                asyncio.run(self._qr_refresh_under_same_cookie(returns_same_token))
+
+    async def _qr_refresh_under_same_cookie(self, returns_same_token: bool) -> None:
+        uid = 71230 + returns_same_token
+        wizard = self._make_wizard()
+        client = self.backend.factory("")
+        wizard.client_factory = lambda _: client
+        window_open = asyncio.Event()
+        allow_refresh = asyncio.Event()
+        allow_scan = asyncio.Event()
+        start = self.now[0]
+        exported_at = []
+        waited_for = []
+
+        async def first_wait(timeout):
+            waited_for.append(timeout)
+            window_open.set()
+            await allow_refresh.wait()
+            self.now[0] += timeout
+            raise TimeoutError
+
+        async def refreshed_wait(timeout):
+            await allow_scan.wait()
+            user = TgUser(id=uid, first_name="Not in audit")
+            self.backend.add_account("demo-auth-session", user)
+            client.session_string = "demo-auth-session"
+            return user
+
+        first = TgQrLoginHandle("tg://login?token=demo-old-qr", start + 30, first_wait)
+
+        async def qr_login():
+            exported_at.append(self.now[0])
+            if len(exported_at) == 1 or (returns_same_token and len(exported_at) == 2):
+                return first
+            return TgQrLoginHandle("tg://login?token=demo-new-qr", self.now[0] + 30, refreshed_wait)
+
+        client.qr_login = qr_login
+        http = WizardHttpServer(wizard)
+        port = await http.start()
+        try:
+            link = await wizard.start_connect(make_caller(uid), {"mode": "personal"})
+            token = link["url"].split("#", 1)[1]
+            status, headers, raw = await asyncio.to_thread(http_req, port, "POST", "/api/start", {"token": token})
+            self.assertEqual(status, 200)
+            cookie = headers["set-cookie"].split(";", 1)[0]
+            first_image = json.loads(raw)["result"]["qr_data_url"]
+            await asyncio.wait_for(window_open.wait(), 1)
+            allow_refresh.set()
+            status, _, raw = await asyncio.to_thread(http_req, port, "GET", "/api/state", None, cookie)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(raw)["result"]["phase"], "qr")
+            self.assertNotEqual(json.loads(raw)["result"]["qr_data_url"], first_image)
+            self.assertEqual(exported_at[1], start + 30 - QR_REFRESH_LEAD_SECONDS)
+            self.assertEqual(exported_at[-1], start + (30 if returns_same_token else 30 - QR_REFRESH_LEAD_SECONDS))
+            self.assertEqual(waited_for, [30 - QR_REFRESH_LEAD_SECONDS, QR_REFRESH_LEAD_SECONDS] if returns_same_token else [30 - QR_REFRESH_LEAD_SECONDS])
+            sess = next(iter(wizard._by_sid.values()))
+            allow_scan.set()
+            await asyncio.wait_for(sess.wait_task, 1)
+            status, _, raw = await asyncio.to_thread(http_req, port, "GET", "/api/state", None, cookie)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(raw)["result"]["phase"], "chats")
+            self.assertNotIn("qr_data_url", json.loads(raw)["result"])
+            await wizard.cancel_for_owner(uid, "personal")
+            self.assertFalse(client.connected)
+        finally:
+            await http.stop()
+
+        actions = [e["action"] for e in self._audit_entries() if e.get("attempt_id") == sess.attempt_id]
+        self.assertEqual(actions, ["start_connect", "wizard_link_opened", "wizard_qr_shown"] +
+            (["wizard_qr_expired"] if returns_same_token else []) +
+            ["wizard_qr_refreshed", "wizard_qr_scan_accepted", "wizard_signin"])
+        audit_text = self.audit.log_path.read_text(encoding="utf-8")
+        for secret in (token, cookie, "demo-auth-session", "demo-old-qr", "demo-new-qr", "Not in audit"):
+            self.assertNotIn(secret, audit_text)
+        for entry in self._audit_entries():
+            self.assertLessEqual(entry.keys(), {"ts", "attempt_id", "mode", "action", "outcome", "reason"})
+
+    def test_link_expiry_stops_qr_wait_and_requests_new_link(self) -> None:
+        async def scenario() -> None:
+            uid = 71239
+            wizard = self._make_wizard()
+            client = self.backend.factory("")
+            wizard.client_factory = lambda _: client
+            start = await wizard.start_connect(make_caller(uid), {"mode": "personal"})
+            token = start["url"].split("#", 1)[1]
+            self.now[0] += LINK_TTL_SECONDS - 2
+            issued = self.now[0]
+
+            async def no_scan(timeout):
+                self.assertEqual(timeout, 2)
+                self.now[0] += timeout
+                raise TimeoutError
+
+            async def qr_login():
+                self.assertEqual(self.now[0], issued)  # no new export after link expiry
+                return TgQrLoginHandle("tg://login?token=demo-expiry", issued + 30, no_scan)
+
+            client.qr_login = qr_login
+            sid, _ = await wizard.start_session(token)
+            await wizard._by_sid[sid].wait_task
+            self.assertFalse(client.connected)
+            with self.assertRaises(ServiceError) as err:
+                await wizard.get_state(sid)
+            self.assertEqual(err.exception.code, "session_expired")
+            self.assertIn("Запросите новую ссылку", err.exception.message)
+            self.assertEqual([e["action"] for e in self._audit_entries()], [
+                "start_connect", "wizard_link_opened", "wizard_qr_shown", "wizard_link_expired",
+            ])
+        asyncio.run(scenario())
+
+    def test_upstream_error_uses_static_reason_without_leaking_details(self) -> None:
+        async def scenario() -> None:
+            wizard = self._make_wizard()
+            client = self.backend.factory("")
+            wizard.client_factory = lambda _: client
+
+            async def wait(_timeout):
+                raise RuntimeError("Private upstream details: auth key and phone")
+
+            async def qr_login():
+                return TgQrLoginHandle("tg://login?token=demo-error", self.now[0] + 30, wait)
+
+            client.qr_login = qr_login
+            start = await wizard.start_connect(make_caller(71240), {"mode": "personal"})
+            sid, _ = await wizard.start_session(start["url"].split("#", 1)[1])
+            await wizard._by_sid[sid].wait_task
+            state = await wizard.get_state(sid)
+            self.assertEqual(state["error_code"], "qr_failed")
+            self.assertNotIn("Private upstream details", state["error"])
+            self.assertNotIn("qr_data_url", state)
+            self.assertFalse(client.connected)
+            event = self._audit_entries()[-1]
+            self.assertEqual((event["action"], event["reason"]), ("wizard_error", "qr_failed"))
+            self.assertNotIn("Private upstream details", self.audit.log_path.read_text(encoding="utf-8"))
+        asyncio.run(scenario())
 
     def test_expired_link_wrong_account_and_already_connected_permissions_shortcut(self) -> None:
         DEMO_USER = 10001

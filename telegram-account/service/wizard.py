@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from .audit import AuditLogger
@@ -22,12 +22,15 @@ from .client_adapter import (
     SessionRevokedError,
     TelegramClientProtocol,
     TgDialog,
+    TgQrLoginHandle,
     TgUser,
 )
 from .crypto_store import EncryptedConnectionStore
 from .models import ChatPermissions, ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller, connection_id_for
 
 LINK_TTL_SECONDS = 15 * 60
+QR_REFRESH_LEAD_SECONDS = 4.0  # leave time for the browser’s 1.5 s poll
+LINK_EXPIRED_MESSAGE = "Срок действия ссылки истёк. Запросите новую ссылку у бота в личке."
 MAX_HTTP_BODY = 2 * 1024 * 1024
 WIZARD_DIALOG_LIMIT = 2000
 
@@ -85,6 +88,7 @@ class SetupSession:
     requester_telegram_id: int
     created_at: float
     expires_at: float
+    attempt_id: str = field(default_factory=lambda: secrets.token_hex(12))
     link_consumed: bool = False
     browser_sid: str | None = None
     phase: str = "ready"  # ready | qr | 2fa | chats | done | error
@@ -128,18 +132,32 @@ class WizardManager:
         dialogs.sort(key=lambda d: _dialog_sort_ts(d.last_message_at), reverse=True)
         return dialogs, truncated
 
+    def _audit_step(self, sess: SetupSession, action: str, *, outcome: str = "ok", reason: str | None = None) -> None:
+        self.audit.record(
+            actor_user_id=None,
+            mode=sess.mode,
+            attempt_id=sess.attempt_id,
+            action=action,
+            outcome=outcome,
+            reason=reason,
+        )
+
+    def _expire_session(self, sess: SetupSession) -> None:
+        if self._by_token.pop(sess.link_token, None) is None:
+            return
+        self._audit_step(sess, "wizard_link_expired", outcome="expired")
+        if sess.browser_sid:
+            self._by_sid.pop(sess.browser_sid, None)
+        self._schedule_close(sess)
+
     def _cleanup_expired(self) -> None:
         now = self.clock()
-        expired_tokens = [tok for tok, s in self._by_token.items() if now > s.expires_at]
-        for tok in expired_tokens:
-            sess = self._by_token.pop(tok, None)
-            if sess and sess.browser_sid:
-                self._by_sid.pop(sess.browser_sid, None)
-            if sess:
-                self._schedule_close(sess)
+        for sess in list(self._by_token.values()):
+            if now >= sess.expires_at:
+                self._expire_session(sess)
 
     def _schedule_close(self, sess: SetupSession) -> None:
-        if sess.wait_task and not sess.wait_task.done():
+        if sess.wait_task and sess.wait_task is not asyncio.current_task() and not sess.wait_task.done():
             sess.wait_task.cancel()
         if sess.client is not None:
             client = sess.client
@@ -186,7 +204,7 @@ class WizardManager:
         self._by_token[token] = sess
         url = f"{self.public_origin}/connect#{token}"
 
-        self.audit.record(actor_user_id=uid, mode=mode, action="start_connect", outcome="ok")
+        self._audit_step(sess, "start_connect")
         return {
             "url": url,
             "mode": mode,
@@ -199,8 +217,8 @@ class WizardManager:
         if not link_token or not isinstance(link_token, str):
             raise ServiceError("invalid_link", "Ссылка недействительна или устарела. Запросите новую ссылку у бота в личке.")
         sess = self._by_token.get(link_token)
-        if sess is None or self.clock() > sess.expires_at:
-            raise ServiceError("link_expired", "Срок действия ссылки истёк. Запросите новую ссылку у бота в личке.")
+        if sess is None:
+            raise ServiceError("link_expired", LINK_EXPIRED_MESSAGE)
         if sess.link_consumed:
             raise ServiceError("link_used", "Ссылка уже использована. Запросите новую ссылку у бота в личке.")
         return sess
@@ -212,52 +230,64 @@ class WizardManager:
         sid = secrets.token_urlsafe(32)
         sess.browser_sid = sid
         self._by_sid[sid] = sess
+        self._audit_step(sess, "wizard_link_opened")
 
-        # If an active encrypted connection already exists for this mode/owner, jump straight to chat permissions.
-        conn_id = connection_id_for(sess.mode, sess.requester_telegram_id)
-        existing = self.store.load_by_id(conn_id)
+        try:
+            await self._begin_sign_in(sess)
+        except Exception as exc:
+            await self._set_error(sess, "qr_start_failed", "Не удалось начать вход. Запросите новую ссылку у бота.")
+            self._by_sid.pop(sid, None)
+            self._by_token.pop(sess.link_token, None)
+            if isinstance(exc, ServiceError):
+                raise
+            raise ServiceError(sess.error_code, sess.error_message) from None
+        return sid, await self.get_state(sid)
+
+    async def _begin_sign_in(self, sess: SetupSession) -> None:
+        # For an existing connection, go straight to permissions instead of creating a QR.
+        existing = self.store.load_by_id(connection_id_for(sess.mode, sess.requester_telegram_id))
         if existing is not None:
             client = self.client_factory(existing.session_string)
+            sess.client = client
             try:
                 await client.connect()
                 me = await client.get_me()
                 if me is not None and (sess.mode == "shared" or me.id == sess.requester_telegram_id):
-                    sess.client = client
                     sess.signed_in_user = me
                     sess.dialogs, sess.dialogs_truncated = await self._load_sorted_dialogs(client)
                     sess.existing_permissions = {cid: p.to_dict() for cid, p in existing.permissions.items()}
                     sess.phase = "chats"
-                    self.audit.record(
-                        actor_user_id=sess.requester_telegram_id,
-                        mode=sess.mode,
-                        connection_id=conn_id,
-                        action="wizard_open_permissions",
-                        outcome="ok",
-                    )
-                    return sid, await self.get_state(sid)
-                await client.disconnect()
+                    self._audit_step(sess, "wizard_open_permissions")
+                    return
             except SessionRevokedError:
-                await client.disconnect()
-
-        # New connection (or revoked session) -> start QR login directly.
-        client = self.client_factory("")
-        await client.connect()
-        sess.client = client
-        try:
-            qr = await client.qr_login()
-            sess.qr_data_url = render_qr_data_url(qr.url)
-        except Exception:
-            sess.client = None
-            sess.phase = "error"
+                pass
             await client.disconnect()
-            self._by_sid.pop(sid, None)
-            self._by_token.pop(sess.link_token, None)
-            raise
-        sess.phase = "qr"
-        sess.wait_task = asyncio.create_task(self._await_qr_completion(sess, qr.wait))
+            sess.client = None
 
-        self.audit.record(actor_user_id=sess.requester_telegram_id, mode=sess.mode, action="wizard_qr_shown", outcome="ok")
-        return sid, {"phase": sess.phase, "mode": sess.mode, "qr_data_url": sess.qr_data_url}
+        client = self.client_factory("")
+        sess.client = client
+        await client.connect()
+        qr = await client.qr_login()
+        if qr.expires_at <= self.clock():
+            raise ServiceError("qr_start_failed", "Telegram вернул просроченный QR-код. Запросите новую ссылку у бота.")
+        sess.qr_data_url = render_qr_data_url(qr.url)
+        sess.phase = "qr"
+        self._audit_step(sess, "wizard_qr_shown")
+        sess.wait_task = asyncio.create_task(self._run_qr_login(sess, client, qr))
+
+    async def _set_error(self, sess: SetupSession, code: str, message: str, *, outcome: str = "error") -> None:
+        sess.qr_data_url = ""
+        sess.phase = "error"
+        sess.error_code = code
+        sess.error_message = message
+        self._audit_step(sess, "wizard_error", outcome=outcome, reason=code)
+        client, sess.client = sess.client, None
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                # Never let an upstream exception (which may contain login data) escape the task.
+                self._audit_step(sess, "wizard_error", outcome="error", reason="disconnect_failed")
 
     async def _finalize_signed_in_user(self, sess: SetupSession, user: TgUser) -> None:
         assert sess.client is not None
@@ -267,16 +297,7 @@ class WizardManager:
             finally:
                 await sess.client.disconnect()
                 sess.client = None
-            sess.phase = "error"
-            sess.error_code = "account_mismatch"
-            sess.error_message = "Вы вошли под другим аккаунтом Telegram. В личном режиме нужен ваш собственный аккаунт."
-            self.audit.record(
-                actor_user_id=sess.requester_telegram_id,
-                mode=sess.mode,
-                action="wizard_signin",
-                outcome="denied",
-                reason="account_mismatch",
-            )
+            await self._set_error(sess, "account_mismatch", "Вы вошли под другим аккаунтом Telegram. В личном режиме нужен ваш собственный аккаунт.", outcome="denied")
             return
 
         sess.signed_in_user = user
@@ -301,39 +322,71 @@ class WizardManager:
         sess.dialogs, sess.dialogs_truncated = await self._load_sorted_dialogs(sess.client)
         sess.qr_data_url = ""
         sess.phase = "chats"
-        self.audit.record(
-            actor_user_id=sess.requester_telegram_id,
-            mode=sess.mode,
-            connection_id=conn_id,
-            action="wizard_signin",
-            outcome="ok",
-        )
+        self._audit_step(sess, "wizard_signin")
 
-    async def _await_qr_completion(self, sess: SetupSession, wait_fn: Callable[[float], Awaitable[TgUser]]) -> None:
+    async def _run_qr_login(self, sess: SetupSession, client: TelegramClientProtocol, qr: TgQrLoginHandle) -> None:
+        # One Telethon waiter at a time: after a scan it completes the login exchange
+        # before returning success or PasswordNeededError. Never cancel it for refresh.
         try:
-            remaining = max(5.0, sess.expires_at - self.clock())
-            user = await wait_fn(min(remaining, 120.0))
-            await self._finalize_signed_in_user(sess, user)
-        except PasswordNeededError:
-            sess.qr_data_url = ""
-            sess.phase = "2fa"
+            refresh_early = True
+            while True:
+                now = self.clock()
+                if now >= sess.expires_at:
+                    self._expire_session(sess)
+                    return
+                lead = QR_REFRESH_LEAD_SECONDS if refresh_early and qr.expires_at - now > QR_REFRESH_LEAD_SECONDS else 0.0
+                deadline = min(sess.expires_at, qr.expires_at - lead)
+                if deadline > now:
+                    try:
+                        user = await qr.wait(deadline - now)
+                    except PasswordNeededError:
+                        self._audit_step(sess, "wizard_qr_scan_accepted")
+                        sess.qr_data_url = ""
+                        sess.phase = "2fa"
+                        self._audit_step(sess, "wizard_2fa_requested")
+                        return
+                    except TimeoutError:
+                        pass
+                    else:
+                        self._audit_step(sess, "wizard_qr_scan_accepted")
+                        await self._finalize_signed_in_user(sess, user)
+                        return
+
+                if self.clock() >= sess.expires_at or deadline == sess.expires_at:
+                    self._expire_session(sess)
+                    return
+                expired = not lead or self.clock() >= qr.expires_at
+                if expired:
+                    self._audit_step(sess, "wizard_qr_expired", outcome="expired")
+                # Telethon qr_login() exports a new token via QRLogin.recreate().
+                replacement = await client.qr_login()
+                if self.clock() >= sess.expires_at:
+                    self._expire_session(sess)
+                    return
+                if replacement.url == qr.url or replacement.expires_at <= self.clock():
+                    if expired:
+                        raise ServiceError("qr_refresh_failed", "Telegram не выдал свежий QR-код.")
+                    # If the server still serves the active token, wait out its
+                    # remaining lifetime rather than loop on exports.
+                    refresh_early = False
+                    continue
+                sess.qr_data_url = render_qr_data_url(replacement.url)
+                self._audit_step(sess, "wizard_qr_refreshed")
+                qr = replacement
+                refresh_early = True
         except asyncio.CancelledError:
-            pass
-        except Exception:
-            sess.phase = "error"
-            sess.error_code = "qr_failed"
-            sess.error_message = "Вход по QR не завершился. Запросите новую ссылку у бота."
-            if sess.client is not None:
-                await sess.client.disconnect()
-                sess.client = None
+            raise
+        except Exception as exc:
+            code = exc.code if isinstance(exc, ServiceError) and exc.code == "qr_refresh_failed" else "qr_failed"
+            await self._set_error(sess, code, "Вход по QR не завершился. Запросите новую ссылку у бота.")
 
     def _require_browser_session(self, sid: str | None) -> SetupSession:
         self._cleanup_expired()
         if not sid:
             raise ServiceError("unauthorized", "Отсутствует сессия страницы настройки.")
         sess = self._by_sid.get(sid)
-        if sess is None or self.clock() > sess.expires_at:
-            raise ServiceError("session_expired", "Сессия настройки истекла. Запросите новую ссылку у бота.")
+        if sess is None:
+            raise ServiceError("session_expired", LINK_EXPIRED_MESSAGE)
         return sess
 
     async def get_state(self, sid: str | None) -> dict[str, Any]:
@@ -370,17 +423,17 @@ class WizardManager:
         except InvalidPasswordError:
             sess.error_code = "invalid_password"
             sess.error_message = "Неверный пароль двухэтапной защиты."
-            self.audit.record(
-                actor_user_id=sess.requester_telegram_id,
-                mode=sess.mode,
-                action="wizard_2fa",
-                outcome="denied",
-                reason="invalid_password",
-            )
-            raise ServiceError("invalid_password", "Неверный пароль двухэтапной защиты.")
-        sess.error_code = ""
-        sess.error_message = ""
-        await self._finalize_signed_in_user(sess, user)
+            self._audit_step(sess, "wizard_2fa", outcome="denied", reason="invalid_password")
+            raise ServiceError("invalid_password", "Неверный пароль двухэтапной защиты.") from None
+        except Exception:
+            await self._set_error(sess, "password_check_failed", "Не удалось проверить пароль. Запросите новую ссылку у бота.")
+        else:
+            sess.error_code = ""
+            sess.error_message = ""
+            try:
+                await self._finalize_signed_in_user(sess, user)
+            except Exception:
+                await self._set_error(sess, "signin_failed", "Не удалось завершить вход. Запросите новую ссылку у бота.")
         return await self.get_state(sid)
 
     async def save_permissions(self, sid: str | None, items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -434,13 +487,7 @@ class WizardManager:
         if sess.browser_sid:
             self._by_sid.pop(sess.browser_sid, None)
 
-        self.audit.record(
-            actor_user_id=sess.requester_telegram_id,
-            mode=sess.mode,
-            connection_id=conn_id,
-            action="wizard_save_permissions",
-            outcome="ok",
-        )
+        self._audit_step(sess, "wizard_save_permissions")
         return {"saved": True, "connection_id": conn_id, "permitted_chats": len(permissions)}
 
 

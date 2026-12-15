@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Awaitable, Callable, Protocol
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,8 @@ class TgMessage:
 @dataclass(frozen=True)
 class TgQrLoginHandle:
     url: str
-    wait: Callable[[float], Any]  # async wait(timeout) -> TgUser | raises PasswordNeededError / TimeoutError
+    expires_at: float  # Telegram token expiry, Unix seconds
+    wait: Callable[[float], Awaitable[TgUser]]
 
 
 class PasswordNeededError(Exception):
@@ -180,7 +181,7 @@ class TelethonAdapter:
                 username=getattr(user, "username", "") or "",
             )
 
-        return TgQrLoginHandle(url=qr.url, wait=_wait)
+        return TgQrLoginHandle(url=qr.url, expires_at=qr.expires.timestamp(), wait=_wait)
 
     async def sign_in_password(self, password: str) -> TgUser:
         from telethon.errors import PasswordHashInvalidError  # type: ignore[import-not-found]

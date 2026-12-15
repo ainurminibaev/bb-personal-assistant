@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -102,7 +103,7 @@ class FakeTelegramClient:
             self.backend.sessions[new_sess] = user
             return user
 
-        return TgQrLoginHandle(url=qr_url, wait=_wait)
+        return TgQrLoginHandle(url=qr_url, expires_at=time.time() + 30, wait=_wait)
 
     async def sign_in_password(self, password: str) -> TgUser:
         if self._pending_2fa_user is None or password != self._expected_2fa_password:
