@@ -24,7 +24,10 @@ from service.client_adapter import TelethonAdapter, TgDialog, TgQrLoginHandle, T
 from service.crypto_store import EncryptedConnectionStore, generate_key_file  # noqa: E402
 from service.models import ChatPermissions, ConnectionRecord, ServiceError, TrustedCaller  # noqa: E402
 from service.unix_server import TelegramIntegrationDispatcher  # noqa: E402
-from service.wizard import LINK_TTL_SECONDS, QR_REFRESH_LEAD_SECONDS, WizardHttpServer, WizardManager, render_qr_data_url  # noqa: E402
+from service.wizard import (  # noqa: E402
+    LINK_TTL_SECONDS, PAGE_IDLE_TTL_SECONDS, PAGE_MAX_TTL_SECONDS, QR_REFRESH_LEAD_SECONDS,
+    WizardHttpServer, WizardManager, render_qr_data_url,
+)
 
 
 def make_caller(uid: int, *, is_admin: bool = False, chat_kind: str = "person") -> TrustedCaller:
@@ -467,7 +470,7 @@ class Stage2WizardTests(unittest.TestCase):
 
     def test_mass_save_over_200_dialogs_over_http_and_rejects_unknown_ids(self) -> None:
         DEMO_USER = 10003
-        total = 250
+        total = 550
         dialogs = [
             TgDialog(
                 id=-100000 - i if i % 2 == 0 else 20000 + i,
@@ -523,6 +526,127 @@ class Stage2WizardTests(unittest.TestCase):
         self.assertIsNotNone(rec)
         self.assertEqual(len(rec.permissions), total)
         self.assertFalse(rec.get_chat_permissions(-100999).read)
+
+    def _connected_for_page_lifetime(self) -> tuple[int, WizardManager]:
+        uid = 10876
+        dialogs = [TgDialog(id=20000 + i, title=f"Demo {i}", chat_type="private") for i in range(550)]
+        self.backend.add_account("page-life-demo-session", TgUser(id=uid, first_name="Demo"), dialogs=dialogs)
+        self.store.save(ConnectionRecord(
+            connection_id=f"personal-{uid}", mode="personal", owner_user_id=uid, telegram_user_id=uid,
+            session_string="page-life-demo-session",
+            permissions={"99999": ChatPermissions(read=True, title="Outside listed dialogs")},
+        ))
+        return uid, self._make_wizard()
+
+    def test_active_permissions_page_outlives_link_but_not_absolute_cap(self) -> None:
+        uid, wizard = self._connected_for_page_lifetime()
+
+        async def scenario() -> None:
+            server = WizardHttpServer(wizard)
+            port = await server.start()
+            async def req(path, payload=None, cookie=None):
+                http, headers, raw = await asyncio.to_thread(
+                    http_req, port, "GET" if payload is None else "POST", path, payload, cookie,
+                )
+                return http, headers, json.loads(raw)
+            try:
+                created = self.now[0]
+                one_time = await wizard.start_connect(make_caller(uid), {"mode": "personal"})
+                token = one_time["url"].split("#")[1]
+                self.assertEqual(one_time["expires_in_seconds"], LINK_TTL_SECONDS)
+                self.now[0] += 60
+                http, headers, state = await req("/api/start", {"token": token})
+                self.assertEqual(http, 200)
+                self.assertEqual(len(state["result"]["dialogs"]), 550)
+                self.assertIn(f"Max-Age={PAGE_MAX_TTL_SECONDS}", headers["set-cookie"])
+                cookie = headers["set-cookie"].split(";", 1)[0]
+
+                # The unconsumed link expiry still runs from issue time, and another cookie is not authorized.
+                self.assertEqual((await req("/api/activity", {}, "vallis_tg_sid=not-the-session"))[0], 401)
+                for elapsed in range(600, PAGE_MAX_TTL_SECONDS, 600):
+                    self.now[0] = created + elapsed
+                    self.assertEqual((await req("/api/activity", {}, cookie))[0], 200)
+                    if elapsed == 1200:
+                        self.assertEqual((await req("/api/start", {"token": token}))[0], 410)
+                        http, _, patch_result = await req("/api/patch-permissions", {
+                            "changes": [{"chat_id": 20549, "download": True}],
+                        }, cookie)
+                        self.assertEqual(http, 200)
+                        self.assertEqual(patch_result["result"]["last_saved_at"], int(self.now[0]))
+                self.now[0] = created + PAGE_MAX_TTL_SECONDS - 1
+                self.assertEqual((await req("/api/activity", {}, cookie))[0], 200)
+                self.now[0] += 1
+                http, _, result = await req("/api/save-permissions", {
+                    "changes": [{"chat_id": 20549, "download": False}],
+                }, cookie)
+                self.assertEqual(http, 401)
+                self.assertEqual(result["error"]["code"], "session_expired")
+                rec = self.store.load("personal", uid)
+                self.assertTrue(rec.get_chat_permissions(20549).download)
+                self.assertTrue(rec.get_chat_permissions(99999).read)
+            finally:
+                await server.stop()
+        asyncio.run(scenario())
+
+    def test_idle_page_cannot_save_and_partial_changes_are_persistent(self) -> None:
+        uid, wizard = self._connected_for_page_lifetime()
+
+        async def scenario() -> None:
+            server = WizardHttpServer(wizard)
+            port = await server.start()
+            async def req(path, payload=None, cookie=None):
+                http, headers, raw = await asyncio.to_thread(
+                    http_req, port, "GET" if payload is None else "POST", path, payload, cookie,
+                )
+                return http, headers, json.loads(raw)
+            async def open_page():
+                link = await wizard.start_connect(make_caller(uid), {"mode": "personal"})
+                http, headers, state = await req("/api/start", {"token": link["url"].split("#")[1]})
+                self.assertEqual(http, 200)
+                return headers["set-cookie"].split(";", 1)[0], state["result"]
+            async def patch(cookie, *changes):
+                return await req("/api/patch-permissions", {"changes": changes}, cookie)
+            try:
+                idle, _ = await open_page()
+                active, _ = await open_page()
+                changes = [{"chat_id": cid, "read": True, "write": True, "download": True} for cid in range(20000, 20550)]
+                self.assertEqual((await patch(idle, *changes))[0], 200)
+                self.assertEqual((await patch(idle, {"chat_id": 20549, "write": False}))[0], 200)
+                self.assertEqual((await patch(idle, {"chat_id": 20548, "read": False, "write": False, "download": False}))[0], 200)
+                self.assertEqual((await patch(idle, {"chat_id": 20549, "download": False}, {"chat_id": 20550, "read": True}))[0], 400)
+                self.assertEqual((await patch(idle, {"chat_id": 20549, "download": "false"}))[0], 400)
+                self.now[0] += PAGE_IDLE_TTL_SECONDS - 1
+                # Merely reading state never extends the idle deadline.
+                self.assertEqual((await req("/api/state", cookie=idle))[0], 200)
+                self.assertEqual((await req("/api/activity", {}, active))[0], 200)
+                self.now[0] += 2
+                for cookie in (idle, None):
+                    http, _, result = await req("/api/save-permissions", {"changes": []}, cookie)
+                    self.assertEqual(http, 401)
+                    self.assertEqual(result["error"]["code"], "session_expired")
+                    self.assertIn("Время страницы вышло", result["error"]["message"])
+                    self.assertIn("Сохранённые права на месте", result["error"]["message"])
+                    self.assertIn("Запросите новую ссылку", result["error"]["message"])
+                    self.assertNotIn("Отсутствует сессия", result["error"]["message"])
+                _, reopened = await open_page()
+                self.assertIn("99999", reopened["existing_permissions"])
+                self.assertIsNone(reopened["last_saved_at"])
+                self.assertNotIn("20548", reopened["existing_permissions"])
+                self.assertTrue(reopened["existing_permissions"]["20549"]["download"])
+                self.assertFalse(reopened["existing_permissions"]["20549"]["write"])
+                http, headers, final = await req("/api/save-permissions", {
+                    "changes": [{"chat_id": 20549, "download": False}],
+                }, active)
+                self.assertEqual(http, 200)
+                self.assertIn("Max-Age=0", headers["set-cookie"])
+                self.assertEqual(final["result"]["permitted_chats"], 550)
+                self.assertEqual((await req("/api/activity", {}, active))[0], 401)
+                rec = self.store.load("personal", uid)
+                self.assertTrue(rec.get_chat_permissions(20549).read)
+                self.assertFalse(rec.get_chat_permissions(20549).download)
+            finally:
+                await server.stop()
+        asyncio.run(scenario())
 
     def test_telethon_adapter_list_dialogs_detects_bot_and_last_message_at(self) -> None:
         dt_bot = datetime(2026, 12, 8, 10, 15, 0, tzinfo=timezone.utc)

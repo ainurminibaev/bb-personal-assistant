@@ -26,9 +26,13 @@ from .client_adapter import (
     TgUser,
 )
 from .crypto_store import EncryptedConnectionStore
-from .models import ChatPermissions, ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller, connection_id_for
+from .models import ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller, connection_id_for
+from .permissions import apply_chat_permissions
 
 LINK_TTL_SECONDS = 15 * 60
+PAGE_IDLE_TTL_SECONDS = 15 * 60
+PAGE_MAX_TTL_SECONDS = 60 * 60
+PAGE_EXPIRED_MESSAGE = "Время страницы вышло. Сохранённые права на месте. Запросите новую ссылку у бота в личке."
 QR_REFRESH_LEAD_SECONDS = 4.0  # leave time for the browser’s 1.5 s poll
 LINK_EXPIRED_MESSAGE = "Срок действия ссылки истёк. Запросите новую ссылку у бота в личке."
 MAX_HTTP_BODY = 2 * 1024 * 1024
@@ -100,7 +104,8 @@ class SetupSession:
     signed_in_user: TgUser | None = None
     dialogs: list[TgDialog] = field(default_factory=list)
     dialogs_truncated: bool = False
-    existing_permissions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    connection_session: str = ""
+    last_saved_at: int | None = None
 
 
 class WizardManager:
@@ -255,8 +260,7 @@ class WizardManager:
                 if me is not None and (sess.mode == "shared" or me.id == sess.requester_telegram_id):
                     sess.signed_in_user = me
                     sess.dialogs, sess.dialogs_truncated = await self._load_sorted_dialogs(client)
-                    sess.existing_permissions = {cid: p.to_dict() for cid, p in existing.permissions.items()}
-                    sess.phase = "chats"
+                    self._open_permissions(sess, existing.session_string)
                     self._audit_step(sess, "wizard_open_permissions")
                     return
             except SessionRevokedError:
@@ -318,10 +322,9 @@ class WizardManager:
             updated_at=now_ts,
         )
         self.store.save(record)
-        sess.existing_permissions = {cid: p.to_dict() for cid, p in preserved_permissions.items()}
         sess.dialogs, sess.dialogs_truncated = await self._load_sorted_dialogs(sess.client)
         sess.qr_data_url = ""
-        sess.phase = "chats"
+        self._open_permissions(sess, record.session_string)
         self._audit_step(sess, "wizard_signin")
 
     async def _run_qr_login(self, sess: SetupSession, client: TelegramClientProtocol, qr: TgQrLoginHandle) -> None:
@@ -382,12 +385,40 @@ class WizardManager:
 
     def _require_browser_session(self, sid: str | None) -> SetupSession:
         self._cleanup_expired()
-        if not sid:
-            raise ServiceError("unauthorized", "Отсутствует сессия страницы настройки.")
-        sess = self._by_sid.get(sid)
+        sess = self._by_sid.get(sid) if sid else None
         if sess is None:
-            raise ServiceError("session_expired", LINK_EXPIRED_MESSAGE)
+            raise ServiceError("session_expired", PAGE_EXPIRED_MESSAGE)
         return sess
+
+    def _extend_permissions_session(self, sess: SetupSession) -> None:
+        sess.expires_at = min(self.clock() + PAGE_IDLE_TTL_SECONDS, sess.created_at + PAGE_MAX_TTL_SECONDS)
+
+    def _open_permissions(self, sess: SetupSession, connection_session: str) -> None:
+        if self.clock() >= sess.expires_at or self._by_token.get(sess.link_token) is not sess:
+            self._expire_session(sess)
+            raise ServiceError("session_expired", PAGE_EXPIRED_MESSAGE)
+        sess.connection_session = connection_session
+        sess.phase = "chats"
+        self._extend_permissions_session(sess)
+        self._schedule_close(sess)  # rights editing uses cached dialogs and does not need a Telegram client
+
+    def _permission_record(self, sess: SetupSession) -> ConnectionRecord:
+        if sess.phase != "chats" or sess.signed_in_user is None:
+            raise ServiceError("invalid_phase", "Сначала завершите вход в Telegram.")
+        conn_id = connection_id_for(sess.mode, sess.requester_telegram_id)
+        record = self.store.load_by_id(conn_id)
+        if (record is None or record.telegram_user_id != sess.signed_in_user.id
+                or record.session_string != sess.connection_session):
+            self._expire_session(sess)
+            raise ServiceError("session_expired", PAGE_EXPIRED_MESSAGE)
+        return record
+
+    def record_activity(self, sid: str | None) -> dict[str, Any]:
+        sess = self._require_browser_session(sid)
+        if sess.phase != "chats":
+            raise ServiceError("invalid_phase", "Сначала завершите вход в Telegram.")
+        self._extend_permissions_session(sess)
+        return {"active": True}
 
     async def get_state(self, sid: str | None) -> dict[str, Any]:
         sess = self._require_browser_session(sid)
@@ -408,7 +439,9 @@ class WizardManager:
             ]
             out["dialogs_limit"] = self.dialog_limit
             out["dialogs_truncated"] = sess.dialogs_truncated
-            out["existing_permissions"] = sess.existing_permissions
+            record = self._permission_record(sess)
+            out["existing_permissions"] = {cid: p.to_dict() for cid, p in record.permissions.items()}
+            out["last_saved_at"] = sess.last_saved_at
         elif sess.phase == "error":
             out["error_code"] = sess.error_code
             out["error"] = sess.error_message
@@ -436,59 +469,50 @@ class WizardManager:
                 await self._set_error(sess, "signin_failed", "Не удалось завершить вход. Запросите новую ссылку у бота.")
         return await self.get_state(sid)
 
-    async def save_permissions(self, sid: str | None, items: list[dict[str, Any]]) -> dict[str, Any]:
+    async def save_permissions(
+        self, sid: str | None, items: list[dict[str, Any]], *, patch: bool = False, finish: bool = True,
+    ) -> dict[str, Any]:
         sess = self._require_browser_session(sid)
-        if sess.phase != "chats" or sess.client is None or sess.signed_in_user is None:
-            raise ServiceError("invalid_phase", "Сначала завершите вход в Telegram.")
-
+        record = self._permission_record(sess)
         dialogs_by_id = {d.id: d for d in sess.dialogs}
-        permissions: dict[str, ChatPermissions] = {}
-        for item in items or []:
-            if not isinstance(item, dict):
+        known_flags = ("read", "write", "download")
+        previous = dict(record.permissions)
+        if not patch:
+            # Older pages send the complete selection of displayed dialogs.
+            record.permissions = {cid: p for cid, p in previous.items() if int(cid) not in dialogs_by_id}
+        for item in items:
+            cid = item.get("chat_id") if isinstance(item, dict) else None
+            if type(cid) is not int or cid not in dialogs_by_id:
+                if patch:
+                    raise ServiceError("invalid_permissions", "Не удалось сохранить права: чат не найден на странице.")
                 continue
-            cid = item.get("chat_id")
-            if not isinstance(cid, int) or isinstance(cid, bool) or cid not in dialogs_by_id:
-                continue
-            read = bool(item.get("read", False))
-            write = bool(item.get("write", False))
-            download = bool(item.get("download", False))
-            if not (read or write or download):
-                continue
+            flags = {flag: item[flag] for flag in known_flags if flag in item}
+            if patch and (not flags or any(type(value) is not bool for value in flags.values())):
+                raise ServiceError("invalid_permissions", "Не удалось сохранить права: проверьте отметки и повторите.")
             dlg = dialogs_by_id[cid]
-            permissions[str(cid)] = ChatPermissions(
-                read=read,
-                write=write,
-                download=download,
-                title=dlg.title,
-                chat_type=dlg.chat_type,
-            )
+            apply_chat_permissions(record, cid, flags, dlg.title, dlg.chat_type)
 
-        now_ts = int(self.clock())
-        conn_id = connection_id_for(sess.mode, sess.requester_telegram_id)
-        existing = self.store.load_by_id(conn_id)
-        next_version = (existing.version + 1) if existing else 1
-        record = ConnectionRecord(
-            connection_id=conn_id,
-            mode=sess.mode,
-            owner_user_id=sess.requester_telegram_id,
-            telegram_user_id=sess.signed_in_user.id,
-            session_string=sess.client.export_session(),
-            permissions=permissions,
-            version=next_version,
-            created_at=existing.created_at if existing else now_ts,
-            updated_at=now_ts,
-        )
-        self.store.save(record)
+        if record.permissions != previous:
+            record.version += 1
+            record.updated_at = int(self.clock())
+            self.store.save(record)
+        if items or not patch:
+            sess.last_saved_at = int(self.clock())
 
-        await sess.client.disconnect()
-        sess.client = None
-        sess.phase = "done"
-        self._by_token.pop(sess.link_token, None)
-        if sess.browser_sid:
-            self._by_sid.pop(sess.browser_sid, None)
-
-        self._audit_step(sess, "wizard_save_permissions")
-        return {"saved": True, "connection_id": conn_id, "permitted_chats": len(permissions)}
+        if finish:
+            sess.phase = "done"
+            self._by_token.pop(sess.link_token, None)
+            if sess.browser_sid:
+                self._by_sid.pop(sess.browser_sid, None)
+            self._schedule_close(sess)
+            self._audit_step(sess, "wizard_save_permissions")
+        else:
+            self._extend_permissions_session(sess)
+            self._audit_step(sess, "wizard_patch_permissions")
+        return {
+            "saved": True, "connection_id": record.connection_id,
+            "permitted_chats": len(record.permissions), "last_saved_at": sess.last_saved_at,
+        }
 
 
 class WizardHttpServer:
@@ -585,6 +609,8 @@ class WizardHttpServer:
 
         try:
             payload = json.loads(body.decode("utf-8")) if body else {}
+            if not isinstance(payload, dict):
+                raise ValueError("JSON object required")
         except Exception:
             await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"ok": False, "error": {"code": "invalid_json", "message": "Malformed JSON."}})
             return
@@ -592,7 +618,7 @@ class WizardHttpServer:
         try:
             if method == "POST" and path == "/api/start":
                 new_sid, res = await self.manager.start_session(str(payload.get("token") or ""))
-                cookie = f"vallis_tg_sid={new_sid}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={LINK_TTL_SECONDS}"
+                cookie = f"vallis_tg_sid={new_sid}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={PAGE_MAX_TTL_SECONDS}"
                 await self._send_json(writer, HTTPStatus.OK, {"ok": True, "result": res}, extra_headers={"Set-Cookie": cookie})
             elif method == "GET" and path == "/api/state":
                 res = await self.manager.get_state(sid)
@@ -600,11 +626,19 @@ class WizardHttpServer:
             elif method == "POST" and path == "/api/2fa":
                 res = await self.manager.submit_2fa(sid, str(payload.get("password") or ""))
                 await self._send_json(writer, HTTPStatus.OK, {"ok": True, "result": res})
-            elif method == "POST" and path == "/api/save-permissions":
-                items = payload.get("permissions")
-                res = await self.manager.save_permissions(sid, items if isinstance(items, list) else [])
-                clear_cookie = "vallis_tg_sid=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
-                await self._send_json(writer, HTTPStatus.OK, {"ok": True, "result": res}, extra_headers={"Set-Cookie": clear_cookie})
+            elif method == "POST" and path == "/api/activity":
+                res = self.manager.record_activity(sid)
+                await self._send_json(writer, HTTPStatus.OK, {"ok": True, "result": res})
+            elif method == "POST" and path in ("/api/patch-permissions", "/api/save-permissions"):
+                finish = path == "/api/save-permissions"
+                patch = not finish or "changes" in payload
+                items = payload.get("changes" if patch else "permissions")
+                self.manager._require_browser_session(sid)
+                if not isinstance(items, list):
+                    raise ServiceError("invalid_permissions", "Не удалось сохранить права: проверьте отметки и повторите.")
+                res = await self.manager.save_permissions(sid, items, patch=patch, finish=finish)
+                extra_headers = {"Set-Cookie": "vallis_tg_sid=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"} if finish else None
+                await self._send_json(writer, HTTPStatus.OK, {"ok": True, "result": res}, extra_headers=extra_headers)
             else:
                 await self._send_json(writer, HTTPStatus.NOT_FOUND, {"ok": False, "error": {"code": "not_found", "message": "Not found."}})
         except ServiceError as err:

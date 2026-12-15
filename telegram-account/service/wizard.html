@@ -327,7 +327,11 @@ async function api(path, body) {
     ...(post && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
   const data = await response.json();
-  if (!data.ok) throw new Error(data.error?.message || "Запрос не выполнен. Попробуйте ещё раз.");
+  if (!data.ok) {
+    const error = new Error(data.error?.message || "Запрос не выполнен. Попробуйте ещё раз.");
+    error.code = data.error?.code;
+    throw error;
+  }
   return data.result;
 }
 function errorMessage(error) {
@@ -405,6 +409,20 @@ function errorScreen(message, hint = LINK_HINT) {
   clearTimeout(pollTimer);
   screen("", "Не удалось подключиться", `<p class="err" role="alert">${esc(message)}</p>${hint ? `<p class="instruction">${esc(hint)}</p>` : ""}`);
 }
+function formatSavedAt(timestamp) {
+  return new Date(timestamp * 1000).toLocaleString("ru", {
+    day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+}
+function expiredScreen(lastSavedAt = null) {
+  phase = "error";
+  clearTimeout(pollTimer);
+  const saved = lastSavedAt === null
+    ? "Ранее сохранённые права на месте."
+    : `Права, сохранённые до ${formatSavedAt(lastSavedAt)}, на месте.`;
+  screen("", "Время страницы вышло", `<p>${esc(saved)} Изменения без подтверждения могли не сохраниться.</p>
+    <p class="instruction">Запросите новую ссылку у бота в личке.</p>`);
+}
 function polling() {
   pollTimer = setTimeout(async () => {
     if (phase !== "qr") return;
@@ -422,7 +440,8 @@ function polling() {
       if ((e instanceof TypeError || e instanceof SyntaxError) && ++pollFailures <= 3) {
         statusLine.textContent = "Восстанавливаем соединение…";
         polling();
-      } else errorScreen(errorMessage(e));
+      } else if (e.code === "session_expired") expiredScreen();
+      else errorScreen(errorMessage(e));
     }
   }, 1500);
 }
@@ -485,7 +504,7 @@ function renderChatsStep(state) {
   ).join("");
 
   screen("Шаг 2 из 2 · Доступ", "Выберите права по чатам", `
-    <p class="muted">Без отметок чат закрыт. Права действуют на весь чат, включая его темы.</p>
+    <p class="muted">Без отметок чат закрыт. Права действуют на весь чат, включая его темы. Изменения сохраняются автоматически.</p>
     ${truncNote}
     <div class="tabs" role="tablist" aria-label="Разделы списка чатов">
       <button type="button" class="tab-btn" role="tab" id="tabAll" data-tab="all" aria-selected="true">Все чаты <span class="badge" id="badgeAll">${dialogs.length}</span></button>
@@ -530,6 +549,78 @@ function renderChatsStep(state) {
   const bulkClearBtn = document.getElementById("bulkClear");
   const chatsList = document.getElementById("chatsList");
   const saveSummary = document.getElementById("saveSummary");
+  const saveForm = document.getElementById("save");
+  const saveError = saveForm.querySelector(".err");
+  const activityListeners = new AbortController();
+  const pending = new Map();
+  let saving = null;
+  let finishing = false;
+  let lastSavedAt = state.last_saved_at ?? null;
+
+  function acceptSave(result) {
+    lastSavedAt = result.last_saved_at ?? lastSavedAt;
+    if (lastSavedAt !== null) statusLine.textContent = `Сохранено: ${formatSavedAt(lastSavedAt)}`;
+  }
+  function expire() {
+    if (phase !== "chats") return;
+    activityListeners.abort();
+    expiredScreen(lastSavedAt);
+  }
+  function enqueue(id, flags) {
+    pending.set(id, { ...pending.get(id), ...flags });
+  }
+  function takePending() {
+    const changes = Array.from(pending, ([chat_id, flags]) => ({ chat_id, ...flags }));
+    pending.clear();
+    return changes;
+  }
+  async function sendChanges(path) {
+    const changes = takePending();
+    try {
+      acceptSave(await api(path, { changes }));
+    } catch (e) {
+      // A newer edit wins over a failed in-flight edit of the same flag.
+      for (const { chat_id, ...flags } of changes) pending.set(chat_id, { ...flags, ...pending.get(chat_id) });
+      throw e;
+    }
+  }
+  function autosave() {
+    if (saving || finishing || phase !== "chats" || !pending.size) return;
+    saveError.textContent = "";
+    statusLine.textContent = "Сохраняем изменения…";
+    saving = (async () => {
+      try {
+        do { await sendChanges("/api/patch-permissions"); }
+        while (pending.size && !finishing && phase === "chats");
+      } catch (e) {
+        if (e.code === "session_expired") expire();
+        else if (phase === "chats") {
+          saveError.textContent = `${errorMessage(e)} Чтобы повторить сохранение, нажмите «Сохранить права».`;
+          statusLine.textContent = "Есть неподтверждённые изменения";
+        }
+      } finally {
+        saving = null;
+      }
+    })();
+  }
+
+  // No periodic heartbeat: only real interaction on this page extends the server deadline.
+  let lastActivitySent = -Infinity;
+  function noteActivity(event) {
+    if (!event.isTrusted || phase !== "chats" || finishing) return;
+    const now = performance.now();
+    if (now - lastActivitySent < 30_000) return;
+    lastActivitySent = now;
+    api("/api/activity", {}).catch(e => {
+      // Avoid replacing the page while an earlier save may still be acknowledged.
+      if (e.code === "session_expired" && !saving && !finishing) expire();
+    });
+  }
+  for (const kind of ["click", "input", "keydown", "scroll"]) {
+    app.addEventListener(kind, noteActivity, { capture: true, passive: true, signal: activityListeners.signal });
+  }
+  if (lastSavedAt !== null) acceptSave({ last_saved_at: lastSavedAt });
+
 
   function syncCountersAndBulk(visible) {
     const permitted = countPermitted();
@@ -547,8 +638,8 @@ function renderChatsStep(state) {
     selectAllBox.checked = totalVis > 0 && sel === totalVis;
     selectAllBox.indeterminate = sel > 0 && sel < totalVis;
     selectedCountEl.textContent = sel > 0 ? `(выбрано: ${sel})` : "";
-    bulkAllowBtn.disabled = sel === 0;
-    bulkClearBtn.disabled = sel === 0;
+    bulkAllowBtn.disabled = finishing || sel === 0;
+    bulkClearBtn.disabled = finishing || sel === 0;
   }
 
   function renderRowHtml(d) {
@@ -663,23 +754,22 @@ function renderChatsStep(state) {
     renderList();
   });
 
-  bulkAllowBtn.addEventListener("click", () => {
+  function setBulkRights(value) {
+    if (finishing) return;
+    const flags = { read: value, write: value, download: value };
     for (const id of selectedIds) {
-      rights.set(id, { read: true, write: true, download: true });
+      rights.set(id, { ...flags });
+      enqueue(id, flags);
     }
     renderList();
-  });
-
-  bulkClearBtn.addEventListener("click", () => {
-    for (const id of selectedIds) {
-      rights.set(id, { read: false, write: false, download: false });
-    }
-    renderList();
-  });
+    autosave();
+  }
+  bulkAllowBtn.addEventListener("click", () => setBulkRights(true));
+  bulkClearBtn.addEventListener("click", () => setBulkRights(false));
 
   chatsList.addEventListener("change", event => {
     const target = event.target;
-    if (!(target instanceof HTMLInputElement)) return;
+    if (finishing || !(target instanceof HTMLInputElement)) return;
     if (target.dataset.selectId !== undefined) {
       const id = Number(target.dataset.selectId);
       if (target.checked) selectedIds.add(id);
@@ -693,6 +783,8 @@ function renderChatsStep(state) {
       const r = rights.get(id);
       if (!r) return;
       r[target.dataset.flag] = target.checked;
+      enqueue(id, { [target.dataset.flag]: target.checked });
+      autosave();
       if (activeTab === "permitted" && !hasAnyRight(id)) {
         renderList();
       } else {
@@ -704,12 +796,15 @@ function renderChatsStep(state) {
 
   chatsList.addEventListener("click", event => {
     const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
+    if (finishing || !(target instanceof HTMLElement)) return;
     const allowBtn = target.closest("button[data-allow-all]");
     if (allowBtn) {
       const id = Number(allowBtn.dataset.allowAll);
       const nextVal = !hasAllRights(id);
-      rights.set(id, { read: nextVal, write: nextVal, download: nextVal });
+      const flags = { read: nextVal, write: nextVal, download: nextVal };
+      rights.set(id, flags);
+      enqueue(id, flags);
+      autosave();
       if (activeTab === "permitted" && !nextVal) {
         renderList();
       } else {
@@ -726,16 +821,25 @@ function renderChatsStep(state) {
 
   renderList();
 
-  busy(document.getElementById("save"), async () => {
-    const permissions = [];
-    for (const d of dialogs) {
-      const r = rights.get(d.id);
-      if (r && (r.read || r.write || r.download)) {
-        permissions.push({ chat_id: d.id, read: r.read, write: r.write, download: r.download });
-      }
+  busy(saveForm, async () => {
+    finishing = true;
+    chatsList.inert = true;
+    syncCountersAndBulk(getFiltered());
+    try {
+      await saving;
+      if (phase !== "chats") return;
+      saveError.textContent = "";
+      await sendChanges("/api/save-permissions");
+      activityListeners.abort();
+      handle({ phase: "done" });
+    } catch (e) {
+      if (e.code === "session_expired") expire();
+      else throw e;
+    } finally {
+      finishing = false;
+      chatsList.inert = false;
+      if (phase === "chats") syncCountersAndBulk(getFiltered());
     }
-    await api("/api/save-permissions", { permissions });
-    handle({ phase: "done" });
   });
 }
 function isQrImage(url) {
@@ -760,7 +864,10 @@ function handle(state) {
       const password = field.value;
       field.value = "";
       try { handle(await api("/api/2fa", { password })); }
-      catch (e) { field.focus(); throw e; }
+      catch (e) {
+        if (e.code === "session_expired") expiredScreen();
+        else { field.focus(); throw e; }
+      }
     });
   } else if (phase === "chats") {
     renderChatsStep(state);
@@ -768,14 +875,11 @@ function handle(state) {
     screen("", "Telegram настроен", "<p>Права сохранены. Вернитесь в личку с ботом — эту страницу можно закрыть.</p>", "Подключение сохранено");
   } else errorScreen(state.error || "Запросите новую ссылку у бота.");
 }
-api("/api/state").then(state => {
-  if (state && ["qr", "2fa", "chats", "done"].includes(state.phase)) {
-    link = "";
-    handle(state);
-  } else {
-    start();
-  }
-}).catch(() => start());
+if (link) start();
+else api("/api/state").then(state => handle(state)).catch(e => {
+  if (e.code === "session_expired") expiredScreen();
+  else errorScreen(errorMessage(e));
+});
 </script>
 </body>
 </html>

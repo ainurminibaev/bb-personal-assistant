@@ -10,6 +10,26 @@ from .crypto_store import EncryptedConnectionStore
 from .models import ChatPermissions, ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller
 
 
+def apply_chat_permissions(
+    rec: ConnectionRecord, target_id: int, flags: dict[str, Any], target_title: str, target_type: str,
+) -> ChatPermissions:
+    """Apply explicit flags, preserve omitted flags and remove default-deny entries."""
+    old_perms = rec.get_chat_permissions(target_id)
+    new_perms = ChatPermissions(
+        read=bool(flags["read"]) if "read" in flags and flags["read"] is not None else old_perms.read,
+        write=bool(flags["write"]) if "write" in flags and flags["write"] is not None else old_perms.write,
+        download=bool(flags["download"]) if "download" in flags and flags["download"] is not None else old_perms.download,
+        title=target_title or old_perms.title,
+        chat_type=target_type or old_perms.chat_type,
+    )
+
+    if new_perms.read or new_perms.write or new_perms.download:
+        rec.permissions[str(target_id)] = new_perms
+    else:
+        rec.permissions.pop(str(target_id), None)
+    return new_perms
+
+
 class PermissionManager:
     """Applies per-chat permissions when requested by the connection owner (personal) or admin (shared)."""
 
@@ -113,19 +133,7 @@ class PermissionManager:
                 target_title = matches[0].title
                 target_type = matches[0].chat_type
 
-        old_perms = rec.get_chat_permissions(target_id)
-        new_perms = ChatPermissions(
-            read=bool(params["read"]) if "read" in params and params["read"] is not None else old_perms.read,
-            write=bool(params["write"]) if "write" in params and params["write"] is not None else old_perms.write,
-            download=bool(params["download"]) if "download" in params and params["download"] is not None else old_perms.download,
-            title=target_title or old_perms.title,
-            chat_type=target_type or old_perms.chat_type,
-        )
-
-        if new_perms.read or new_perms.write or new_perms.download:
-            rec.permissions[str(target_id)] = new_perms
-        else:
-            rec.permissions.pop(str(target_id), None)
+        new_perms = apply_chat_permissions(rec, target_id, params, target_title, target_type)
         rec.version += 1
         rec.updated_at = int(self.clock())
         self.store.save(rec)
