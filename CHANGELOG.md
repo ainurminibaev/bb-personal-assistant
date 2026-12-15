@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.25
+
+- Refresh an expired Telegram login QR code in the same wizard so the user can scan a new code without reopening the link.
+- Record Telegram login wizard steps with a per-attempt identifier and fixed outcomes, without logging credentials or account details.
+
 ## 0.4.24
 
 - Deliver live Vallis tools through BB's session MCP channel on supported Codex and Claude Code sessions, with the existing BB tool route as a fallback. Tool access is checked against the current conversation and its working-tools setting on each call.
