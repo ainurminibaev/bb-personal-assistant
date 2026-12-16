@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.27
+
+- Keep BB voice transcription Codex-first. With both local profiles and automatic language, identify bot audio first and use the multilingual model for Tatar and related matches.
+- Log the caller mode and bot language-ID timing in the speech router.
+
 ## 0.4.26
 
 - Save Telegram chat permission changes as they are made, without overwriting untouched chats or flags.
