@@ -18,7 +18,7 @@ ROUTER = Path(__file__).resolve().parents[1] / "deploy" / "speech" / "voice-to-t
 class Fake:
     """One loopback HTTP server: path -> (status, body); records the paths it was asked for."""
 
-    def __init__(self, routes):
+    def __init__(self, routes, timeline):
         self.routes, self.calls, self.names = routes, [], []
         fake = self
 
@@ -27,6 +27,7 @@ class Fake:
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 path = self.path.split("?")[0]
                 fake.calls.append(path)
+                timeline.append(path)
                 m = __import__("re").search(rb'filename="([^"]+)"', raw)
                 fake.names.append(m.group(1).decode() if m else None)
                 route = fake.routes.get(path, (404, "no"))
@@ -44,6 +45,7 @@ class Fake:
 
     def close(self):
         self.server.shutdown()
+        self.server.server_close()
 
 
 class RouterTest(unittest.TestCase):
@@ -56,6 +58,7 @@ class RouterTest(unittest.TestCase):
         self.codex_home.mkdir()
         (self.codex_home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "t"}}))
         self.fakes = []
+        self.timeline = []
 
     def tearDown(self):
         for f in self.fakes:
@@ -63,33 +66,105 @@ class RouterTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def fake(self, routes):
-        f = Fake(routes)
+        f = Fake(routes, self.timeline)
         self.fakes.append(f)
         return f
 
     def run_router(self, codex=None, ru=None, multi=None, order="codex-first", profiles="ru,multi", lang=None,
-                   login=True):
+                   login=True, source=None):
         env = {**os.environ, "SPEECH_CONFIG": "/nonexistent", "SPEECH_CODEX_PAUSE_SEC": "0.1", "SPEECH_ORDER": order, "SPEECH_PROFILES": profiles,
                "SPEECH_LANG": "ru", "CODEX_HOME": str(self.codex_home if login else Path(self.tmp.name) / "none"),
                "CODEX_TRANSCRIBE_URL": (codex.url + "/transcribe") if codex else "http://127.0.0.1:9/transcribe",
                "SPEECH_RU_URL": ru.url if ru else "http://127.0.0.1:9", "SPEECH_MULTI_URL": multi.url if multi else "http://127.0.0.1:9"}
         env.pop("CODEX_AUTH_FILE", None)
+        env["SPEECH_RU_MIN"] = "0.60"
         args = [sys.executable, str(ROUTER), str(self.audio)] + (["--lang", lang] if lang else [])
+        if source is not None:
+            args.extend(["--source", source])
         p = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60)
         return p.returncode, p.stdout.strip(), p.stderr
 
-    def models(self, lid_ru=0.9):
-        ru = self.fake({"/asr": (200, "привет"), "/detect-language": (200, json.dumps({"language_code": "ru", "ru": lid_ru}))})
-        multi = self.fake({"/asr": (200, "сәлам")})
+    def models(self, lid_ru=0.9, code="ru", *, lid_response=None, multi_response=(200, "сәлам")):
+        if lid_response is None:
+            lid_response = (200, json.dumps({"language_code": code, "ru": lid_ru}))
+        ru = self.fake({"/asr": (200, "привет"), "/detect-language": lid_response})
+        multi = self.fake({"/asr": multi_response})
         return ru, multi
 
-    def test_codex_first(self):
+    def test_bb_codex_first_skips_lid(self):
         codex = self.fake({"/transcribe": (200, json.dumps({"text": "из облака"}))})
         ru, multi = self.models()
+        rc, out, err = self.run_router(codex, ru, multi, source="bb")
+        self.assertEqual((rc, out), (0, "из облака"))
+        self.assertIn("mode=bb route=codex", err)
+        self.assertEqual(ru.calls + multi.calls, [])
+
+    def test_bot_russian_checks_language_before_codex(self):
+        codex = self.fake({"/transcribe": (200, "из облака")})
+        ru, multi = self.models()
+        # Matches the installed Telegram bridge's explicit --lang auto.
+        rc, out, err = self.run_router(codex, ru, multi, lang="auto")
+        self.assertEqual((rc, out), (0, "из облака"))
+        self.assertEqual(self.timeline, ["/detect-language", "/transcribe"])
+        self.assertRegex(err, r"mode=bot lid=ru ru=0\.90 lid_time=\d+\.\d+s route=codex")
+
+    def test_bot_tatar_checks_language_before_multi(self):
+        codex = self.fake({"/transcribe": (200, "из облака")})
+        ru, multi = self.models(lid_ru=0.01, code="tt")
+        rc, out, err = self.run_router(codex, ru, multi)
+        self.assertEqual((rc, out), (0, "сәлам"))
+        self.assertEqual(self.timeline, ["/detect-language", "/asr"])
+        self.assertIn("lid=tt", err)
+        self.assertIn("route=multi", err)
+
+    def test_bot_turkish_with_low_russian_uses_multi(self):
+        codex = self.fake({"/transcribe": (200, "from the cloud")})
+        ru, multi = self.models(lid_ru=0.59, code="tr")
+        rc, out, _ = self.run_router(codex, ru, multi, source="bot")
+        self.assertEqual((rc, out), (0, "сәлам"))
+        self.assertEqual(self.timeline, ["/detect-language", "/asr"])
+
+    def test_bot_turkish_at_russian_threshold_goes_to_codex(self):
+        codex = self.fake({"/transcribe": (200, "from the cloud")})
+        ru, multi = self.models(lid_ru=0.60, code="tr")
+        rc, out, _ = self.run_router(codex, ru, multi, source="bot")
+        self.assertEqual((rc, out), (0, "from the cloud"))
+        self.assertEqual(self.timeline, ["/detect-language", "/transcribe"])
+
+    def test_bot_tatar_multi_failure_goes_to_codex_once(self):
+        codex = self.fake({"/transcribe": (200, "Sälam")})
+        ru, multi = self.models(lid_ru=0.01, code="tt", multi_response=(503, "down"))
+        rc, out, err = self.run_router(codex, ru, multi)
+        self.assertEqual((rc, out), (0, "Sälam"))
+        self.assertEqual(self.timeline, ["/detect-language", "/asr", "/transcribe"])
+        self.assertIn("route=codex reason='multi failed: http 503'", err)
+
+    def test_bot_lid_failure_goes_to_codex(self):
+        codex = self.fake({"/transcribe": (200, "из облака")})
+        ru, multi = self.models(lid_response=(503, "down"))
         rc, out, err = self.run_router(codex, ru, multi)
         self.assertEqual((rc, out), (0, "из облака"))
-        self.assertIn("route=codex", err)
-        self.assertEqual(ru.calls + multi.calls, [])
+        self.assertEqual(self.timeline, ["/detect-language", "/transcribe"])
+        self.assertRegex(err, r"mode=bot lid=failed lid_time=\d+\.\d+s lid_error='http 503' route=codex")
+
+    def test_bot_bad_lid_response_goes_to_codex(self):
+        codex = self.fake({"/transcribe": (200, "из облака")})
+        ru, multi = self.models(lid_response=(200, '{"language_code": "tt"}'))
+        rc, out, err = self.run_router(codex, ru, multi)
+        self.assertEqual((rc, out), (0, "из облака"))
+        self.assertEqual(self.timeline, ["/detect-language", "/transcribe"])
+        self.assertIn("lid_error='invalid LID response'", err)
+
+    def test_bot_lid_failure_then_codex_failure_uses_bb_local_fallback(self):
+        codex = self.fake({"/transcribe": (429, "limit")})
+        ru, multi = self.models(lid_response=[
+            (503, "down"), (200, '{"language_code": "ru", "ru": 0.95}'),
+        ])
+        rc, out, err = self.run_router(codex, ru, multi)
+        self.assertEqual((rc, out), (0, "привет"))
+        self.assertEqual(self.timeline, ["/detect-language", "/transcribe", "/detect-language", "/asr"])
+        self.assertIn("lid_error='http 503' fallback_lid=ru", err)
+        self.assertIn("route=ru", err)
 
     def test_codex_server_error_is_retried_once(self):
         codex = self.fake({"/transcribe": [(500, "down"), (200, json.dumps({"text": "со второго раза"}))]})
@@ -104,7 +179,7 @@ class RouterTest(unittest.TestCase):
         ru, multi = self.models(lid_ru=0.95)
         rc, out, err = self.run_router(codex, ru, multi)
         self.assertEqual((rc, out), (0, "привет"))
-        self.assertEqual(codex.calls, ["/transcribe"])           # no retry on a limit
+        self.assertEqual(self.timeline, ["/detect-language", "/transcribe", "/asr"])
         self.assertIn("codex failed: http 429", err)
 
     def test_telegram_oga_is_sent_as_ogg(self):
@@ -117,31 +192,39 @@ class RouterTest(unittest.TestCase):
     def test_codex_fails_then_local_russian(self):
         codex = self.fake({"/transcribe": (500, "down")})
         ru, multi = self.models(lid_ru=0.95)
-        rc, out, err = self.run_router(codex, ru, multi)
+        rc, out, err = self.run_router(codex, ru, multi, source="bb")
         self.assertEqual((rc, out), (0, "привет"))
         self.assertIn("codex failed: http 500", err)
-        self.assertEqual(ru.calls, ["/detect-language", "/asr"])
+        self.assertEqual(self.timeline, ["/transcribe", "/transcribe", "/detect-language", "/asr"])
 
-    def test_codex_fails_then_local_tatar(self):
+    def test_bot_codex_fails_then_local_non_russian_reuses_lid(self):
         codex = self.fake({"/transcribe": (500, "down")})
-        ru, multi = self.models(lid_ru=0.1)
+        ru, multi = self.models(lid_ru=0.1, code="en")
         rc, out, err = self.run_router(codex, ru, multi)
         self.assertEqual((rc, out), (0, "сәлам"))
         self.assertIn("route=multi", err)
+        self.assertEqual(self.timeline, ["/detect-language", "/transcribe", "/transcribe", "/asr"])
+        self.assertEqual(multi.calls, ["/asr"])
 
     def test_latin_turkic_goes_to_multilingual(self):
         codex = self.fake({"/transcribe": (200, json.dumps({"text": "Sälam, niček hälläreñ"}))})
         ru, multi = self.models()
-        rc, out, err = self.run_router(codex, ru, multi)
-        self.assertEqual((rc, out), (0, "сәлам"))
-        self.assertIn("Latin Turkic", err)
+        for source in ("bb", "bot"):
+            with self.subTest(source=source):
+                self.timeline.clear()
+                rc, out, err = self.run_router(codex, ru, multi, source=source)
+                self.assertEqual((rc, out), (0, "сәлам"))
+                self.assertIn("Latin Turkic", err)
+                expected = ["/detect-language"] if source == "bot" else []
+                self.assertEqual(self.timeline, expected + ["/transcribe", "/asr"])
 
     def test_local_only_never_calls_codex(self):
         codex = self.fake({"/transcribe": (200, json.dumps({"text": "из облака"}))})
         ru, multi = self.models()
-        rc, out, _ = self.run_router(codex, ru, multi, order="local-only")
+        rc, out, err = self.run_router(codex, ru, multi, order="local-only")
         self.assertEqual((rc, out), (0, "привет"))
-        self.assertEqual(codex.calls, [])
+        self.assertEqual(self.timeline, ["/detect-language", "/asr"])
+        self.assertRegex(err, r"mode=bot lid=ru ru=0\.90 lid_time=\d+\.\d+s route=ru")
 
     def test_no_codex_login_goes_local(self):
         ru, multi = self.models()
@@ -154,7 +237,21 @@ class RouterTest(unittest.TestCase):
         ru, multi = self.models()
         rc, out, _ = self.run_router(codex, ru, multi, lang="tt")
         self.assertEqual((rc, out), (0, "сәлам"))
-        self.assertEqual(codex.calls, [])
+        self.assertEqual(self.timeline, ["/asr"])
+
+    def test_explicit_russian_skips_lid_and_keeps_codex_first(self):
+        codex = self.fake({"/transcribe": (429, "limit")})
+        ru, multi = self.models(lid_ru=0.01, code="tt")
+        rc, out, _ = self.run_router(codex, ru, multi, lang="ru")
+        self.assertEqual((rc, out), (0, "привет"))
+        self.assertEqual(self.timeline, ["/transcribe", "/asr"])
+
+    def test_bot_codex_first_with_one_profile(self):
+        codex = self.fake({"/transcribe": (200, "из облака")})
+        ru, _ = self.models()
+        rc, out, _ = self.run_router(codex, ru, profiles="ru")
+        self.assertEqual((rc, out), (0, "из облака"))
+        self.assertEqual(self.timeline, ["/transcribe"])
 
     def test_only_ru_profile_skips_language_id(self):
         ru, _ = self.models()

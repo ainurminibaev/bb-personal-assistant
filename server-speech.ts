@@ -21,7 +21,7 @@ export async function transcribeWithServerSpeech(audio: Blob & { name?: string }
   try {
     await writeFile(file, Buffer.from(await audio.arrayBuffer()), { mode: 0o600 });
     const text = await new Promise<string>((resolve, reject) =>
-      execFile(router, [file], { timeout: 600_000, maxBuffer: 1 << 20, signal },
+      execFile(router, [file, "--source", "bb"], { timeout: 600_000, maxBuffer: 1 << 20, signal },
         (error, stdout) => error ? reject(new Error("speech_service_failed")) : resolve(String(stdout).trim())));
     if (!text) throw new Error("speech_service_empty");
     return text;

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""voice-to-text <audio-file> [--lang auto|ru|tt|en|ar] — speech service of the platform: one entry point per server.
+"""voice-to-text <audio-file> [--source bb|bot] [--lang auto|ru|tt|en|ar]
 
-The Telegram bridge calls it (setting "voice router path"), agents call it the same way.
-stdout: the transcript only. stderr + syslog (tag voice-to-text): one line "route=… reason=… time" — no text, no keys.
+BB selects --source bb for Codex first. The Telegram bridge and agents default to bot: with both local
+profiles and automatic language, bots run language ID first and prefer the multilingual model for Turkic speech.
+stdout: the transcript only. stderr + syslog (tag voice-to-text): mode, route, reason and timings.
 
 Settings — /etc/bb-speech/speech.env (written by deploy/speech/install.sh from the organization file):
-  SPEECH_ORDER=codex-first | local-only    codex-first: Codex cloud transcription, local models if it fails;
+  SPEECH_ORDER=codex-first | local-only    codex-first: the source mode chooses the order;
                                            local-only: audio never leaves the server
   SPEECH_PROFILES=ru,multi                 installed local models: ru (Russian + language ID), multi (Tatar and others)
   SPEECH_LANG=ru                           language of the installation: used when there is no language ID
@@ -14,6 +15,7 @@ Settings — /etc/bb-speech/speech.env (written by deploy/speech/install.sh from
 Codex login: the caller's own ($CODEX_HOME/auth.json, else ~/.codex/auth.json); none -> local models at once.
 Codex cloud = the dictation endpoint of Codex Desktop, undocumented; audio goes to OpenAI.
 """
+import argparse
 import json
 import os
 import re
@@ -31,6 +33,8 @@ CYRILLIC = re.compile(r"[А-Яа-яЁё]")
 CTYPES = {".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav",
           ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".webm": "audio/webm"}
 LANGS = ("auto", "ru", "tt", "en", "ar")
+# VoxLingua107 labels. The ru service already folds several of these into "tt".
+TURKIC_LANGS = {"az", "ba", "kk", "tk", "tr", "tt", "uz"}
 CODEX_TRY = float(os.environ.get("SPEECH_CODEX_TRY_SEC", "30"))       # one attempt
 CODEX_PAUSE = float(os.environ.get("SPEECH_CODEX_PAUSE_SEC", "1.5"))   # before the one retry
 CODEX_BUDGET = float(os.environ.get("SPEECH_CODEX_BUDGET_SEC", "45"))  # the whole Codex step
@@ -152,15 +156,39 @@ def multi(conf, path):
     return text, f"infer={h.get('X-Infer-Sec', '?')}s"
 
 
-def local(conf, path, lang, why):
+def detect_language(conf, path, lid_fields, *, validate=False):
+    started = time.monotonic()
+    prefix = "fallback_" if lid_fields else ""
+    try:
+        raw, _ = post(f"{conf['SPEECH_RU_URL']}/detect-language", "audio_file", path, timeout=120)
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("expected an object")
+        code = data.get("language_code")
+        russian = float(data["ru"] if validate else data.get("ru", 0))
+        if validate and (not isinstance(code, str) or not re.fullmatch(r"[a-z]{2,3}", code)
+                         or not 0 <= russian <= 1):
+            raise ValueError("invalid language or probability")
+    except (Fail, ValueError, KeyError, TypeError, OverflowError) as e:
+        reason = str(e) if isinstance(e, Fail) else "invalid LID response"
+        if lid_fields is not None:
+            lid_fields.append(f"{prefix}lid=failed {prefix}lid_time={time.monotonic() - started:.2f}s "
+                              f"{prefix}lid_error='{reason}'")
+        raise Fail(reason) from e
+    if lid_fields is not None:
+        label = code if isinstance(code, str) and re.fullmatch(r"[a-z]{2,3}", code) else "unknown"
+        lid_fields.append(f"{prefix}lid={label} {prefix}ru={russian:.2f} {prefix}lid_time={time.monotonic() - started:.2f}s")
+    return code, russian
+
+
+def local(conf, path, lang, why, lid_fields):
     """Local models: the language from --lang, else language ID (ru model), else the installation language."""
     if lang == "auto" and "ru" in conf["profiles"] and "multi" in conf["profiles"]:
         try:
-            raw, _ = post(f"{conf['SPEECH_RU_URL']}/detect-language", "audio_file", path, timeout=120)
-            d = json.loads(raw)
-            lang = "ru" if float(d.get("ru", 0)) >= float(conf["SPEECH_RU_MIN"]) else "other"
-            why += f"; lid={d.get('language_code')} ru={float(d.get('ru', 0)):.2f}"
-        except (Fail, ValueError, KeyError, TypeError) as e:
+            code, russian = detect_language(conf, path, lid_fields)
+            lang = "ru" if russian >= float(conf["SPEECH_RU_MIN"]) else "other"
+            why += f"; lid={code} ru={russian:.2f}"
+        except (Fail, ValueError) as e:
             lang = conf["SPEECH_LANG"]
             why += f"; lid failed: {e}"
     elif lang == "auto":
@@ -180,53 +208,75 @@ def local(conf, path, lang, why):
     return text, f"route=ru reason='{why}; no multilingual model' {info}"
 
 
-def run(conf, path, lang):
+def run(conf, path, lang, lid_fields):
     order = conf["SPEECH_ORDER"]
-    if lang in ("tt", "ar") and "multi" in conf["profiles"]:
+    profiles = conf["profiles"]
+    if lang in ("tt", "ar") and "multi" in profiles:
         text, info = multi(conf, path)
-        return text, f"order={order} route=multi reason='--lang {lang}' {info}"
+        return text, f"route=multi reason='--lang {lang}' {info}"
     if order != "codex-first":
-        text, info = local(conf, path, lang, "local-only")
-        return text, f"order={order} {info}"
+        return local(conf, path, lang, "local-only", lid_fields)
+
+    multi_failure = None
+    if lid_fields is not None and lang == "auto" and {"ru", "multi"} <= profiles:
+        try:
+            code, russian = detect_language(conf, path, lid_fields, validate=True)
+        except Fail:
+            pass  # The LID error is logged and the BB order applies.
+        else:
+            lang = "ru" if russian >= float(conf["SPEECH_RU_MIN"]) else "other"
+            if code == "tt" or (lang == "other" and code in TURKIC_LANGS):
+                try:
+                    text, info = multi(conf, path)
+                except Fail as e:
+                    multi_failure = str(e)
+                else:
+                    return text, f"route=multi reason='Turkic language ID' {info}"
+
     t = time.monotonic()
     try:
         text = codex(path)
     except Fail as e:
-        text, info = local(conf, path, lang, f"codex failed: {e} after {time.monotonic() - t:.1f}s")
-        return text, f"order={order} {info}"
-    if "multi" in conf["profiles"] and TURKIC_LATIN.search(text) and not CYRILLIC.search(text):
+        if multi_failure is not None:
+            raise Fail(f"multi failed: {multi_failure}; codex failed: {e}") from e
+        return local(conf, path, lang, f"codex failed: {e} after {time.monotonic() - t:.1f}s", lid_fields)
+    if multi_failure is not None:
+        reason = f"'multi failed: {multi_failure}'"
+    elif "multi" in profiles and TURKIC_LATIN.search(text) and not CYRILLIC.search(text):
         text, info = multi(conf, path)
-        return text, f"order={order} route=multi reason='codex returned Latin Turkic' {info}"
-    return text, f"order={order} route=codex reason=ok attempts={ATTEMPTS[0]} codex={time.monotonic() - t:.1f}s"
+        return text, f"route=multi reason='codex returned Latin Turkic' {info}"
+    else:
+        reason = "ok"
+    return text, f"route=codex reason={reason} attempts={ATTEMPTS[0]} codex={time.monotonic() - t:.1f}s"
 
 
 def main(argv):
-    args, lang = list(argv), "auto"
-    for a in list(args):
-        if a.startswith("--lang="):
-            lang = a[7:]
-            args.remove(a)
-    if "--lang" in args:
-        i = args.index("--lang")
-        lang = args[i + 1] if i + 1 < len(args) else ""
-        del args[i:i + 2]
-    if len(args) != 1 or lang not in LANGS:
-        sys.stderr.write("usage: voice-to-text <audio-file> [--lang auto|ru|tt|en|ar]\n")
-        return 2
-    if not os.access(args[0], os.R_OK):
-        log(f"ERROR cannot read file {os.path.basename(args[0])}")
+    parser = argparse.ArgumentParser(prog="voice-to-text", allow_abbrev=False)
+    parser.add_argument("audio_file")
+    parser.add_argument("--source", choices=("bb", "bot"), default="bot")
+    parser.add_argument("--lang", choices=LANGS, default="auto")
+    args = parser.parse_args(argv)
+    path = args.audio_file
+    header = f"file={os.path.basename(path)} mode={args.source}"
+    if not os.access(path, os.R_OK):
+        log(f"{header} ERROR cannot read file")
         return 1
+    conf = settings()
+    lid_fields = [] if args.source == "bot" else None
+    exit_code = 0
     try:
-        text, info = run(settings(), args[0], lang)
+        text, info = run(conf, path, args.lang, lid_fields)
     except Fail as e:
-        log(f"ERROR all engines failed (last: {e}); check: systemctl status 'bb-speech-*.socket'")
-        return 1
-    if not text:
-        log("ERROR empty transcript")
-        return 1
-    log(f"file={os.path.basename(args[0])} {info}")
-    print(text)
-    return 0
+        info = f"ERROR all engines failed (last: {e}); check: systemctl status 'bb-speech-*.socket'"
+        exit_code = 1
+    else:
+        if not text:
+            info = "ERROR empty transcript"
+            exit_code = 1
+    log(" ".join([header, *(lid_fields or []), info, f"order={conf['SPEECH_ORDER']}"]))
+    if exit_code == 0:
+        print(text)
+    return exit_code
 
 
 if __name__ == "__main__":

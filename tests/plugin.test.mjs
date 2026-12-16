@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import plugin from "../dist/server.js";
 
@@ -22,11 +25,12 @@ function bridge({kind = "assistant", owner = "assistant-main", off = false} = {}
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 10));
 
-async function load(binding, telegram = bridge(), dataFile = "/data/plugins/personal-assistant/data.db", mcpEnabled = false) {
+async function load(binding, telegram = bridge(), dataFile = "/data/plugins/personal-assistant/data.db",
+                    mcpEnabled = false, entry = plugin) {
   let command, instructions, changed, contributed, rpcHandlers, mcpContribution, mcpKey;
   const queries = [], schedules = [], aiServices = [], services = [], stops = [];
   const registeredTools = new Map();
-  await plugin({
+  await entry({
     settings: { define: () => ({ get: async () => binding, onChange: fn => { changed = fn; } }) },
     agents: { configure: callback => { instructions = callback; }, registerTool: tool => { registeredTools.set(tool.name, tool); },
               contributeInstructions: provider => { contributed = provider; },
@@ -253,6 +257,30 @@ test("voice through the server speech service: one transcription service, ready 
   assert.equal(aiServices[0].complete, undefined);
   const status = await aiServices[0].status();
   assert.equal(typeof status.ready, "boolean");
+});
+
+test("the BB speech service invokes the router with --source bb", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "server-speech-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const router = join(dir, "voice-to-text");
+  await writeFile(router, [
+    "#!/bin/sh",
+    '[ "$#" -eq 3 ] && [ "$2" = "--source" ] && [ "$3" = bb ] || exit 2',
+    'cat "$1"',
+    "",
+  ].join("\n"), { mode: 0o700 });
+  const previous = process.env.BB_VOICE_TO_TEXT;
+  process.env.BB_VOICE_TO_TEXT = router;
+  let entry;
+  try {
+    ({ default: entry } = await import("../dist/server.js?server-speech"));
+  } finally {
+    if (previous === undefined) delete process.env.BB_VOICE_TO_TEXT;
+    else process.env.BB_VOICE_TO_TEXT = previous;
+  }
+  const { aiServices } = await load({}, undefined, undefined, false, entry);
+  const audio = new File(["test transcript"], "voice.webm", { type: "audio/webm" });
+  assert.equal(await aiServices[0].transcribe(audio, { signal: new AbortController().signal }), "test transcript");
 });
 
 test("the bridge asks for the rules in force by project; a project outside an organization has none", async () => {
