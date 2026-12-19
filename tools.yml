@@ -394,6 +394,7 @@ tools:
     where: <runtime>/tools/node_modules/bb-app
     latest: npm:bb-app
     probe: bb-app
+    names: [bb, bb-app]
     update: script:deploy/server-setup.sh
     rollback: snapshot
     approval: owner-button          # общий BB владельца — кнопкой; выделенные BB — установщиком платформы (Р-А, сдача 5)
@@ -406,6 +407,7 @@ tools:
     where: <runtime>/tools/node_modules/@openai/codex
     latest: npm:@openai/codex
     probe: command:codex --version
+    names: [codex]
     update: script:deploy/server-setup.sh
     rollback: snapshot
     approval: auto
@@ -419,6 +421,7 @@ tools:
     where: ~/.local/share/claude/versions
     latest: bb-updates:claude-code
     probe: command:claude --version
+    names: [claude]
     update: bb-updates
     rollback: symlink               # прежние версии лежат рядом в versions/
     approval: auto
@@ -431,6 +434,7 @@ tools:
     where: <runtime>/node
     latest: github-release:nodejs/node
     probe: command:node --version
+    names: [node, npm, npx, corepack]
     update: script:deploy/server-setup.sh
     rollback: snapshot
     approval: admin
@@ -443,6 +447,7 @@ tools:
     where: <runtime>/node/bin/uv
     latest: github-release:astral-sh/uv
     probe: command:uv --version
+    names: [uv, uvx]
     update: manual
     rollback: none
     approval: admin
@@ -521,6 +526,7 @@ tools:
     what: Хук замка гостевых тредов и гостевая политика Codex (vallis_guest_platform) — ставит setup.py
     kind: config
     installs: [assistant, employee]
+    names: [vallis_guest_platform, guest-thread-guard]
     scope: account
     where: <workspace>/.bb/hooks, ~/.codex/config.toml
     latest: platform
@@ -646,5 +652,20 @@ tools:
     latest: platform
     probe: service
     update: script:deploy/updates/install.sh --mailbox
+    rollback: none
+    approval: admin
+
+  google-sheets:
+    what: Google-таблицы агента (MCP mcp-google-sheets) — подключает google-connect
+    kind: config
+    default: false
+    installs: [employee]
+    scope: account
+    where: .codex/config.toml
+    names: [google-sheets, mcp-google-sheets]
+    version: 0.6.3
+    latest: pypi:mcp-google-sheets
+    probe: mcp
+    update: manual
     rollback: none
     approval: admin

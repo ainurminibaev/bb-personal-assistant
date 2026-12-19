@@ -405,7 +405,9 @@ def installation_report(profile, server, registry, ring_state, now, local=None, 
     if config and not config.get("ok", True):
         codes.append("config-refused")
     found = inventory_account(profile, runner, facts)
-    listed = components.classify(found, registry, local or {})
+    described = described_mcp(profile)
+    listed = components.classify(found, registry, {**{n: "MCP из описания организации" for n in described},
+                                                   **(local or {})})
     return {
         "format": FORMAT, "kind": "installation", "installation": profile["id"], "name": profile["name"],
         "organization": profile["organization"], "server": server["server"], "ring": profile["ring"],
@@ -421,6 +423,23 @@ def installation_report(profile, server, registry, ring_state, now, local=None, 
         "errors": facts.errors[:5],
         "attempt": None,
     }
+
+
+def described_mcp(profile):
+    """MCP servers the organization's description gives this employee: they are the organization's, not outside."""
+    workspace = Path(profile.get("workspace") or "/nonexistent")
+    if workspace.parent.name != "employees" or not (workspace.parent.parent / "organization.yml").is_file():
+        return []
+    import sys
+    if str(components.PACKAGE) not in sys.path:
+        sys.path.insert(0, str(components.PACKAGE))
+    try:
+        import organization as org
+        import tools
+        description, employee, _ = org.read_organization(workspace.parent.parent, workspace.name)
+        return list(tools.mcp_servers(description, employee, workspace.name)[0])
+    except (Exception, SystemExit):  # an unreadable description: nothing is taken as described
+        return []
 
 
 def selected(registry, profile):

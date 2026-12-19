@@ -107,10 +107,10 @@ def _line_text(tool):
     """Everything a line says about where it stands: names of units, programs, folders, containers."""
     parts = []
     for key in ("where", "check_units", "check_commands", "units", "names", "path", "probe", "install", "check_run",
-                "state_file"):
+                "state_file", "requires", "download", "package", "plugin_id"):
         value = tool.get(key)
         if isinstance(value, dict):
-            value = list(value.values())
+            value = list(value) + [v for v in value.values() if not isinstance(v, dict)]
         parts += [str(v) for v in (value if isinstance(value, list) else [value])] if value else []
     return " ".join(parts)
 
