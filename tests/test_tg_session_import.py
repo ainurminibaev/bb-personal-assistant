@@ -231,6 +231,29 @@ class InstallationScriptsThroughTheServiceTest(unittest.TestCase):
         self.assertTrue(sends[0]["no_preview"])
         self.assertEqual(sends[1]["album"], [b"A", b"B"])
 
+    def test_the_reactions_clean_up_runs_over_the_service_connection_for_an_all_chats_session(self) -> None:
+        from service import reactions_cleanup
+        seen = {}
+
+        async def fake_cleanup(client, **kwargs):
+            seen.update(kwargs, client=client)
+            return {"cleared_scopes": 0, "status_violations": 0, "before": {"reactions": 0}}
+
+        async def scenario(call):
+            with patch.object(reactions_cleanup, "cleanup", fake_cleanup):
+                ok = await call("reactions_cleanup", {"run": "auto", "min_age_minutes": 60,
+                                                      "kinds": ["reactions", "mentions"]})
+                self.assertTrue(ok["ok"], ok)
+                bad = await call("reactions_cleanup", {"run": "everything"})
+                self.assertEqual(bad["error"]["code"], "invalid_params")
+                rec = self.store.load("personal", OWNER)
+                rec.all_chats = False
+                self.store.save(rec)
+                refused = await call("reactions_cleanup", {"run": "audit"})
+                self.assertEqual(refused["error"]["code"], "all_chats_required")
+        self.run_with_socket(scenario)
+        self.assertEqual((seen["mode"], seen["min_age_minutes"], seen["dry_run"]), ("auto", 60, False))
+
     def test_without_a_moved_in_session_the_scripts_get_no_owner(self) -> None:
         self.store.save(ConnectionRecord(connection_id=f"personal-{OWNER}", mode="personal", owner_user_id=OWNER,
                                          telegram_user_id=OWNER, session_string="sess_owner"))

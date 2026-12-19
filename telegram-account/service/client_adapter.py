@@ -36,6 +36,8 @@ class TgAttachment:
     filename: str
     size_bytes: int
     mime_type: str = "application/octet-stream"
+    kind: str = ""  # photo | voice | video_note | video | audio | sticker | document
+    duration: int | None = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,7 @@ class TelegramClientProtocol(Protocol):
         ids: list[int] | None = None,
         after_id: int | None = None,
         from_me: bool = False,
+        before_id: int | None = None,
     ) -> list[TgMessage]: ...
     async def download_media(self, chat_id: int, message_id: int, dest_path: Path, max_size_bytes: int) -> Path: ...
     async def send_message(
@@ -189,6 +192,10 @@ class TelethonAdapter:
         self._client.flood_guard = self.flood_guard
         self._entities: dict[int, tuple[float, Any]] = {}
         self._dialogs_warmed = -DIALOGS_WARM
+
+    def raw_client(self) -> Any:
+        """The Telethon client itself, for account-wide maintenance kept inside the service (reactions_cleanup)."""
+        return self._client
 
     async def _entity(self, chat_id: int) -> Any:
         """The chat's entity, asked of Telegram once per ENTITY_TTL: every read used to cost a second request (С29)."""
@@ -331,6 +338,7 @@ class TelethonAdapter:
         ids: list[int] | None = None,
         after_id: int | None = None,
         from_me: bool = False,
+        before_id: int | None = None,
     ) -> list[TgMessage]:
         import datetime as dt
 
@@ -344,6 +352,8 @@ class TelethonAdapter:
             kwargs["ids"] = ids
         if after_id:
             kwargs["min_id"] = after_id
+        if before_id:
+            kwargs["offset_id"] = before_id
         if from_me:
             kwargs["from_user"] = "me"
         since_dt = dt.datetime.fromisoformat(since_iso) if since_iso else None
@@ -412,7 +422,7 @@ class TelethonAdapter:
 
     async def edit_message(self, chat_id: int, message_id: int, new_text: str, *, no_preview: bool = False) -> bool:
         entity = await self._entity(chat_id)
-        await self._client.edit_message(entity, message_id, new_text, link_preview=not no_preview)
+        await self._client.edit_message(entity, message_id, new_text or None, link_preview=not no_preview)
         return True
 
     async def forward_message(
@@ -485,10 +495,16 @@ def _topic_of(msg: Any) -> int | None:
 def _to_tg_message(msg: Any, chat_id: int, entity: Any, topic_id: int | None) -> TgMessage:
     att = None
     if getattr(msg, "file", None):
+        kind = ("photo" if getattr(msg, "photo", None) else "voice" if getattr(msg, "voice", None)
+                else "video_note" if getattr(msg, "video_note", None) else "sticker" if getattr(msg, "sticker", None)
+                else "video" if getattr(msg, "video", None) else "audio" if getattr(msg, "audio", None) else "document")
+        duration = getattr(msg.file, "duration", None)
         att = TgAttachment(
             filename=str(getattr(msg.file, "name", None) or f"file_{msg.id}"),
             size_bytes=int(getattr(msg.file, "size", 0) or 0),
             mime_type=str(getattr(msg.file, "mime_type", None) or "application/octet-stream"),
+            kind=kind,
+            duration=int(duration) if isinstance(duration, (int, float)) else None,
         )
     username = getattr(entity, "username", None) if entity is not None else None
     internal_id = getattr(entity, "id", None) if entity is not None else None

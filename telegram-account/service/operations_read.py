@@ -51,6 +51,10 @@ def _serialize_message(m: TgMessage, own_id: int | None = None) -> dict[str, Any
             "size_bytes": m.attachment.size_bytes,
             "mime_type": m.attachment.mime_type,
         }
+        if m.attachment.kind:
+            out["attachment"]["kind"] = m.attachment.kind
+        if m.attachment.duration is not None:
+            out["attachment"]["duration"] = m.attachment.duration
     return out
 
 
@@ -251,6 +255,11 @@ class ReadOperations:
             if type(after_id) is not int or after_id < 0:
                 raise ServiceError("invalid_after_id", "after_id must be a non-negative integer.")
             extra["after_id"] = after_id
+        before_id = params.get("before_id")
+        if before_id is not None:
+            if type(before_id) is not int or before_id <= 0:
+                raise ServiceError("invalid_before_id", "before_id must be a positive integer.")
+            extra["before_id"] = before_id  # older than this message: page back through a long chat
         if params.get("from_me"):
             extra["from_me"] = True
 

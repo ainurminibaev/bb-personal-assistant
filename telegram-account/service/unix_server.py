@@ -96,6 +96,7 @@ class TelegramIntegrationDispatcher:
         if writer is not None:
             self._handlers["execute_write"] = writer.execute_write
             self._handlers["prepare_digest"] = writer.prepare_digest
+            self._handlers["reactions_cleanup"] = writer.reactions_cleanup
 
     def register(self, action: str, handler: ActionHandler) -> None:
         self._handlers[action] = handler

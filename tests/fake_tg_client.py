@@ -81,6 +81,9 @@ class FakeTelegramClient:
         self._pending_2fa_user: TgUser | None = None
         self._expected_2fa_password: str | None = None
 
+    def raw_client(self) -> "FakeTelegramClient":
+        return self
+
     async def connect(self) -> None:
         self.connected = True
         self.backend.connects += 1
@@ -161,11 +164,14 @@ class FakeTelegramClient:
         ids: list[int] | None = None,
         after_id: int | None = None,
         from_me: bool = False,
+        before_id: int | None = None,
     ) -> list[TgMessage]:
         self.backend.request(f"iter_messages:{chat_id}")
         msgs = list(self.backend.messages.get(chat_id, []))
         if after_id:
             msgs = [m for m in msgs if m.id > after_id]
+        if before_id:
+            msgs = sorted((m for m in msgs if m.id < before_id), key=lambda m: -m.id)
         if from_me:
             me = self.backend.sessions.get(self.session_string)
             msgs = [m for m in msgs if me is not None and m.sender_id == me.id]

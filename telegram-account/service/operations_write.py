@@ -151,6 +151,38 @@ class WriteOperations:
         path.write_bytes(content)
         return path
 
+    async def reactions_cleanup(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:
+        """Count or clear unread reactions and mentions over the whole account (see reactions_cleanup.py)."""
+        uid = caller.require_user()
+        mode: IntegrationMode = params.get("mode", "personal")
+        rec = self._resolve_connection(caller, mode)
+        if not rec.all_chats:
+            raise ServiceError("all_chats_required",
+                               "Account-wide clean-up needs a connection open to every chat of the account.")
+        run = str(params.get("run") or "audit")
+        kinds = params.get("kinds") if isinstance(params.get("kinds"), list) else None
+        peer = params.get("peer")
+        min_age = params.get("min_age_minutes", 60)
+        if run not in ("audit", "auto", "clear-all") or (peer is not None and type(peer) is not int) \
+                or type(min_age) is not int or min_age < 0:
+            raise ServiceError("invalid_params", "run is audit|auto|clear-all; peer and min_age_minutes are integers.")
+        from . import reactions_cleanup
+
+        client = self.client_factory(rec.session_string)
+        try:
+            await client.connect()
+            report = await reactions_cleanup.cleanup(
+                client.raw_client(), mode=run, kinds=kinds, min_age_minutes=min_age,
+                dry_run=bool(params.get("dry_run")), peer=peer, verbose=bool(params.get("verbose")))
+        except SessionRevokedError as exc:
+            raise ServiceError("session_revoked", "Telegram session is revoked.",
+                               details={"needs_setup": True, "setup_reason": "not_connected", "mode": mode}) from exc
+        finally:
+            await client.disconnect()
+        self.audit.record(actor_user_id=uid, mode=mode, connection_id=rec.connection_id,
+                          action=f"reactions_cleanup:{run}", outcome="ok")
+        return report
+
     async def execute_write(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:
         """Execute a user-agreed write action (immediately or from a BB automation schedule)."""
         uid = caller.require_user()
@@ -215,7 +247,8 @@ class WriteOperations:
 
         if action_kind == "send_message" and not text.strip() and not has_attachment:
             raise ServiceError("empty_message", "Message text or attachment is required.")
-        if action_kind == "edit_message" and not text.strip():
+        if action_kind == "edit_message" and not text.strip() and not params.get("no_preview"):
+            # Without new text an edit only turns the link preview off; the text and its formatting stay.
             raise ServiceError("empty_message", "New message text is required for edit_message.")
 
         client = self.client_factory(rec.session_string)

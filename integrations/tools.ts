@@ -201,6 +201,7 @@ export function registerTelegramIntegrationTools(
       limit: z.number().int().min(1).max(200).optional(),
       ids: z.array(z.number().int().positive()).max(100).optional(),
       after_id: z.number().int().min(0).optional().describe("read_history: only messages newer than this id"),
+      before_id: z.number().int().positive().optional().describe("read_history: only messages older than this id (paging back)"),
       from_me: z.boolean().optional().describe("read_history: only the account's own messages (how the owner writes here)"),
     }),
     async execute(args, ctx) {
