@@ -132,6 +132,15 @@ tools:
         obscura: c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25
         obscura-stealth: 4404ed0ca6f96152a1f57aae2dc3dd41e138da16ac5182d03cdec97a2de28d2f
 
+  persistent-browser:
+    what: Свой браузер агента со входами — профиль на диске, запуск на задачу, сам закрывается в простое (С133)
+    kind: cli
+    path: deploy/persistent-browser/vallis-browser   # навык persistent-browser приходит с плагином платформы
+    check: [--check]
+    check_note: браузер не запускается; нужна сборка web-reading-browsers и vallis-secret для паролей
+    requires: [vallis-web]                           # общая сборка Patchright и Chromium из web-reading-browsers
+    installs: [assistant, employee]
+
   secrets-store:
     what: Хранилище доступов — пароли, ключи и входы агента, свои и выданные; значения не печатаются (С37)
     kind: cli

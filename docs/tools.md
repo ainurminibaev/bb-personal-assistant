@@ -210,3 +210,35 @@ both Obscura version checks. For an update, back up the old `current` target, th
 launcher and the skill; restore them together if validation fails. Keep only the
 previous verified revision for rollback after acceptance. Update the version,
 lock file and checksums with a platform release, not with a floating package upgrade.
+
+### The agent's own browser with sign-ins (С133)
+
+`persistent-browser` gives every assistant and employee its own browser, `vallis-browser`, with a profile on disk:
+a sign-in made once stays for later conversations, a BB restart and a platform update. It needs the bundle of
+`web-reading-browsers` (Patchright and its Chromium, no second download) and, for passwords, `vallis-secret`.
+
+```sh
+python3 setup.py tools install --only persistent-browser --workspace /path/to/installation
+```
+
+- **Memory.** One browser per installation account: a transient systemd service `vallis-browser-<uid>` with the
+  same 1536 MiB ceiling as `vallis-web`, no swap. It starts on the first command and stops after 120 seconds
+  without commands (at most 30 minutes in a row); between tasks there is no browser process. Each conversation
+  gets its own tab (up to 4).
+- **Profile.** A user account: `~/.local/share/vallis/browser/profile` (folder 0700). A root installation: the
+  browser runs as a systemd DynamicUser with the home hidden, the profile is its state directory
+  `/var/lib/private/vallis-browser` (0700). Browser-session cookies are saved on stop and put back on start, as
+  a person's browser restores the last session. The installer only copies the command: an update never touches
+  the profile. `vallis-browser forget --site HOST` logs out of one site, `reset --yes` erases the profile — on a
+  person's request.
+- **Passwords.** `fill REF --secret NAME --site HOST` and `login` take values from the credentials store through
+  `vallis-secret run`: the value goes from the store into the page and never into arguments, output or the
+  model. The field must be on the page of exactly HOST (a frame on another host or `www.` is refused); values
+  typed this way are cut from every reply. `login` remembers the site (store entry names, no values) in
+  `~/.local/share/vallis/browser/logins.json` (0600); when the site has logged the agent out, `open` signs in
+  again by itself. A captcha or a code is reported; the agent asks a person for what it cannot pass.
+- **Who sees it.** The profile is the installation account's; other accounts cannot read it. Guest
+  conversations (groups, other people) do not use the browser (guest guard), and nobody reads the profile
+  folder directly.
+- Public sites only. A test stand may allow its own local site by a `host:port` line in
+  `~/.config/vallis/browser-allow-hosts`.

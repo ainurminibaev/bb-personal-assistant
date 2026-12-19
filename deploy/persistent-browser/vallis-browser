@@ -1,0 +1,881 @@
+#!/usr/bin/env python3
+"""The agent's own browser with a persistent profile (С133).
+
+One browser per installation account, started for a task and stopped after IDLE seconds without commands:
+between tasks there is no browser process. Cookies and site data stay in the account's profile on disk, so a
+login survives the browser closing, a BB restart and a platform update. Passwords come from the credentials
+store (vallis-secret run) straight into the page; the agent and its model never see them.
+
+  vallis-browser open URL            — open a page in this conversation's tab; prints the page with [refs]
+  vallis-browser snapshot | text     — the current page again (text: the full text)
+  vallis-browser click REF | type REF TEXT [--submit] | select REF VALUE | press KEY | back | wait [--text T]
+  vallis-browser fill REF --secret NAME --site HOST
+                                     — a value from the store into a field, only on the page of HOST
+  vallis-browser login [URL] [--site HOST] [--user LOGIN | --user-secret NAME] [--password-secret NAME]
+                                     — sign in with the store; remembered per site and repeated by itself
+                                       when the site has logged the agent out
+  vallis-browser remember --site HOST --url LOGIN_URL (--user LOGIN | --user-secret NAME) --password-secret NAME
+  vallis-browser logins              — remembered sign-ins (names only, no values)
+  vallis-browser screenshot FILE     — a PNG of the tab (for a person: captcha, second factor)
+  vallis-browser forget [--site HOST] [--recipe]
+                                     — log out: drop the site's (or all) cookies; --recipe also forgets the sign-in
+  vallis-browser reset --yes         — erase the whole profile (only when a person asks)
+  vallis-browser close | status | --check
+"""
+import argparse
+import asyncio
+import base64
+import datetime
+import ipaddress
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+MEMORY = 1536 * 1024**2      # the same ceiling as vallis-web
+IDLE = 120                   # seconds without a command before the browser stops
+MAX_LIFE = 1800              # a hard stop for a forgotten browser; the next command starts it again
+MAX_TABS = 4
+MAX_TEXT = 6000
+FULL_TEXT = 48000
+MAX_ELEMENTS = 200
+TIMEOUT = 45000
+START_WAIT = 40
+SECRET_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+CAPTCHA = re.compile(r"recaptcha|hcaptcha|turnstile|captcha|challenges\.cloudflare", re.I)
+
+
+class Fail(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- places
+
+def home():
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def bundle():
+    """The platform's browser bundle (web-reading-browsers): Patchright and its pinned Chromium."""
+    path = home() / ".local" / "share" / "vallis" / "web-reading" / "current"
+    if not (path / "venv" / "bin" / "python").is_file() or not (path / "chromium").is_dir():
+        raise Fail("the browser bundle is not installed (tool line web-reading-browsers); ask the administrator")
+    return path.resolve()
+
+
+def own_dir():
+    """The account's own folder: remembered sign-ins (names of store entries, no values); for a user account also the profile."""
+    path = home() / ".local" / "share" / "vallis" / "browser"
+    path.mkdir(parents=True, exist_ok=True)
+    path.chmod(0o700)
+    return path
+
+
+def state_dir():
+    """Where the profile lives. root: a systemd state directory of the dynamic browser user (/var/lib/private, 0700)."""
+    return Path("/var/lib/vallis-browser") if os.getuid() == 0 else own_dir()
+
+
+def unit():
+    return f"vallis-browser-{os.getuid()}"
+
+
+def socket_path():
+    if os.getuid() == 0:
+        return Path("/run") / unit() / "sock"
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime) / unit() / "sock"
+
+
+def manager():
+    env = os.environ.copy()
+    if os.getuid() == 0:
+        return ["systemd-run"], env
+    runtime = f"/run/user/{os.getuid()}"
+    env.update(XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus")
+    if not Path(runtime, "bus").exists():
+        raise Fail(f"no systemd user manager for {pwd.getpwuid(os.getuid()).pw_name}; ask the administrator")
+    return ["systemd-run", "--user"], env
+
+
+def start_command(runtime, launcher):
+    """The transient service: memory ceiling, stop on idle inside, hard lifetime, never root."""
+    cmd, env = manager()
+    uid = os.getuid()
+    cmd += ["--quiet", "--collect", "--service-type=exec", f"--unit={unit()}.service",
+            f"--property=MemoryMax={MEMORY}", "--property=MemorySwapMax=0",
+            f"--property=RuntimeMaxSec={MAX_LIFE}s", "--property=TimeoutStopSec=15s",
+            "--property=KillMode=control-group", "--property=Nice=10", "--property=NoNewPrivileges=yes",
+            "--property=UMask=0077", f"--property=RuntimeDirectory={unit()}", "--property=RuntimeDirectoryMode=0700"]
+    python = runtime / "venv" / "bin" / "python"
+    if uid == 0:
+        # An Internet-facing browser never runs as root and never sees the installation's home.
+        cmd += ["--property=DynamicUser=yes", "--property=PrivateTmp=yes", "--property=ProtectHome=yes",
+                "--property=StateDirectory=vallis-browser", "--property=StateDirectoryMode=0700",
+                f"--property=BindReadOnlyPaths={runtime}:/run/vallis-browser-bundle",
+                f"--property=BindReadOnlyPaths={launcher}:/run/vallis-browser-launcher"]
+        runtime, launcher = Path("/run/vallis-browser-bundle"), Path("/run/vallis-browser-launcher")
+        python = runtime / "venv" / "bin" / "python"
+    else:
+        cmd += [f"--setenv=VALLIS_BROWSER_STATE={state_dir()}"]
+    cmd += [f"--setenv=VALLIS_BROWSER_BUNDLE={runtime}", str(python), "-I", str(launcher), "--daemon"]
+    return cmd, env
+
+
+# ---------------------------------------------------------------- client
+
+def allowed_local():
+    """host[:port] lines an administrator allowed besides public sites — a test stand's own site, nothing else."""
+    try:
+        text = (home() / ".config" / "vallis" / "browser-allow-hosts").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {line.strip().lower() for line in text.splitlines() if line.strip() and not line.startswith("#")}
+
+
+def validate_url(value):
+    u = urlsplit(value)
+    if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or len(value) > 4096:
+        raise Fail("a public http(s) URL without credentials is required")
+    if u.netloc.lower() in allowed_local():
+        return value
+    h = u.hostname.rstrip(".")
+    try:
+        addr = ipaddress.ip_address(h)
+    except ValueError:
+        if "." not in h or h.endswith((".localhost", ".local", ".internal")):
+            raise Fail("a public hostname is required") from None
+    else:
+        if not addr.is_global:
+            raise Fail("private and non-routable addresses are not supported")
+    return value
+
+
+def host_of(url):
+    return (urlsplit(url).hostname or "").rstrip(".").lower()
+
+
+def call(request, start=True):
+    path = socket_path()
+    for attempt in range(2):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(180)
+                s.connect(str(path))
+                s.sendall(json.dumps(request).encode() + b"\n")
+                s.shutdown(socket.SHUT_WR)
+                data = b"".join(iter(lambda: s.recv(65536), b""))
+            reply = json.loads(data or b"{}")
+            if reply.get("error"):
+                raise Fail(reply["error"])
+            return reply
+        except (FileNotFoundError, ConnectionRefusedError):
+            if not start or attempt:
+                return None
+            launch()
+    return None
+
+
+def launch():
+    runtime, launcher = bundle(), Path(__file__).resolve()
+    cmd, env = start_command(runtime, launcher)
+    done = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, text=True, capture_output=True)
+    if done.returncode and "already" not in (done.stderr or "") and "exists" not in (done.stderr or ""):
+        raise Fail(f"could not start the browser: {(done.stderr or done.stdout).strip()[-300:]}")
+    deadline = time.monotonic() + START_WAIT
+    while time.monotonic() < deadline:
+        if socket_path().exists():
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.connect(str(socket_path()))
+                return
+            except OSError:
+                pass
+        time.sleep(0.3)
+    raise Fail("the browser did not start in time (see: journalctl " + ("" if os.getuid() == 0 else "--user ") +
+               f"-u {unit()})")
+
+
+def tab_name(args):
+    return (getattr(args, "tab", None) or os.environ.get("BB_THREAD_ID") or os.environ.get("CODEX_THREAD_ID")
+            or "main")[:80]
+
+
+def show(reply, full=False):
+    lines = [f"URL: {reply.get('url', '')}", f"Title: {reply.get('title', '')}"]
+    for note in reply.get("notes", []):
+        lines.append(f"! {note}")
+    elements = reply.get("elements") or []
+    if elements:
+        lines.append("Elements:")
+        lines += [f"  {e}" for e in elements]
+    text = reply.get("text") or ""
+    if text:
+        lines += ["Text:", text]
+    print("\n".join(lines))
+
+
+def recipes_file():
+    return own_dir() / "logins.json"
+
+
+def recipes():
+    path = recipes_file()
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_recipes(data):
+    path = recipes_file()
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        json.dump(data, out, ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def check_secret_name(name):
+    if not SECRET_NAME.match(name or ""):
+        raise Fail(f"not a store entry name: {name!r} (letters A-Z, digits, _)")
+    return name
+
+
+def remember(site, url, password_secret, user=None, user_secret=None):
+    if bool(user) == bool(user_secret):
+        raise Fail("give the login: --user LOGIN or --user-secret NAME")
+    if host_of(url) != site:
+        raise Fail(f"the sign-in page {host_of(url)} is not {site}; give --site exactly as the page's host")
+    data = recipes()
+    data[site] = {"url": url, "password_secret": check_secret_name(password_secret),
+                  **({"user": user} if user else {"user_secret": check_secret_name(user_secret)}),
+                  "saved": datetime.date.today().isoformat()}
+    save_recipes(data)
+
+
+def with_store(names, inner):
+    """Run this program again under vallis-secret run: the values arrive in the environment, never in output."""
+    store = shutil.which("vallis-secret")
+    if not store:
+        raise Fail("vallis-secret is not installed: passwords are used only through the credentials store")
+    done = subprocess.run([store, "run", *names, "--", sys.executable, "-I", str(Path(__file__).resolve()), *inner])
+    return done.returncode
+
+
+def login_via_store(tab, site, recipe, then=None):
+    names = [recipe["password_secret"]] + ([recipe["user_secret"]] if recipe.get("user_secret") else [])
+    inner = ["_login-env", "--tab", tab, "--site", site, "--url", recipe["url"],
+             "--password-env", recipe["password_secret"]]
+    inner += ["--user-env", recipe["user_secret"]] if recipe.get("user_secret") else ["--user", recipe["user"]]
+    if then:
+        inner += ["--then", then]
+    return with_store(names, inner)
+
+
+def report_login(reply):
+    if reply.get("ok"):
+        print(f"Signed in on {reply.get('site')}: the sign-in form is gone.")
+    else:
+        print(f"Sign-in not confirmed on {reply.get('site')}: {reply.get('reason')}")
+    show(reply)
+    return 0 if reply.get("ok") else 3
+
+
+def client(argv):
+    parser = argparse.ArgumentParser(prog="vallis-browser", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--check", action="store_true", help="check the installation without starting a browser")
+    sub = parser.add_subparsers(dest="cmd")
+
+    def p(name, **kw):
+        s = sub.add_parser(name, **kw)
+        s.add_argument("--tab", help="tab name (default: this conversation)")
+        return s
+
+    s = p("open"); s.add_argument("url"); s.add_argument("--no-relogin", action="store_true")
+    p("snapshot"); p("text"); p("back")
+    s = p("click"); s.add_argument("ref")
+    s = p("type"); s.add_argument("ref"); s.add_argument("text"); s.add_argument("--submit", action="store_true")
+    s = p("select"); s.add_argument("ref"); s.add_argument("value")
+    s = p("press"); s.add_argument("key")
+    s = p("wait"); s.add_argument("--text"); s.add_argument("--seconds", type=float, default=5)
+    s = p("fill"); s.add_argument("ref"); s.add_argument("--secret", required=True); s.add_argument("--site", required=True)
+    s = p("login"); s.add_argument("url", nargs="?"); s.add_argument("--site"); s.add_argument("--user")
+    s.add_argument("--user-secret"); s.add_argument("--password-secret"); s.add_argument("--no-remember", action="store_true")
+    s = p("remember"); s.add_argument("--site", required=True); s.add_argument("--url", required=True)
+    s.add_argument("--user"); s.add_argument("--user-secret"); s.add_argument("--password-secret", required=True)
+    p("logins")
+    s = p("screenshot"); s.add_argument("file")
+    s = p("forget"); s.add_argument("--site"); s.add_argument("--recipe", action="store_true")
+    s = p("reset"); s.add_argument("--yes", action="store_true")
+    p("close"); p("status")
+    # internal: the same program under vallis-secret run
+    s = sub.add_parser("_fill-env"); s.add_argument("--tab"); s.add_argument("--ref"); s.add_argument("--site"); s.add_argument("--env")
+    s = sub.add_parser("_login-env"); s.add_argument("--tab"); s.add_argument("--site"); s.add_argument("--url")
+    s.add_argument("--user"); s.add_argument("--user-env"); s.add_argument("--password-env"); s.add_argument("--then")
+    a = parser.parse_args(argv)
+
+    if a.check:
+        bundle()
+        manager()
+        if not shutil.which("systemd-run"):
+            raise Fail("systemd-run is not found")
+        return 0
+    if not a.cmd:
+        parser.print_help()
+        return 2
+    tab = tab_name(a)
+    if a.cmd == "open":
+        reply = call({"op": "open", "tab": tab, "url": validate_url(a.url)})
+        site = reply.get("login_form")
+        recipe = recipes().get(site or "")
+        if site and recipe and not a.no_relogin:
+            print(f"The site {site} asks to sign in again: signing in with the store ({recipe['password_secret']}).")
+            return login_via_store(tab, site, recipe, then=a.url)
+        if site:
+            reply.setdefault("notes", []).append(
+                f"sign-in form on {site}" + ("" if recipe else " — no remembered sign-in: use `vallis-browser login`"))
+        show(reply)
+        return 0
+    if a.cmd in ("snapshot", "text", "back"):
+        show(call({"op": a.cmd, "tab": tab}))
+        return 0
+    if a.cmd == "click":
+        show(call({"op": "click", "tab": tab, "ref": a.ref}))
+        return 0
+    if a.cmd == "type":
+        show(call({"op": "type", "tab": tab, "ref": a.ref, "text": a.text, "submit": a.submit}))
+        return 0
+    if a.cmd == "select":
+        show(call({"op": "select", "tab": tab, "ref": a.ref, "value": a.value}))
+        return 0
+    if a.cmd == "press":
+        show(call({"op": "press", "tab": tab, "key": a.key}))
+        return 0
+    if a.cmd == "wait":
+        show(call({"op": "wait", "tab": tab, "text": a.text, "seconds": min(a.seconds, 60)}))
+        return 0
+    if a.cmd == "fill":
+        name = check_secret_name(a.secret)
+        return with_store([name], ["_fill-env", "--tab", tab, "--ref", a.ref, "--site", a.site.lower(), "--env", name])
+    if a.cmd == "_fill-env":
+        value = os.environ.get(a.env or "")
+        if not value:
+            raise Fail(f"the store gave no value for {a.env}")
+        show(call({"op": "fill", "tab": a.tab, "ref": a.ref, "site": a.site, "value": value}))
+        return 0
+    if a.cmd == "login":
+        site = (a.site or (host_of(a.url) if a.url else "")).lower()
+        if not site:
+            raise Fail("give the sign-in page URL or --site HOST")
+        saved = recipes().get(site, {})
+        url = validate_url(a.url) if a.url else saved.get("url")
+        recipe = {"url": url, "password_secret": a.password_secret or saved.get("password_secret")}
+        if a.user or a.user_secret:
+            recipe.update({"user": a.user} if a.user else {"user_secret": a.user_secret})
+        else:
+            recipe.update({k: saved[k] for k in ("user", "user_secret") if k in saved})
+        if not url or not recipe["password_secret"] or not (recipe.get("user") or recipe.get("user_secret")):
+            raise Fail(f"nothing remembered for {site}: give URL, --user/--user-secret and --password-secret")
+        if not a.no_remember:
+            remember(site, url, recipe["password_secret"], recipe.get("user"), recipe.get("user_secret"))
+        return login_via_store(tab, site, recipe)
+    if a.cmd == "_login-env":
+        password = os.environ.get(a.password_env or "")
+        user = a.user or os.environ.get(a.user_env or "")
+        if not password or not user:
+            raise Fail("the store gave no login or password")
+        reply = call({"op": "login", "tab": a.tab, "site": a.site, "url": a.url, "user": user, "password": password})
+        code = report_login(reply) if not (reply.get("ok") and a.then) else 0
+        if reply.get("ok") and a.then:
+            print(f"Signed in again on {a.site} by itself; reopening the page.")
+            again = call({"op": "open", "tab": a.tab, "url": a.then})
+            show(again)
+            return 0 if not again.get("login_form") else 3
+        return code
+    if a.cmd == "remember":
+        remember(a.site.lower(), validate_url(a.url), a.password_secret, a.user, a.user_secret)
+        print(f"Remembered the sign-in for {a.site.lower()} (store entries only, no values).")
+        return 0
+    if a.cmd == "logins":
+        data = recipes()
+        if not data:
+            print("No remembered sign-ins.")
+        for site, r in sorted(data.items()):
+            login = r.get("user") or f"store:{r.get('user_secret')}"
+            print(f"{site}: {r['url']} — login {login}, password store:{r['password_secret']}, since {r.get('saved', '?')}")
+        return 0
+    if a.cmd == "screenshot":
+        reply = call({"op": "screenshot", "tab": tab})
+        target = Path(a.file)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as out:
+            out.write(base64.b64decode(reply["png"]))
+        print(f"Saved {target} ({reply.get('url', '')})")
+        return 0
+    if a.cmd == "forget":
+        site = a.site.lower() if a.site else None
+        call({"op": "forget", "site": site})
+        if a.recipe:
+            data = recipes()
+            for key in ([site] if site else list(data)):
+                data.pop(key, None)
+            save_recipes(data)
+        print(f"Logged out of {site or 'all sites'}" + (" and forgot the sign-in." if a.recipe else "; the sign-in is remembered."))
+        return 0
+    if a.cmd == "reset":
+        if not a.yes:
+            raise Fail("this erases every login of the browser; run with --yes only when a person asked for it")
+        stop()
+        profile = state_dir() / "profile"
+        shutil.rmtree(profile, ignore_errors=True)
+        (state_dir() / "session-cookies.json").unlink(missing_ok=True)
+        save_recipes({})
+        print("The browser profile is erased; the next start is a clean browser.")
+        return 0
+    if a.cmd == "close":
+        print("Browser stopped." if stop() else "The browser was not running.")
+        return 0
+    if a.cmd == "status":
+        reply = call({"op": "status"}, start=False)
+        if not reply:
+            print(f"Not running (starts on the next command; stops after {IDLE} s idle). Profile: {state_dir() / 'profile'}")
+        else:
+            print(json.dumps(reply, ensure_ascii=False, indent=1))
+        return 0
+    parser.error(f"unknown command {a.cmd}")
+
+
+def stop():
+    """Ask the browser to save and stop; if it does not answer, stop its service."""
+    try:
+        if call({"op": "close"}, start=False):
+            for _ in range(60):
+                if not socket_path().exists():
+                    return True
+                time.sleep(0.25)
+    except (Fail, OSError, ValueError):
+        pass
+    cmd, env = manager()
+    ctl = ["systemctl"] + (["--user"] if os.getuid() else [])
+    done = subprocess.run([*ctl, "stop", f"{unit()}.service"], env=env, capture_output=True, text=True)
+    return done.returncode == 0 and "not loaded" not in done.stderr
+
+
+# ---------------------------------------------------------------- the browser service
+
+SNAPSHOT_JS = r"""
+([maxText, maxEl]) => {
+  const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  document.querySelectorAll('[data-vref]').forEach(e => e.removeAttribute('data-vref'));
+  const sel = 'a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=checkbox],' +
+              '[role=tab],[role=menuitem],[contenteditable=true],summary';
+  const out = []; let n = 0;
+  for (const e of document.querySelectorAll(sel)) {
+    if (!vis(e) || n >= maxEl) continue;
+    n++; e.setAttribute('data-vref', String(n));
+    const tag = e.tagName.toLowerCase(); const type = (e.getAttribute('type') || '').toLowerCase();
+    const label = ((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label') ||
+                   e.getAttribute('placeholder') || e.getAttribute('title') || '').trim().slice(0, 80);
+    const text = (tag === 'input' || tag === 'textarea' || tag === 'select') ? '' : (e.innerText || '').trim().slice(0, 80);
+    let value = '';
+    if (type === 'password') value = e.value ? '(filled)' : '';
+    else if (tag === 'select') value = e.options[e.selectedIndex] ? e.options[e.selectedIndex].text : '';
+    else if ('value' in e && tag !== 'button' && tag !== 'a') value = String(e.value || '').slice(0, 80);
+    out.push({n, tag, type, name: (e.getAttribute('name') || '').slice(0, 40), label, text, value,
+              href: tag === 'a' ? (e.getAttribute('href') || '').slice(0, 120) : '',
+              checked: (type === 'checkbox' || type === 'radio') ? !!e.checked : null});
+  }
+  // A sign-in form: one visible password field in its form, not a new password (registration, change).
+  const shown = [...document.querySelectorAll('input[type=password]')].filter(vis);
+  const pw = shown.some(e => (e.getAttribute('autocomplete') || '') !== 'new-password' &&
+                             shown.filter(o => o.form === e.form).length === 1);
+  return {elements: out, text: document.body ? document.body.innerText.slice(0, maxText) : '', password: pw};
+}
+"""
+
+LOGIN_JS = r"""
+() => {
+  const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  document.querySelectorAll('[data-vlogin]').forEach(e => e.removeAttribute('data-vlogin'));
+  const cand = e => vis(e) && ['text', 'email', 'tel', ''].includes((e.getAttribute('type') || '').toLowerCase())
+                    && !e.readOnly && !e.disabled;
+  const score = e => /user|mail|login|phone|логин|почт|телефон/i.test([e.getAttribute('autocomplete'), e.name, e.id,
+                     e.getAttribute('placeholder'), e.getAttribute('type'), e.getAttribute('aria-label')].join(' ')) ? 2 : 1;
+  const shown = [...document.querySelectorAll('input[type=password]')].filter(e => vis(e) && !e.disabled);
+  const pw = shown.find(e => (e.getAttribute('autocomplete') || '') !== 'new-password' &&
+                             shown.filter(o => o.form === e.form).length === 1);
+  let pool;
+  if (pw) {
+    pw.setAttribute('data-vlogin', 'pw');
+    const all = [...(pw.form || document).querySelectorAll('input')].filter(cand);
+    const before = all.filter(e => e.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING);
+    pool = before.length ? before : all;
+  } else {
+    pool = [...document.querySelectorAll('input')].filter(cand).filter(e => score(e) === 2);
+  }
+  let user = null;
+  for (const e of pool) if (!user || score(e) >= score(user)) user = e;
+  if (user) user.setAttribute('data-vlogin', 'user');
+  const code = [...document.querySelectorAll('input')].some(e => vis(e) &&
+      /one-time-code|otp|code|код/i.test([e.getAttribute('autocomplete'), e.name, e.id, e.getAttribute('placeholder')].join(' ')));
+  return {pw: !!pw, user: !!user, code};
+}
+"""
+
+
+class Browser:
+    def __init__(self, state):
+        self.state = state
+        self.profile = state / "profile"
+        self.session_file = state / "session-cookies.json"
+        self.tabs = {}
+        self.frames = {}
+        self.secrets = set()
+        self.last = time.monotonic()
+        self.lock = asyncio.Lock()
+        self.done = asyncio.Event()
+
+    async def start(self):
+        from patchright.async_api import async_playwright
+        self.profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.pw = await async_playwright().start()
+        self.ctx = await self.pw.chromium.launch_persistent_context(
+            str(self.profile), headless=True, viewport={"width": 1280, "height": 900},
+            args=["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"])
+        self.ctx.set_default_timeout(TIMEOUT)
+        try:
+            saved = json.loads(self.session_file.read_text(encoding="utf-8"))
+            if saved:
+                await self.ctx.add_cookies(saved)
+        except (OSError, ValueError):
+            pass
+        except Exception as error:  # a stale cookie must not stop the browser
+            print(f"session cookies not restored: {type(error).__name__}", file=sys.stderr)
+        for page in list(self.ctx.pages)[1:]:
+            await page.close()
+
+    async def save_session(self):
+        """Session cookies (no expiry) are kept like a person's browser that restores the last session."""
+        cookies = [c for c in await self.ctx.cookies() if c.get("expires", -1) in (-1, None)]
+        tmp = self.session_file.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(cookies, out)
+        os.replace(tmp, self.session_file)
+
+    async def stop(self):
+        try:
+            await self.save_session()
+        except Exception as error:
+            print(f"session cookies not saved: {type(error).__name__}", file=sys.stderr)
+        try:
+            await self.ctx.close()
+        finally:
+            await self.pw.stop()
+        self.done.set()
+
+    async def page(self, tab, create=True):
+        page = self.tabs.get(tab)
+        if page and not page.is_closed():
+            self.tabs[tab] = self.tabs.pop(tab)  # most recently used last
+            return page
+        if not create:
+            raise Fail("this tab has no page yet: run `vallis-browser open URL`")
+        if len(self.tabs) >= MAX_TABS:
+            oldest = next(iter(self.tabs))
+            old = self.tabs.pop(oldest)
+            if not old.is_closed():
+                await old.close()
+        blank = [p for p in self.ctx.pages if p not in self.tabs.values() and p.url in ("about:blank", "")]
+        page = blank[0] if blank else await self.ctx.new_page()
+        self.tabs[tab] = page
+        return page
+
+    def redact(self, value):
+        if isinstance(value, str):
+            for secret in self.secrets:
+                if secret and secret in value:
+                    value = value.replace(secret, "•••")
+            return value
+        if isinstance(value, list):
+            return [self.redact(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self.redact(v) for k, v in value.items()}
+        return value
+
+    async def settle(self, page, ms=8000):
+        try:
+            await page.wait_for_load_state("networkidle", timeout=ms)
+        except Exception:
+            pass
+        await asyncio.sleep(0.4)
+
+    async def snapshot(self, tab, page, text_limit=MAX_TEXT):
+        frames, elements, texts, password_host = [], [], [], None
+        for index, frame in enumerate(page.frames):
+            if frame.is_detached() or (index and frame.url in ("about:blank", "")):
+                continue
+            try:
+                got = await frame.evaluate(SNAPSHOT_JS, [text_limit if index == 0 else 1500, MAX_ELEMENTS])
+            except Exception:
+                continue
+            k = len(frames)
+            frames.append(frame)
+            suffix = f"@{k}" if k else ""
+            for e in got["elements"]:
+                parts = [f"[{e['n']}{suffix}] {e['tag']}"]
+                if e["type"]:
+                    parts.append(f"type={e['type']}")
+                if e["name"]:
+                    parts.append(f"name={e['name']}")
+                for key in ("label", "text"):
+                    if e[key]:
+                        parts.append(json.dumps(e[key], ensure_ascii=False))
+                if e["value"]:
+                    parts.append(f"value={json.dumps(e['value'], ensure_ascii=False)}")
+                if e["href"]:
+                    parts.append(f"→ {e['href']}")
+                if e["checked"] is not None:
+                    parts.append("checked" if e["checked"] else "unchecked")
+                elements.append(" ".join(parts))
+            if got["text"].strip():
+                texts.append(got["text"] if not k else f"[frame {k}: {host_of(frame.url)}] {got['text']}")
+            if got["password"] and not password_host:
+                password_host = host_of(frame.url)
+        self.frames[tab] = frames
+        notes = []
+        if any(CAPTCHA.search(f.url or "") for f in page.frames):
+            notes.append("a captcha is on the page: a person has to solve it")
+        reply = {"url": page.url, "title": await page.title(), "elements": elements,
+                 "text": "\n".join(texts)[:text_limit], "login_form": password_host, "notes": notes}
+        return self.redact(reply)
+
+    def locate(self, tab, ref):
+        m = re.fullmatch(r"(\d+)(?:@(\d+))?", str(ref))
+        frames = self.frames.get(tab) or []
+        if not m or int(m.group(2) or 0) >= len(frames):
+            raise Fail(f"no element [{ref}] in the last snapshot: run `vallis-browser snapshot`")
+        frame = frames[int(m.group(2) or 0)]
+        return frame, frame.locator(f'[data-vref="{m.group(1)}"]').first
+
+    async def login(self, tab, site, url, user, password):
+        page = await self.page(tab)
+        marks = await self.find_login(page)
+        if not marks and url:
+            validate_url(url)
+            await page.goto(url, wait_until="domcontentloaded")
+            await self.settle(page)
+            marks = await self.find_login(page)
+        if marks and not marks[1]["pw"] and marks[1]["user"]:  # a two-step form: the login first
+            frame = marks[0]
+            if host_of(frame.url) != site:
+                raise Fail(f"the sign-in field is on {host_of(frame.url)}, not {site}: nothing typed")
+            field = frame.locator('[data-vlogin="user"]').first
+            await field.fill(user)
+            await field.press("Enter")
+            await self.settle(page)
+            marks = await self.find_login(page)
+        if not marks or not marks[1]["pw"]:
+            reply = await self.snapshot(tab, page)
+            return {**reply, "ok": False, "site": site, "reason": "no password field on the page"}
+        frame, found = marks
+        if host_of(frame.url) != site:
+            raise Fail(f"the password field is on {host_of(frame.url)}, not {site}: nothing typed")
+        self.secrets.add(password)
+        if found["user"]:
+            await frame.locator('[data-vlogin="user"]').first.fill(user)
+        field = frame.locator('[data-vlogin="pw"]').first
+        await field.fill(password)
+        await field.press("Enter")
+        await self.settle(page)
+        again = await self.find_login(page)
+        if again and again[1]["pw"] and host_of(again[0].url) == site:
+            button = again[0].locator('[data-vlogin="pw"]').locator(
+                "xpath=ancestor::form//*[self::button or (self::input and (@type='submit' or @type='image'))]").first
+            try:
+                if await button.count() and await again[0].locator('[data-vlogin="pw"]').first.input_value():
+                    await button.click(timeout=5000)
+                    await self.settle(page)
+                    again = await self.find_login(page)
+            except Exception:
+                pass
+        reply = await self.snapshot(tab, page)
+        ok = not (again and again[1]["pw"])
+        reason = None
+        if not ok:
+            reason = "the sign-in form is still on the page (wrong password, or the site wants more)"
+        if any(CAPTCHA.search(f.url or "") for f in page.frames):
+            ok, reason = False, "a captcha is on the page: a person has to solve it"
+        elif again and again[1]["code"]:
+            ok, reason = False, "the site asks for a code: take it from your mail (agent-mail) or ask the person"
+        return {**reply, "ok": ok, "site": site, "reason": reason}
+
+    async def find_login(self, page):
+        for frame in page.frames:
+            if frame.is_detached():
+                continue
+            try:
+                got = await frame.evaluate(LOGIN_JS)
+            except Exception:
+                continue
+            if got["pw"] or got["user"]:
+                return frame, got
+        return None
+
+    async def handle(self, req):
+        op, tab = req.get("op"), req.get("tab") or "main"
+        if op == "status":
+            return {"running": True, "pid": os.getpid(), "tabs": {k: p.url for k, p in self.tabs.items() if not p.is_closed()},
+                    "idle_stop_seconds": IDLE, "memory": memory(), "profile": str(self.profile)}
+        if op == "close":
+            asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(self.stop()))
+            return {"closing": True}
+        if op == "forget":
+            site = req.get("site")
+            if site:
+                for domain in {site, "." + site, *([site[4:], "." + site[4:]] if site.startswith("www.") else [])}:
+                    await self.ctx.clear_cookies(domain=domain)
+            else:
+                await self.ctx.clear_cookies()
+            await self.save_session()
+            return {"forgotten": site or "all"}
+        if op == "open":
+            page = await self.page(tab)
+            await page.goto(validate_url(req["url"]), wait_until="domcontentloaded")
+            await self.settle(page)
+            return await self.snapshot(tab, page)
+        if op == "login":
+            return await self.login(tab, req["site"], req.get("url"), req["user"], req["password"])
+        page = await self.page(tab, create=False)
+        if op == "snapshot":
+            return await self.snapshot(tab, page)
+        if op == "text":
+            return await self.snapshot(tab, page, FULL_TEXT)
+        if op == "back":
+            await page.go_back(wait_until="domcontentloaded")
+            await self.settle(page)
+            return await self.snapshot(tab, page)
+        if op == "screenshot":
+            png = await page.screenshot(type="png", full_page=False)
+            return {"url": page.url, "png": base64.b64encode(png).decode()}
+        if op == "wait":
+            if req.get("text"):
+                await page.get_by_text(req["text"]).first.wait_for(timeout=int(req.get("seconds", 5) * 1000))
+            else:
+                await asyncio.sleep(float(req.get("seconds", 5)))
+            return await self.snapshot(tab, page)
+        if op == "press":
+            await page.keyboard.press(req["key"])
+            await self.settle(page)
+            return await self.snapshot(tab, page)
+        frame, target = self.locate(tab, req.get("ref"))
+        if op == "click":
+            await target.click(timeout=10000)
+        elif op == "type":
+            await target.fill(req["text"])
+            if req.get("submit"):
+                await target.press("Enter")
+        elif op == "select":
+            await target.select_option(label=req["value"])
+        elif op == "fill":
+            if host_of(frame.url) != req["site"]:
+                raise Fail(f"the field is on {host_of(frame.url)}, not {req['site']}: nothing typed")
+            self.secrets.add(req["value"])
+            await target.fill(req["value"])
+        else:
+            raise Fail(f"unknown operation {op}")
+        await self.settle(page)
+        return await self.snapshot(tab, page)
+
+    async def serve(self, path):
+        async def on_client(reader, writer):
+            try:
+                req = json.loads((await reader.read(1 << 20)) or b"{}")
+                async with self.lock:
+                    self.last = time.monotonic()
+                    try:
+                        reply = await self.handle(req)
+                    except Fail as error:
+                        reply = {"error": self.redact(str(error))}
+                    except Exception as error:
+                        reply = {"error": self.redact(f"{type(error).__name__}: {str(error).splitlines()[0][:300] if str(error) else ''}")}
+                    self.last = time.monotonic()
+                writer.write(json.dumps(reply, ensure_ascii=False).encode())
+                await writer.drain()
+            finally:
+                writer.close()
+
+        server = await asyncio.start_unix_server(on_client, path=str(path))
+        os.chmod(path, 0o600)
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, lambda: asyncio.ensure_future(self.stop()))
+        async with server:
+            while not self.done.is_set():
+                if not self.lock.locked() and time.monotonic() - self.last > IDLE:
+                    print(f"idle {IDLE} s: stopping the browser", file=sys.stderr)
+                    await self.stop()
+                    break
+                try:
+                    await asyncio.wait_for(self.done.wait(), timeout=2)
+                except asyncio.TimeoutError:
+                    pass
+        path.unlink(missing_ok=True)
+
+
+def cgroup_dir():
+    return Path("/sys/fs/cgroup", Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/"))
+
+
+def memory():
+    out = {}
+    for name in ("memory.current", "memory.peak", "memory.max"):
+        try:
+            out[name] = (cgroup_dir() / name).read_text().strip()
+        except OSError:
+            pass
+    return out
+
+
+def daemon():
+    # Fail closed without the memory ceiling, or when called outside its service.
+    group = cgroup_dir()
+    if not group.name.startswith("vallis-browser-") or (group / "memory.max").read_text().strip() != str(MEMORY):
+        raise Fail("the browser's systemd memory limit is unavailable")
+    runtime = Path(os.environ["RUNTIME_DIRECTORY"])
+    state = Path(os.environ.get("STATE_DIRECTORY") or os.environ["VALLIS_BROWSER_STATE"])
+    bundle_dir = Path(os.environ["VALLIS_BROWSER_BUNDLE"])
+    tmp = runtime / "tmp"
+    tmp.mkdir(mode=0o700, exist_ok=True)
+    os.environ.update(HOME=str(state), TMPDIR=str(tmp), XDG_CACHE_HOME=str(tmp), XDG_CONFIG_HOME=str(tmp),
+                      PLAYWRIGHT_BROWSERS_PATH=str(bundle_dir / "chromium"),
+                      LD_LIBRARY_PATH=str(bundle_dir / "libs"), LANG="C.UTF-8")
+    browser = Browser(state)
+
+    async def main():
+        await browser.start()
+        await browser.serve(runtime / "sock")
+
+    asyncio.run(main())
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--daemon"]:
+            sys.exit(daemon())
+        sys.exit(client(sys.argv[1:]))
+    except (Fail, OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"vallis-browser: {error}")

@@ -57,6 +57,26 @@ def secrets_problem(commands, paths, guest):
     return None
 
 
+BROWSER_REASON = ("The browser profile (cookies, sign-ins) is used only through vallis-browser; its folder is not read "
+                  "or copied directly. See the persistent-browser skill.")
+GUEST_BROWSER_REASON = ("This is a guest conversation: the agent's own browser and its sign-ins are not used here. "
+                        "Tell the person this is not available here; for a public page use the web-reading tools.")
+BROWSER_PATHS = re.compile(r"(vallis/browser(?:[/\s'\"]|$)|/var/lib/(?:private/)?vallis-browser|session-cookies\.json)")
+BROWSER_TOOL = re.compile(r"(?:^|[\s;&|(/`'\"])vallis-browser(?:\s|$)")
+
+
+def browser_problem(commands, paths, guest):
+    """Everyone: the profile only through vallis-browser. A guest turn: no own browser at all (С133)."""
+    for command in commands:
+        if guest and BROWSER_TOOL.search(command):
+            return GUEST_BROWSER_REASON
+        if BROWSER_PATHS.search(command):
+            return BROWSER_REASON
+    if any(BROWSER_PATHS.search(p) for p in paths):
+        return BROWSER_REASON
+    return None
+
+
 COMMITMENTS_REASON = ("This is a guest conversation: commitments work only through vallis-commitments for this conversation's "
                       "readable chat (collect, add, close, update, reopen, list, render, remind, post --chat, mine, guide); "
                       "raw files, global settings (chats, set, recipients), and --owner/--for digests stay in the owner's conversation.")
@@ -878,7 +898,8 @@ def main():
         if not enabled:
             print(WORK_TOOLS_REASON, file=sys.stderr)
             return 2
-    problem = (secrets_problem(commands, paths, guest) or commitments_place_problem(commands)
+    problem = (secrets_problem(commands, paths, guest) or browser_problem(commands, paths, guest)
+               or commitments_place_problem(commands)
                or commitments_problem(commands, paths, guest))
     if not problem and guest:
         settings = guard_settings()

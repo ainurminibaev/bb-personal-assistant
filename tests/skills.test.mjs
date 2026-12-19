@@ -12,7 +12,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 test("every skill handed to a conversation exists in the release with its own name", async () => {
   const bin = mkdtempSync(join(tmpdir(), "bin-")), home = mkdtempSync(join(tmpdir(), "home-"));
-  for (const tool of ["vallis-secret", "vallis-commitments"]) { writeFileSync(join(bin, tool), "#!/bin/sh\n"); chmodSync(join(bin, tool), 0o755); }
+  for (const tool of ["vallis-secret", "vallis-commitments", "vallis-browser"]) { writeFileSync(join(bin, tool), "#!/bin/sh\n"); chmodSync(join(bin, tool), 0o755); }
   mkdirSync(join(home, ".secrets", "google-workspace"), { recursive: true });
   process.env.PATH = `${bin}:${process.env.PATH}`;
   process.env.HOME = home;
@@ -32,7 +32,7 @@ test("every skill handed to a conversation exists in the release with its own na
     ...configure({ project: { id: "personal" }, thread: { id: "owner" } }).skills,
     ...configure({ project: { id: "group-project" }, thread: { id: "group" } }).skills,
   ]);
-  assert.ok(handed.has("secrets-store") && handed.has("google-workspace") && handed.has("commitments") && handed.has("my-commitments") && handed.has("telegram-integration"),
+  assert.ok(handed.has("secrets-store") && handed.has("persistent-browser") && handed.has("google-workspace") && handed.has("commitments") && handed.has("my-commitments") && handed.has("telegram-integration"),
     [...handed].join(", "));
   for (const id of handed) {
     const file = join(root, ".bb", "skills", id, "SKILL.md");

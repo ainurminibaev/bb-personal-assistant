@@ -79,6 +79,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
   // Checked at every start of a thread: the installer may put vallis-secret after the plugin loaded.
   const storeSkills = () => (process.env.PATH ?? "").split(":").some(dir => dir && existsSync(join(dir, "vallis-secret")))
     ? ["secrets-store"] : [];
+  // The agent's own browser with sign-ins (С133): its skill where the installer put vallis-browser on the PATH of this BB.
+  const browserSkills = () => (process.env.PATH ?? "").split(":").some(dir => dir && existsSync(join(dir, "vallis-browser")))
+    ? ["persistent-browser"] : [];
   // Google Drive, Docs and Sheets (С51): its skill where the installer prepared the line's login folder.
   // The team lead's helper (С93): only where the installation's settings turn it on.
   const teamLeadSkills = () => binding.teamLead === true ? ["team-lead"] : [];
@@ -97,9 +100,15 @@ export default async function personalAssistant(bb: BbPluginApi) {
   const commitmentSkills = (owner = true) => (process.env.PATH ?? "").split(":").some(dir => dir && existsSync(join(dir, "vallis-commitments")))
     ? [owner ? "commitments" : "my-commitments"] : [];
   // The credentials store (С37, С43): an agent answers about its own accesses from the store's list, never from memory.
-  const accessLine = () => storeSkills().length
-    ? "О своих доступах (учётки, входы, ключи) отвечай по списку хранилища: `vallis-secret list` — названия и назначение, без значений."
-    : null;
+  const accessLine = () => [
+    storeSkills().length
+      ? "О своих доступах (учётки, входы, ключи) отвечай по списку хранилища: `vallis-secret list` — названия и назначение, без значений."
+      : null,
+    // С133: a sign-in made by a script is lost; only the agent's own browser keeps it.
+    browserSkills().length
+      ? "Регистрация, вход и личный кабинет на сайте — только в своём браузере `vallis-browser` (навык persistent-browser), не curl и не скриптом: так вход сохранится."
+      : null,
+  ].filter(Boolean).join("\n") || null;
   // Rules for every conversation of both kinds (С43, С44, С46, С49, С56, С61, С64, С69, С77, С85, С86, С101, С103, С104, С106): short, the details live in the skills.
   const common = [
     "О своих возможностях, подключениях и памяти отвечай по действующим настройкам, а не по старой переписке: `bb personal-assistant tools` (в гостевом разговоре — `--guest`) и справка места; утвердительно и с действием для человека (С43).",
@@ -242,9 +251,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
   // The credentials store (С37): its skill only where the installer put vallis-secret on the PATH of this BB.
   bb.agents.configure(({project, thread, provider}) =>
     matches(project.id, thread.id)
-      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
+      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...browserSkills(), ...googleSkills(), ...commitmentSkills(), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
       // Every conversation keeps the tasks given in it, passes words to people (С90) and can get the agent's own mail: groups and people's chats too.
-      : { skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...googleSkills(), ...commitmentSkills(false), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
+      : { skills: ["task-tracking", "tell-person", "agent-mail", "voice-breakdown", ...storeSkills(), ...browserSkills(), ...googleSkills(), ...commitmentSkills(false), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
   );
 
   // The built plugin runs from dist/; the guard ships next to it in the package root.

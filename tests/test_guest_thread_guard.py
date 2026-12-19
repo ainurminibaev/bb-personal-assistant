@@ -195,6 +195,20 @@ class GuestGuard(unittest.TestCase):
         self.assertEqual(self.run_hook("s-group", {"command": "vallis-secret header KEY"}), 2)
         self.assertEqual(self.run_hook("s-child", {"command": "vallis-secret run KEY -- true"}), 2)
 
+    def test_own_browser_not_in_guest_conversations(self):
+        # everyone: the profile and its cookies only through vallis-browser
+        for who in ("s-owner", "s-group"):
+            self.assertEqual(self.run_hook(who, {"command": "cp -r ~/.local/share/vallis/browser /tmp/x"}), 2)
+            self.assertEqual(self.run_hook(who, {"command": "cat /var/lib/private/vallis-browser/session-cookies.json"}), 2)
+            self.assertEqual(self.run_hook(who, {"file_path": "/home/e/.local/share/vallis/browser/profile/Default/Cookies"}), 2)
+        # the owner's conversations sign in; a guest conversation (and its subthread) does not use the browser at all
+        self.assertEqual(self.run_hook("s-owner", {"command": "vallis-browser open 'https://example.org/'"}), 0)
+        self.assertEqual(self.run_hook("s-owner", {"command": ["bash", "-lc", "vallis-browser logins"]}), 0)
+        self.assertEqual(self.run_hook("s-group", {"command": "vallis-browser open 'https://example.org/'"}), 2)
+        self.assertEqual(self.run_hook("s-person", {"command": "x && /usr/local/bin/vallis-browser logins"}), 2)
+        self.assertEqual(self.run_hook("s-child", {"command": "vallis-browser status"}), 2)
+        self.assertEqual(self.run_hook("s-group", {"command": "vallis-web scrapling 'https://example.org/'"}), 0)
+
     def test_commitments_of_all_chats_only_in_the_owner_conversation(self):
         # nobody moves the list: not the owner's conversation either
         for who in ("s-owner", "s-group"):

@@ -5,7 +5,7 @@
     python3 tools.py install --kind agents --account <agent> ...             general tools for an agent (root)
 
 setup.py installs the tools of an assistant or an employee itself; `setup.py tools status` runs the status above.
-Use `setup.py tools install --only web-reading-browsers` for an existing installation.
+Use `setup.py tools install --only web-reading-browsers` (or `--only persistent-browser`) for an existing installation.
 Every line of tools.yml and every MCP connection of the description gets one state: installed, excluded,
 needs_login, needs_setup or error, with the reason and what to do. Format: docs/tools.md.
 """
@@ -499,6 +499,10 @@ def _skill_state(name, tool, level, account, plugins):
 
 def _cli_name(tool):
     return Path(tool["path"]).name
+
+
+# Lines that can be installed alone into an existing installation (`tools install --only`).
+ONLY = ("web-reading-browsers", "persistent-browser")
 
 
 def _cli_dir(account):
@@ -1364,11 +1368,11 @@ def main(argv=None):
     parser.add_argument("--bb-env", action="append", default=[], help="agents: VAR=value for the bb command")
     parser.add_argument("--tool-source", action="append", default=[], metavar="ID=SOURCE",
                         help="install a plugin from another source, for example a copy brought by the administrator")
-    parser.add_argument("--only", metavar="TOOL", help="install just web-reading-browsers into an existing installation")
+    parser.add_argument("--only", metavar="TOOL", choices=ONLY,
+                        help="install just one of " + ", ".join(ONLY) + " into an existing installation")
     args = parser.parse_args(argv)
-    if args.only and (args.action != "install" or args.only != "web-reading-browsers" or args.account
-                      or args.kind == "agents" or args.tool_source):
-        parser.error("--only web-reading-browsers requires install as the assistant's or employee's own account")
+    if args.only and (args.action != "install" or args.account or args.kind == "agents" or args.tool_source):
+        parser.error(f"--only {args.only} requires install as the assistant's or employee's own account")
     if args.action == "prepare-browser-user":
         if not args.account:
             parser.error("--account names the installation's BB Linux account")
@@ -1421,7 +1425,8 @@ def main(argv=None):
         data = report("agents", rows, problems, account.name, accesses=access_rows(account))
     else:
         if args.action == "install" and not args.only:
-            raise SystemExit("An assistant or an employee is installed by setup.py. To update just the browsers, use tools install --only web-reading-browsers.")
+            raise SystemExit("An assistant or an employee is installed by setup.py. To update just the browsers, use "
+                             "tools install --only web-reading-browsers (then --only persistent-browser).")
         root = args.workspace.expanduser().resolve()
         bb = bb_command(["bb"])
         kind, name, description, employee, problems = describe_folder(root)
