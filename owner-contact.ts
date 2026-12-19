@@ -13,15 +13,20 @@ const bridgeStatus = z.object({
   chatBindings: z.array(z.object({ topicId: z.number().optional(), threadId: z.string().nullish() }).passthrough()),
 }).passthrough();
 
-export function ownerContactText(threadId: string): string {
+/** `subscriptions`: «Мой Telegram» is connected here, so the assistant can subscribe a thread to an answer (С29). */
+export function ownerContactText(threadId: string, subscriptions = true): string {
   return [
     "Как связаться с владельцем: нужно сообщить ему что-то или спросить его в Telegram — передай это действующему",
     `разговору личного помощника: \`bb thread tell ${threadId}\`. Первая строка — «Владельцу в Telegram от <проект и`,
     "тред>», один вопрос на сообщение. Ответ придёт в твой тред. Если tell не прошёл, свежий адрес даёт",
     "`bb personal-assistant owner-thread`.",
     "У помощника — личный Telegram владельца: он отправляет людям сообщения от имени владельца, даёт стиль чата и правила",
-    "владельца для таких сообщений, проверяет черновик и подписывает тред на ответ человека (одно сообщение на пачку ответов,",
-    "без проверок по расписанию). Готовишь сообщение человеку или ждёшь его ответа — навык people-messages: черновик пишешь",
+    subscriptions
+      ? "владельца для таких сообщений, проверяет черновик и подписывает тред на ответ человека (одно сообщение на пачку ответов, без проверок по расписанию)."
+      : "владельца для таких сообщений и проверяет черновик; об ответе человека он сообщит в твой тред.",
+    subscriptions
+      ? "Готовишь сообщение человеку или ждёшь его ответа — навык people-messages: черновик пишешь"
+      : "Готовишь сообщение человеку — навык people-messages: черновик пишешь",
     "сам после карточки стиля, правишь по замечаниям помощника, вопрос не меняешь.",
   ].join(" ");
 }
@@ -38,7 +43,7 @@ export async function readOwnerThread(sdk: BbPluginApi["sdk"]): Promise<string |
   }
 }
 
-export function ownerContact(bb: BbPluginApi, enabled: () => boolean, everyMs = 60_000) {
+export function ownerContact(bb: BbPluginApi, enabled: () => boolean, everyMs = 60_000, subscriptions: () => boolean = () => true) {
   let current: string | null = null;
   let running: Promise<string | null> | null = null;
   // A reloaded plugin's old handle throws on `bb.sdk` synchronously: read it inside the promise, never outside.
@@ -65,7 +70,7 @@ export function ownerContact(bb: BbPluginApi, enabled: () => boolean, everyMs = 
     /** The instruction for one thread at its start; the assistant's own conversation gets none. */
     instructions(threadId: string): string | null {
       void refresh();
-      return enabled() && current && current !== threadId ? ownerContactText(current) : null;
+      return enabled() && current && current !== threadId ? ownerContactText(current, subscriptions()) : null;
     },
   };
 }
