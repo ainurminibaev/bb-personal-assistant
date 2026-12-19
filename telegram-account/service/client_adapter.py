@@ -317,6 +317,22 @@ class TelethonAdapter:
             ))
         return result
 
+    async def resolve_username(self, username: str) -> TgDialog | None:
+        """A public @username that is not among the dialogs yet (a bot written to for the first time)."""
+        try:
+            entity = await self._client.get_entity(username)
+        except (ValueError, TypeError):
+            return None
+        from telethon import utils  # type: ignore[import-not-found]
+
+        chat_id = int(utils.get_peer_id(entity))
+        self._entities[chat_id] = (time.monotonic(), entity)
+        ctype = ("bot" if getattr(entity, "bot", False) else "private") if hasattr(entity, "first_name") else (
+            "channel" if getattr(entity, "broadcast", False) else "supergroup")
+        title = getattr(entity, "title", None) or " ".join(
+            filter(None, [getattr(entity, "first_name", ""), getattr(entity, "last_name", "")])) or username
+        return TgDialog(id=chat_id, title=str(title), chat_type=ctype, username=getattr(entity, "username", "") or "")
+
     async def list_topics(self, chat_id: int, limit: int = 100) -> list[TgTopic]:
         from telethon import functions  # type: ignore[import-not-found]
 

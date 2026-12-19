@@ -211,6 +211,21 @@ class ReadOperations:
             })
             if len(chats) >= limit:
                 break
+        name = query.lstrip("@")
+        if not chats and re.fullmatch(r"[a-z][a-z0-9_]{3,31}", name):
+            # Not among the dialogs: a public @username (a bot written to for the first time) is asked of Telegram.
+            client = self.client_factory(rec.session_string)
+            try:
+                await client.connect()
+                resolver = getattr(client, "resolve_username", None)
+                found = await resolver(name) if resolver is not None else None
+            finally:
+                await client.disconnect()
+            if found is not None:
+                perms = rec.get_chat_permissions(found.id)
+                chats.append({"chat_id": found.id, "title": found.title, "chat_type": found.chat_type,
+                              "username": found.username, "last_message_at": "", "read": perms.read,
+                              "write": perms.write, "download": perms.download})
         return chats
 
     async def list_topics(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:

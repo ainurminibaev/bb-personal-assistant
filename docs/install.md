@@ -164,6 +164,41 @@ user and units, `/run/vallis-integrations/telegram.sock`, `/var/lib/vallis-integ
 `/etc/vallis-integrations/telegram-app.env` stay in place; no migration is required. Add `--instance` only for a
 new BB account, not to switch an existing legacy account.
 
+### An installation that already has a Telegram session (move it in)
+
+An assistant whose own scripts already use a Telethon session file can move that session into My Telegram
+instead of signing in again: no new device, no QR, nobody at the phone. The session then has one client — the
+service — and the scripts call it with `/usr/local/bin/vallis-tg-call <action> < params.json`, acting as the owner.
+
+```sh
+# 1. Stop everything that opens the session file (scripts, schedules); nothing may hold it open.
+# 2. Move it in (on the same server; the file is renamed aside with mode 000, not copied):
+sudo /usr/bin/python3 setup.py telegram-integration --instance pa --bb-user <bb-user> --no-sign-in \
+  --import-session /path/to/owner.session --app-credentials-from /path/to/.env --all-chats
+# 3. Switch the scripts to vallis-tg-call and start the schedules again.
+```
+
+- `--no-sign-in`: no sign-in page, no public origin, no Caddy site; the client binding has `publicOrigin: null`.
+- `--app-credentials-from`: the application id and hash the session was created with (`TG_API_ID`/`TG_API_HASH` or
+  `TELEGRAM_API_*`); they go to the instance's `telegram-app.env` (`0600`) and are not printed.
+- `--all-chats`: every chat of the account is open to the installation (a closed chat can still be closed one by one);
+  without it the moved-in connection is default-deny like a wizard connection. Account-wide maintenance
+  (`reactions_cleanup`) needs it.
+- `--allow-root-bb`: when BB itself runs as root. The service then keeps one connection and one tool, but cannot hide
+  the session from root — which could already read the file.
+- The import refuses while any process holds the file open, and the service is stopped while the session moves.
+  A moved-in connection is not logged out from a chat (`disconnect` refuses); `installation_owner` tells the
+  installation's own scripts whose session it is.
+
+Rollback gives the same session back (no log-out, no new sign-in): stop what uses `vallis-tg-call`, then
+
+```sh
+sudo /usr/bin/python3 setup.py telegram-integration --instance pa --bb-user <bb-user> --no-sign-in --give-back-session
+```
+
+It disables the instance's socket, stops the service, deletes the stored connection, renames the file back with its
+old mode and removes the BB account's binding. Then return the scripts of the previous version.
+
 ### Disable or roll back My Telegram
 
 1. Remove only the affected My Telegram site block from Caddy; validate and reload.
