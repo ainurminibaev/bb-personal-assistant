@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from .models import ConnectionRecord, IntegrationMode, ServiceError, TrustedCall
 
 DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB
 MAX_LIMIT = 200
+DIALOGS_TTL = 120.0  # an all-chats connection lists Telegram dialogs at most once in this many seconds
 SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9а-яА-ЯёЁ._-]+")
 
 
@@ -35,6 +37,14 @@ def _serialize_message(m: TgMessage, own_id: int | None = None) -> dict[str, Any
         out["own"] = m.sender_id is not None and m.sender_id == own_id
     if m.topic_id is not None:
         out["topic_id"] = m.topic_id
+    if m.reply_to_id is not None:
+        out["reply_to_id"] = m.reply_to_id
+    if m.buttons:
+        out["buttons"] = list(m.buttons)
+    if m.reactions:
+        out["reactions"] = list(m.reactions)
+    if m.grouped_id is not None:
+        out["grouped_id"] = m.grouped_id
     if m.attachment is not None:
         out["attachment"] = {
             "filename": m.attachment.filename,
@@ -61,6 +71,7 @@ class ReadOperations:
         self.client_factory = client_factory
         self.download_root = Path(download_root).resolve()
         self.max_download_bytes = max_download_bytes
+        self._dialogs: dict[str, tuple[float, list[Any]]] = {}
 
     def _resolve_readable_connection(self, caller: TrustedCaller, mode: IntegrationMode) -> ConnectionRecord:
         uid = caller.require_user()
@@ -136,6 +147,10 @@ class ReadOperations:
         mode: IntegrationMode = params.get("mode", "personal")
         rec = self._resolve_readable_connection(caller, mode)
         query = str(params.get("query") or "").strip().lower()
+        if rec.all_chats:
+            chats = await self._all_chats(caller, mode, rec, query, params)
+            self.audit.record(actor_user_id=uid, mode=mode, connection_id=rec.connection_id, action="list_chats", outcome="ok")
+            return {"mode": mode, "chats": chats, "all_chats": True}
         chats = []
         for cid_str, perms in sorted(rec.permissions.items()):
             if not (perms.read or perms.write or perms.download):
@@ -152,6 +167,47 @@ class ReadOperations:
             })
         self.audit.record(actor_user_id=uid, mode=mode, connection_id=rec.connection_id, action="list_chats", outcome="ok")
         return {"mode": mode, "chats": chats}
+
+    async def _all_chats(
+        self, caller: TrustedCaller, mode: IntegrationMode, rec: ConnectionRecord, query: str, params: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Every dialog of the account (newest first), with the permissions that apply to it."""
+        limit = max(1, min(int(params.get("limit", MAX_LIMIT)), 500))
+        cached = self._dialogs.get(rec.connection_id)
+        if cached and time.monotonic() - cached[0] < DIALOGS_TTL and len(cached[1]) >= limit:
+            dialogs = cached[1]
+        else:
+            client = self.client_factory(rec.session_string)
+            try:
+                await client.connect()
+                dialogs = await client.list_dialogs(limit=max(limit, MAX_LIMIT))
+            except SessionRevokedError as exc:
+                raise ServiceError(
+                    "session_revoked", "Telegram session is revoked.",
+                    details={"needs_setup": True, "setup_reason": "not_connected", "mode": mode,
+                             "can_setup": mode == "personal" or caller.is_admin},
+                ) from exc
+            finally:
+                await client.disconnect()
+            self._dialogs[rec.connection_id] = (time.monotonic(), dialogs)
+        chats = []
+        for d in dialogs:
+            if query and query not in d.title.lower() and query.lstrip("@") != (d.username or "").lower():
+                continue
+            perms = rec.get_chat_permissions(d.id)
+            chats.append({
+                "chat_id": d.id,
+                "title": d.title,
+                "chat_type": d.chat_type,
+                "username": d.username,
+                "last_message_at": d.last_message_at,
+                "read": perms.read,
+                "write": perms.write,
+                "download": perms.download,
+            })
+            if len(chats) >= limit:
+                break
+        return chats
 
     async def list_topics(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:
         uid = caller.require_user()
@@ -188,6 +244,15 @@ class ReadOperations:
         since_iso = params.get("since")
         until_iso = params.get("until")
         ids = params.get("ids") if isinstance(params.get("ids"), list) else None
+        # Newer than a message (waiting for a reply) and only the account's own (the style of a chat).
+        extra: dict[str, Any] = {}
+        after_id = params.get("after_id")
+        if after_id is not None:
+            if type(after_id) is not int or after_id < 0:
+                raise ServiceError("invalid_after_id", "after_id must be a non-negative integer.")
+            extra["after_id"] = after_id
+        if params.get("from_me"):
+            extra["from_me"] = True
 
         client = self.client_factory(rec.session_string)
         try:
@@ -199,6 +264,7 @@ class ReadOperations:
                 since_iso=since_iso,
                 until_iso=until_iso,
                 ids=ids,
+                **extra,
             )
         except SessionRevokedError as exc:
             raise ServiceError(

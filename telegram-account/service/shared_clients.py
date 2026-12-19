@@ -7,6 +7,9 @@ lease (disconnecting only when nobody holds it and the subscription hub has not 
 the account's FloodGuard, so a FLOOD_WAIT stops every request of that account, not just one operation.
 
 New logins (the setup wizard) never go through here: their session string is empty and changes on sign-in.
+
+With `linger`, a connection nobody holds stays open that many seconds more: an installation whose own scripts read
+and send one call after another (a moved-in session) then keeps one connection instead of one per call.
 """
 from __future__ import annotations
 
@@ -25,11 +28,13 @@ class _Entry:
     connected: bool = False
     retired: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    idle: asyncio.Task | None = None
 
 
 class SharedClients:
-    def __init__(self, factory: Callable[[str], TelegramClientProtocol]):
+    def __init__(self, factory: Callable[[str], TelegramClientProtocol], linger: float = 0.0):
         self._factory = factory
+        self._linger = max(0.0, float(linger))
         self._entries: dict[str, _Entry] = {}
         self.connects = 0  # how many real connections were opened (for tests and status)
 
@@ -51,6 +56,9 @@ class SharedClients:
     async def acquire(self, session: str) -> _Entry:
         entry = self._entry(session)
         async with entry.lock:
+            if entry.idle is not None:
+                entry.idle.cancel()
+                entry.idle = None
             if not entry.connected:
                 await entry.client.connect()
                 entry.connected = True
@@ -62,8 +70,31 @@ class SharedClients:
         async with entry.lock:
             entry.users = max(0, entry.users - 1)
             if entry.connected and entry.users == 0 and (entry.pinned == 0 or entry.retired):
+                if self._linger and not entry.retired:
+                    if entry.idle is None:
+                        entry.idle = asyncio.create_task(self._close_later(entry))
+                    return
                 entry.connected = False
                 await entry.client.disconnect()
+
+    async def _close_later(self, entry: _Entry) -> None:
+        await asyncio.sleep(self._linger)
+        async with entry.lock:
+            entry.idle = None
+            if entry.connected and entry.users == 0 and (entry.pinned == 0 or entry.retired):
+                entry.connected = False
+                await entry.client.disconnect()
+
+    async def close_all(self) -> None:
+        """On shutdown: every connection goes, lingering or not."""
+        for entry in list(self._entries.values()):
+            async with entry.lock:
+                if entry.idle is not None:
+                    entry.idle.cancel()
+                    entry.idle = None
+                if entry.connected:
+                    entry.connected = False
+                    await entry.client.disconnect()
 
     def pin(self, session: str) -> None:
         self._entry(session).pinned += 1
@@ -75,6 +106,10 @@ class SharedClients:
         entry.pinned = max(0, entry.pinned - 1)
         async with entry.lock:
             if entry.connected and entry.users == 0 and entry.pinned == 0:
+                if self._linger:
+                    if entry.idle is None:
+                        entry.idle = asyncio.create_task(self._close_later(entry))
+                    return
                 entry.connected = False
                 await entry.client.disconnect()
 

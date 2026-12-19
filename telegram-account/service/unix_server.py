@@ -110,6 +110,10 @@ class TelegramIntegrationDispatcher:
         if action == "health":
             res = await self._handle_health(None, {})  # type: ignore[arg-type]
             return {"ok": True, "result": res}
+        if action == "installation_owner":
+            # The installation's own scripts (same UID as BB, already checked) act as the owner of a session
+            # the installation moved in; they learn whose it is here instead of keeping the id themselves.
+            return self._installation_owner()
 
         try:
             caller = TrustedCaller.from_dict(payload.get("caller"))  # type: ignore[arg-type]
@@ -135,6 +139,20 @@ class TelegramIntegrationDispatcher:
         except Exception as exc:
             self.audit.record(actor_user_id=None, action=action, outcome="error", reason=type(exc).__name__)
             return {"ok": False, "error": {"code": "internal_error", "message": "Internal service error."}}
+
+    def _installation_owner(self) -> dict[str, Any]:
+        owners = []
+        for cid in self.store.list_ids():
+            if not cid.startswith("personal-"):
+                continue
+            rec = self.store.load_by_id(cid)
+            if rec is not None and rec.imported:
+                owners.append(rec.owner_user_id)
+        if len(owners) != 1:
+            return {"ok": False, "error": {"code": "no_installation_session",
+                                           "message": "No session was moved into this service by the installation."}}
+        self.audit.record(actor_user_id=owners[0], action="installation_owner", outcome="ok")
+        return {"ok": True, "result": {"owner_user_id": owners[0]}}
 
     def resolve_connection(
         self,
@@ -219,6 +237,15 @@ class TelegramIntegrationDispatcher:
                 "version": rec.version,
                 "chats": visible_chats,
             }
+            if rec.all_chats:
+                # Every chat is open except the ones listed as closed; the list itself comes from list_chats.
+                summary[mode]["all_chats"] = True
+                summary[mode]["closed_chats"] = [
+                    {"chat_id": int(cid), "title": p.title} for cid, p in rec.permissions.items()
+                    if not (p.read or p.write or p.download)
+                ]
+            if rec.imported:
+                summary[mode]["imported"] = True
         self.audit.record(actor_user_id=uid, action="status", outcome="ok")
         return {"actor_user_id": uid, "connections": summary}
 
@@ -228,6 +255,13 @@ class TelegramIntegrationDispatcher:
         if mode not in ("personal", "shared"):
             raise ServiceError("invalid_mode", "Mode must be 'personal' or 'shared'.")
         rec = self.resolve_connection(caller, mode, for_management=True, allow_group_personal=True)
+        if rec.imported:
+            # The installation moved its own session in; logging out would leave it nothing to roll back to,
+            # and forgetting it here would leave the live connection behind. The installer gives it back.
+            raise ServiceError(
+                "imported_connection",
+                "This Telegram session was moved in by the installation; it is returned by the installation's rollback.",
+            )
         logged_out = False
         client = self.client_factory(rec.session_string)
         try:

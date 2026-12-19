@@ -11,12 +11,14 @@ export function telegramClientConfig(uid = process.getuid?.(), directory = CLIEN
   if (uid !== undefined) {
     try {
       const config = JSON.parse(readFileSync(join(directory, `${uid}.json`), "utf8"));
+      // publicOrigin is null for an installation without a sign-in page (its session was moved in).
+      const signIn = config?.publicOrigin !== null && config?.publicOrigin !== undefined;
       if (typeof config?.socketPath !== "string" || !isAbsolute(config.socketPath) || config.socketPath.includes("\0") ||
-          typeof config.publicOrigin !== "string" || config.publicOrigin !== new URL(config.publicOrigin).origin ||
-          !config.publicOrigin.startsWith("https://")) {
+          (signIn && (typeof config.publicOrigin !== "string" || config.publicOrigin !== new URL(config.publicOrigin).origin ||
+            !config.publicOrigin.startsWith("https://")))) {
         throw new Error("Invalid My Telegram client configuration.");
       }
-      return { socketPath: config.socketPath, publicOrigin: config.publicOrigin };
+      return signIn ? { socketPath: config.socketPath, publicOrigin: config.publicOrigin } : { socketPath: config.socketPath };
     } catch (error) {
       // A broken binding must not silently route requests to a different instance.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;

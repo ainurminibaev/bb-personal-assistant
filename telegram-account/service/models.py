@@ -139,9 +139,20 @@ class ConnectionRecord:
     version: int = 1
     created_at: int = 0
     updated_at: int = 0
+    # An installation that moved its existing session in (import_session) may open every chat of the account:
+    # a chat without its own entry is then readable, writable and downloadable. Wizard connections stay default-deny.
+    all_chats: bool = False
+    # The session came from the installation, not from a sign-in here: disconnecting forgets it without logging out,
+    # so a rollback can give the same session back to its previous owner.
+    imported: bool = False
 
     def get_chat_permissions(self, chat_id: int) -> ChatPermissions:
-        return self.permissions.get(str(chat_id), ChatPermissions())
+        explicit = self.permissions.get(str(chat_id))
+        if explicit is not None:
+            return explicit
+        if self.all_chats:
+            return ChatPermissions(read=True, write=True, download=True)
+        return ChatPermissions()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -154,6 +165,8 @@ class ConnectionRecord:
             "version": self.version,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "all_chats": bool(self.all_chats),
+            "imported": bool(self.imported),
         }
 
     @classmethod
@@ -170,6 +183,8 @@ class ConnectionRecord:
             version=int(data.get("version", 1)),
             created_at=int(data.get("created_at", 0)),
             updated_at=int(data.get("updated_at", 0)),
+            all_chats=bool(data.get("all_chats", False)),
+            imported=bool(data.get("imported", False)),
         )
 
 

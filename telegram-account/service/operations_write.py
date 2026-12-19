@@ -19,7 +19,10 @@ WRITE_ACTIONS = frozenset({
     "forward_message",
     "click_button",
     "mark_reactions_read",
+    "delete_messages",
 })
+MAX_ALBUM = 10  # Telegram groups at most ten media into one album
+MAX_DELETE = 100
 
 
 class WriteOperations:
@@ -180,12 +183,26 @@ class WriteOperations:
             source_chat_id=source_chat_id,
         )
 
+        delete_ids = params.get("message_ids")
+        if action_kind == "delete_messages":
+            if (not isinstance(delete_ids, list) or not delete_ids or len(delete_ids) > MAX_DELETE
+                    or any(type(i) is not int or i <= 0 for i in delete_ids)):
+                raise ServiceError("message_ids_required", f"delete_messages requires 1–{MAX_DELETE} positive message_ids.")
+
         text = str(params.get("text") or params.get("new_text") or "")
         if "file_path" in params:
             raise ServiceError("attachment_path_not_allowed", "The service does not accept file paths.")
         payload = params.get("attachment")
         source = params.get("attachment_source")
-        has_attachment = payload is not None or source is not None
+        album = params.get("attachments")
+        if album is not None:
+            if (action_kind != "send_message" or payload is not None or source is not None
+                    or not isinstance(album, list) or not 2 <= len(album) <= MAX_ALBUM):
+                raise ServiceError("invalid_attachment", f"An album is 2–{MAX_ALBUM} attachments of one send_message.")
+            total = sum(len(a.get("data", "")) for a in album if isinstance(a, dict))
+            if total > ((DEFAULT_MAX_DOWNLOAD_BYTES + 2) // 3) * 4:
+                raise ServiceError("file_too_large", "The album exceeds the maximum size.")
+        has_attachment = payload is not None or source is not None or album is not None
         if has_attachment and (action_kind != "send_message" or (payload is not None and source is not None)):
             raise ServiceError("invalid_attachment", "Choose one attachment source for send_message.")
         if source is not None:
@@ -206,13 +223,27 @@ class WriteOperations:
         try:
             await client.connect()
             if action_kind == "send_message":
-                async def send(file: Path | None = None) -> int:
+                async def send(file: Path | None = None, files: list[Path] | None = None) -> int:
+                    extra: dict[str, Any] = {}
+                    if files:
+                        extra["album"] = files
+                    if params.get("no_preview"):
+                        extra["no_preview"] = True
                     return await client.send_message(
                         target_chat_id, text=text, topic_id=topic_id, file_path=file,
                         voice=bool(params.get("voice", False)), as_media=bool(params.get("as_media", False)),
+                        **extra,
                     )
 
-                if has_attachment:
+                if album is not None:
+                    with tempfile.TemporaryDirectory(prefix="vallis-tg-send-") as temporary:
+                        files = []
+                        for index, item in enumerate(album):
+                            folder = Path(temporary).resolve() / str(index)
+                            folder.mkdir()
+                            files.append(await self._materialize_attachment(client, folder, item, None))
+                        mid = await send(files=files)
+                elif has_attachment:
                     with tempfile.TemporaryDirectory(prefix="vallis-tg-send-") as temporary:
                         file = await self._materialize_attachment(client, Path(temporary).resolve(), payload, source)
                         mid = await send(file)
@@ -251,6 +282,15 @@ class WriteOperations:
                 kinds = list(params["kinds"]) if isinstance(params.get("kinds"), list) else None
                 await client.mark_reactions_read(target_chat_id, topic_id=topic_id, kinds=kinds)
                 result_meta["marked_read"] = True
+            elif action_kind == "delete_messages":
+                assert isinstance(delete_ids, list)
+                # Only the account's own messages: someone else's words are not ours to take back.
+                found = await client.iter_messages(target_chat_id, ids=delete_ids, limit=len(delete_ids))
+                foreign = [m.id for m in found if m is not None and m.sender_id != rec.telegram_user_id]
+                if foreign:
+                    raise ServiceError("not_own_message", "Only the account's own messages can be deleted.",
+                                       details={"message_ids": foreign})
+                result_meta["deleted"] = await client.delete_messages(target_chat_id, delete_ids)
         except SessionRevokedError as exc:
             raise ServiceError(
                 "session_revoked",

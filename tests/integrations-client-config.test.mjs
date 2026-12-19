@@ -31,3 +31,14 @@ test("the registered socket and HTTPS origin are selected by client UID; unbound
   assert.equal(error.error.code, "service_unavailable");
   assert.match(error.error.message, /installation configuration/);
 });
+
+test("an installation without a sign-in page (its session moved in) has a socket and no HTTPS origin", t => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-bindings-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  writeFileSync(join(dir, "0.json"), JSON.stringify({instance: "pa", socketPath: "/run/vallis-integrations/telegram-pa.sock",
+    publicOrigin: null, wizardPort: null}));
+  assert.deepEqual(telegramClientConfig(0, dir), {socketPath: "/run/vallis-integrations/telegram-pa.sock"});
+  writeFileSync(join(dir, "0.json"), JSON.stringify({socketPath: "/run/vallis-integrations/telegram-pa.sock",
+    publicOrigin: "http://plain.example.org"}));
+  assert.throws(() => telegramClientConfig(0, dir), /Invalid My Telegram client configuration/);
+});

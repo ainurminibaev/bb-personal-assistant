@@ -177,18 +177,33 @@ def install_runtime(root):
     return release
 
 
-def credentials(config, state):
+def credentials(config, state, app_from=None):
     key = config / "telegram.key"
     if not regular(key, mode=0o600):
         if any(state.glob("*.enc")):
             raise SetupError(f"Encrypted connections exist; restore the original {key} instead of generating another key.")
         write(key, base64.b64encode(secrets.token_bytes(32)) + b"\n", 0o600, keep=True)
     app = config / "telegram-app.env"
-    write(app, b"# Supply TELEGRAM_API_ID and TELEGRAM_API_HASH here, one NAME=value per line.\n", 0o600, keep=True)
+    if app_from is not None:
+        # The moved-in session keeps the application it was created with: its id and hash come from the
+        # installation's own file (TG_API_ID/TG_API_HASH or TELEGRAM_API_*), on this server, never printed.
+        values = {}
+        for line in Path(app_from).read_text().splitlines():
+            name, sep, value = line.strip().partition("=")
+            if sep and not name.startswith("#"):
+                values[name.strip().removeprefix("export ").strip()] = value.strip().strip("'\"")
+        api_id = values.get("TELEGRAM_API_ID") or values.get("TG_API_ID") or values.get("API_ID")
+        api_hash = values.get("TELEGRAM_API_HASH") or values.get("TG_API_HASH") or values.get("API_HASH")
+        if not api_id or not api_hash:
+            raise SetupError(f"{app_from} has no Telegram application id and hash.")
+        write(app, f"TELEGRAM_API_ID={api_id}\nTELEGRAM_API_HASH={api_hash}\n".encode(), 0o600)
+    else:
+        write(app, b"# Supply TELEGRAM_API_ID and TELEGRAM_API_HASH here, one NAME=value per line.\n", 0o600, keep=True)
     return key, app
 
 
-def install(bb_user, origin, instance=None):
+def install(bb_user, origin, instance=None, *, allow_root_bb=False, session=None, app_from=None, all_chats=False,
+            give_back=False):
     if sys.platform != "linux" or os.geteuid() != 0:
         raise SetupError("Run this host step as a server administrator (root) on Linux with systemd.")
     if (not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", bb_user)
@@ -198,15 +213,20 @@ def install(bb_user, origin, instance=None):
         client = pwd.getpwnam(bb_user)
     except KeyError as exc:
         raise SetupError(f"BB system account {bb_user} does not exist on this server.") from exc
-    if client.pw_uid == 0:
-        raise SetupError("Run BB under its own unprivileged system account before enabling Telegram integration.")
+    if client.pw_uid == 0 and not allow_root_bb:
+        raise SetupError("Run BB under its own unprivileged system account before enabling Telegram integration "
+                         "(or pass --allow-root-bb: the service then keeps one connection but cannot hide the session from root).")
+    if (session is not None or give_back) and instance is None:
+        raise SetupError("Moving a session in or giving it back needs a named --instance.")
 
     config = HOST / "etc/vallis-integrations"
     directory(config, 0o700)
     lock_path = config / ".telegram-install.lock"
     with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600), "wb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return install_locked(client, origin, config, instance)
+        if give_back:
+            return give_back_locked(client, config, instance)
+        return install_locked(client, origin, config, instance, session=session, app_from=app_from, all_chats=all_chats)
 
 
 def managed_unit(path):
@@ -263,7 +283,7 @@ def client_record(client, origin, instance, public, units, config):
             name, other_port, other_origin = record["instance"], record["wizardPort"], record["publicOrigin"]
             if name is not None:
                 instance_name(name)
-            if type(other_port) is not int or not (1 <= other_port <= 65535):
+            if other_port is not None and (type(other_port) is not int or not (1 <= other_port <= 65535)):
                 raise ValueError("bad port")
         except (ValueError, KeyError, TypeError, argparse.ArgumentTypeError) as exc:
             raise SetupError(f"Invalid client binding at {path}; review it before rerunning setup.") from exc
@@ -274,9 +294,10 @@ def client_record(client, origin, instance, public, units, config):
         else:
             if name == instance:
                 raise SetupError(f"Telegram instance {instance or NAME} already belongs to another client.")
-            if other_origin == origin:
+            if origin is not None and other_origin == origin:
                 raise SetupError(f"The HTTPS origin {origin} already belongs to another Telegram instance.")
-        reserved.add(other_port)
+        if other_port is not None:
+            reserved.add(other_port)
     if instance is not None:
         legacy_user, legacy_origin = legacy_binding(units, config)
         try:
@@ -285,12 +306,17 @@ def client_record(client, origin, instance, public, units, config):
             legacy_uid = None
         if legacy_user == client.pw_name or legacy_uid == client.pw_uid:
             raise SetupError("This BB account already has the legacy instance; rerun without --instance.")
-        if legacy_origin == origin:
+        if origin is not None and legacy_origin == origin:
             raise SetupError(f"The HTTPS origin {origin} already belongs to the legacy Telegram instance.")
     _, service_id, state_rel, socket_path = instance_files(instance)
     config_path = "/etc/vallis-integrations" + (f"/telegram-instances/{instance}" if instance else "")
+    # Without a sign-in page (a moved-in session) there is no public origin and no wizard port.
+    if origin is None:
+        port = None
+    elif not port:
+        port = available_port(reserved)
     return target, dict(instance=instance, socketPath=socket_path, publicOrigin=origin,
-                        wizardPort=port or available_port(reserved),
+                        wizardPort=port,
                         protectedPaths=[f"/var/lib/{state_rel}", config_path, f"/run/credentials/{service_id}"])
 
 
@@ -310,7 +336,7 @@ def unit_files(units, client_name, instance, release):
               f"WorkingDirectory={release}\nExecStart={release}/venv/bin/python -EsB -m service.main\n")])
 
 
-def install_locked(client, origin, config, instance):
+def install_locked(client, origin, config, instance, *, session=None, app_from=None, all_chats=False):
     units = HOST / "etc/systemd/system"
     socket_id, service_id, state_rel, _ = instance_files(instance)
     if instance is None:
@@ -348,7 +374,9 @@ def install_locked(client, origin, config, instance):
     if instance is not None:
         directory(state.parent, 0o755)
     directory(state, 0o700, (account.pw_uid, account.pw_gid))
-    key, app = credentials(config, state)
+    if session is not None and regular(config / "imported-session.json"):
+        raise SetupError("A session was already moved into this instance; give it back first (--give-back-session).")
+    key, app = credentials(config, state, app_from)
     root = HOST / "opt/vallis-integrations"
     directory(root, 0o755)
     releases = root / "telegram-releases"
@@ -372,14 +400,19 @@ def install_locked(client, origin, config, instance):
     for path, text in service_files:
         write(path, text.encode(), 0o644)
     port = record["wizardPort"]
-    wizard = (f"VALLIS_TG_PUBLIC_ORIGIN={origin}\nVALLIS_TG_WIZARD_HOST=127.0.0.1\n"
-              f"VALLIS_TG_WIZARD_PORT={port}\n")
+    if origin is None:
+        wizard = "VALLIS_TG_WIZARD=off\n"
+    else:
+        wizard = (f"VALLIS_TG_PUBLIC_ORIGIN={origin}\nVALLIS_TG_WIZARD_HOST=127.0.0.1\n"
+                  f"VALLIS_TG_WIZARD_PORT={port}\n")
     write(config / "telegram-wizard.env", wizard.encode(), 0o600)
     status = HOST / "usr/local/bin/vallis-tg-status"
     write(status, (PACKAGE / "deploy/telegram-integration/vallis-tg-status").read_bytes(), 0o755)
+    write(HOST / "usr/local/bin/vallis-tg-call", (PACKAGE / "deploy/telegram-integration/vallis-tg-call").read_bytes(), 0o755)
     # Reload even on an identical rerun to recover if a previous run wrote the units but could not reload systemd.
     systemctl("daemon-reload")
-    print(f"Caddy (add this site manually):\n{origin.removeprefix('https://')} {{\n    reverse_proxy 127.0.0.1:{port}\n}}", flush=True)
+    if origin is not None:
+        print(f"Caddy (add this site manually):\n{origin.removeprefix('https://')} {{\n    reverse_proxy 127.0.0.1:{port}\n}}", flush=True)
     if not configured:
         raise SetupError(f"Credentials are not ready. Set TELEGRAM_API_ID and TELEGRAM_API_HASH in {app} "
                          f"(root:root, 0600) and check {key}, then rerun this step. No socket activation was requested.")
@@ -391,6 +424,14 @@ def install_locked(client, origin, config, instance):
     revisions = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (key, app)]
     service_digest = hashlib.sha256(("\n".join(text for _, text in service_files) + wizard + repr(revisions)).encode()).hexdigest()
     restart_socket = any(socket_changes) or (previous and previous[0] != socket_digest)
+    if session is not None:
+        # One client per session: the service is stopped while the session moves in, then starts on demand.
+        systemctl("stop", service_id, socket_id)
+        moved = config / "imported-session.json"
+        run(release / "venv/bin/python", "-EsB", "-m", "service.import_session", "--state-dir", state, "--key", key,
+            "--record", moved, "--session-file", session, "--app-env", app, "--chown", f"{account.pw_uid}:{account.pw_gid}",
+            *(("--all-chats",) if all_chats else ()), cwd=release)
+        restart_socket = True
     if restart_socket and subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", socket_id]).returncode == 0:
         systemctl("stop", service_id, socket_id)
     systemctl("enable", "--now", socket_id)
@@ -401,14 +442,55 @@ def install_locked(client, origin, config, instance):
     write(stamp, f"{socket_digest}\n{service_digest}\n".encode(), 0o600)
 
 
+def give_back_locked(client, config, instance):
+    """Rollback of a moved-in session: stop the service, give the file back, unbind the BB account."""
+    socket_id, service_id, state_rel, _ = instance_files(instance)
+    config = config / "telegram-instances" / instance
+    moved = config / "imported-session.json"
+    if not regular(moved, mode=0o600):
+        raise SetupError(f"No moved-in session is recorded for {instance}; nothing was changed.")
+    systemctl("disable", "--now", socket_id)
+    systemctl("stop", service_id)
+    dropin = managed_unit(HOST / "etc/systemd/system" / (service_id + ".d") / "10-vallis.conf") or ""
+    found = re.findall(r"^WorkingDirectory=(.+)$", dropin, re.M)
+    if not found:
+        raise SetupError(f"The release of {service_id} is unknown; nothing was given back.")
+    release = Path(found[0])
+    run(release / "venv/bin/python", "-EsB", "-m", "service.import_session", "--give-back",
+        "--state-dir", HOST / "var/lib" / state_rel, "--key", config / "telegram.key", "--record", moved, cwd=release)
+    binding = HOST / CLIENT_DIR / f"{client.pw_uid}.json"
+    if regular(binding):
+        binding.unlink()
+    print(f"The session is back at its old place; {socket_id} is disabled and the BB account is unbound.", flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="setup.py telegram-integration", description=__doc__)
     parser.add_argument("--bb-user", required=True, help="Linux user running the BB server and plugin")
-    parser.add_argument("--public-origin", required=True, type=public_origin, help="public HTTPS origin of Telegram setup")
+    entry = parser.add_mutually_exclusive_group(required=True)
+    entry.add_argument("--public-origin", type=public_origin, help="public HTTPS origin of Telegram setup")
+    entry.add_argument("--no-sign-in", action="store_true",
+                       help="no sign-in page: the account comes from --import-session (or is given back)")
     parser.add_argument("--instance", type=instance_name, help="installation name; omit for the legacy single instance")
+    parser.add_argument("--allow-root-bb", action="store_true",
+                        help="BB runs as root: one connection and one tool, but no isolation of the session from BB")
+    parser.add_argument("--import-session", type=Path, metavar="FILE",
+                        help="move this Telethon session file in, on this server (the file is renamed aside, mode 000)")
+    parser.add_argument("--app-credentials-from", type=Path, metavar="FILE",
+                        help="the application id and hash the session was created with (TG_API_ID/TG_API_HASH)")
+    parser.add_argument("--all-chats", action="store_true",
+                        help="with --import-session: every chat of the account is open to the installation")
+    parser.add_argument("--give-back-session", action="store_true",
+                        help="rollback of --import-session: stop the service and return the session file")
     args = parser.parse_args(argv)
+    if (args.import_session or args.give_back_session) and not args.no_sign_in:
+        parser.error("--import-session and --give-back-session go with --no-sign-in")
+    if args.all_chats and not args.import_session:
+        parser.error("--all-chats goes with --import-session")
     try:
-        install(args.bb_user, args.public_origin, args.instance)
+        install(args.bb_user, args.public_origin, args.instance, allow_root_bb=args.allow_root_bb,
+                session=args.import_session, app_from=args.app_credentials_from, all_chats=args.all_chats,
+                give_back=args.give_back_session)
     except (OSError, SetupError, subprocess.CalledProcessError) as error:
         print(f"Telegram integration: {error}", file=sys.stderr)
         return 1

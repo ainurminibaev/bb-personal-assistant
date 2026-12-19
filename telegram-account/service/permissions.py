@@ -23,7 +23,8 @@ def apply_chat_permissions(
         chat_type=target_type or old_perms.chat_type,
     )
 
-    if new_perms.read or new_perms.write or new_perms.download:
+    # With all_chats a closed chat needs its own entry, otherwise it would fall back to "open".
+    if new_perms.read or new_perms.write or new_perms.download or rec.all_chats:
         rec.permissions[str(target_id)] = new_perms
     else:
         rec.permissions.pop(str(target_id), None)

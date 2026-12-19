@@ -159,9 +159,16 @@ class FakeTelegramClient:
         since_iso: str | None = None,
         until_iso: str | None = None,
         ids: list[int] | None = None,
+        after_id: int | None = None,
+        from_me: bool = False,
     ) -> list[TgMessage]:
         self.backend.request(f"iter_messages:{chat_id}")
         msgs = list(self.backend.messages.get(chat_id, []))
+        if after_id:
+            msgs = [m for m in msgs if m.id > after_id]
+        if from_me:
+            me = self.backend.sessions.get(self.session_string)
+            msgs = [m for m in msgs if me is not None and m.sender_id == me.id]
         if topic_id is not None:
             msgs = [m for m in msgs if m.topic_id == topic_id]
         if ids is not None:
@@ -196,6 +203,8 @@ class FakeTelegramClient:
         voice: bool = False,
         as_media: bool = False,
         idempotency_key: int | None = None,
+        no_preview: bool = False,
+        album: list[Path] | None = None,
     ) -> int:
         mid = self.backend.next_msg_id()
         self.backend.sent_actions.append({
@@ -204,6 +213,8 @@ class FakeTelegramClient:
             "topic_id": topic_id,
             "text": text,
             "file_path": str(file_path) if file_path else None,
+            "album": [Path(f).read_bytes() for f in album] if album else None,
+            "no_preview": no_preview,
             "voice": voice,
             "as_media": as_media,
             "idempotency_key": idempotency_key,
@@ -264,3 +275,10 @@ class FakeTelegramClient:
         })
         self.backend.unread_reactions[(chat_id, topic_id)] = {"unread_reactions": 0, "unread_mentions": 0}
         return True
+
+    async def delete_messages(self, chat_id: int, message_ids: list[int]) -> int:
+        self.backend.request(f"delete_messages:{chat_id}")
+        before = len(self.backend.messages.get(chat_id, []))
+        self.backend.messages[chat_id] = [m for m in self.backend.messages.get(chat_id, []) if m.id not in set(message_ids)]
+        self.backend.sent_actions.append({"kind": "delete_messages", "chat_id": chat_id, "message_ids": list(message_ids)})
+        return before - len(self.backend.messages[chat_id])

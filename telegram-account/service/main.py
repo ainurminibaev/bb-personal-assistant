@@ -59,15 +59,17 @@ async def run_service() -> None:
             actor_user_id=None, action="telegram", outcome="flood_wait", reason=f"{seconds}s"))
 
     # One connection per account for every operation and for the subscriptions (С29); new logins stay separate.
-    clients = SharedClients(new_client)
+    clients = SharedClients(new_client, linger=float(os.environ.get("VALLIS_TG_LINGER", "120")))
     client_factory = clients.factory
 
+    # An installation that moved its existing session in runs without the sign-in page (no public origin).
+    sign_in = os.environ.get("VALLIS_TG_WIZARD", "on").strip().lower() not in ("off", "0", "no")
     wizard = WizardManager(
         store=store,
         audit=audit,
         client_factory=new_client,
         public_origin=public_origin,
-    )
+    ) if sign_in else None
     permissions = PermissionManager(store=store, audit=audit, client_factory=client_factory)
     reader = ReadOperations(
         store=store,
@@ -103,8 +105,9 @@ async def run_service() -> None:
                 audit.record(actor_user_id=None, action="watch_expire", outcome="error")
 
     unix_srv = UnixSocketServer(socket_path, _resolve_allowed_uids(), dispatcher)
-    http_srv = WizardHttpServer(wizard, host=wizard_host, port=wizard_port)
-    await http_srv.start()
+    http_srv = WizardHttpServer(wizard, host=wizard_host, port=wizard_port) if wizard is not None else None
+    if http_srv is not None:
+        await http_srv.start()
     try:
         await unix_srv.start()
         keeper = asyncio.create_task(housekeeping())
@@ -117,8 +120,10 @@ async def run_service() -> None:
         finally:
             keeper.cancel()
             await unix_srv.stop()
+            await clients.close_all()
     finally:
-        await http_srv.stop()
+        if http_srv is not None:
+            await http_srv.stop()
 
 
 if __name__ == "__main__":

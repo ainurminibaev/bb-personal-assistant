@@ -1,0 +1,295 @@
+"""An installation moves its existing Telegram session into «My Telegram» and its own scripts go through the service.
+
+The scenarios behind the owner's decision of 19.12: one Telegram tool with the session inside; the session has one
+client at a time; a rollback gives the same session back. No live Telegram: Telethon only builds a session file.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import importlib.machinery
+import importlib.util
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "telegram-account"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from fake_tg_client import FakeTelegramBackend  # noqa: E402
+from service import import_session as importer  # noqa: E402
+from service.audit import AuditLogger  # noqa: E402
+from service.client_adapter import TelethonAdapter, TgDialog, TgMessage, TgUser  # noqa: E402
+from service.crypto_store import EncryptedConnectionStore, generate_key_file  # noqa: E402
+from service.models import ChatPermissions, ConnectionRecord, ServiceError  # noqa: E402
+from service.operations_read import ReadOperations  # noqa: E402
+from service.operations_write import WriteOperations  # noqa: E402
+from service.permissions import apply_chat_permissions  # noqa: E402
+from service.shared_clients import SharedClients  # noqa: E402
+from service.unix_server import TelegramIntegrationDispatcher, UnixSocketServer  # noqa: E402
+
+OWNER = 70001
+FRIEND_CHAT = 70100
+GROUP_CHAT = -1007020
+AUTH_KEY = bytes(range(256))
+
+
+def make_session_file(path: Path) -> None:
+    from telethon.crypto import AuthKey
+    from telethon.sessions import SQLiteSession
+
+    session = SQLiteSession(str(path))
+    session.set_dc(2, "192.0.2.10", 443)
+    session.auth_key = AuthKey(data=AUTH_KEY)
+    session.save()
+    session.close()
+
+
+def load_call_cli():
+    path = ROOT / "deploy/telegram-integration/vallis-tg-call"
+    loader = importlib.machinery.SourceFileLoader("vallis_tg_call", str(path))
+    spec = importlib.util.spec_from_loader("vallis_tg_call", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class SessionImportTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.key = self.base / "telegram.key"
+        generate_key_file(self.key)
+        self.store = EncryptedConnectionStore(self.base / "state", self.key)
+        self.app = self.base / "telegram-app.env"
+        self.app.write_text("TELEGRAM_API_ID=12345\nTELEGRAM_API_HASH=" + "a" * 32 + "\n")
+        self.app.chmod(0o600)
+        self.sessions = self.base / "sessions"
+        self.sessions.mkdir()
+        self.real = self.sessions / "personal.session"
+        make_session_file(self.real)
+        self.real.chmod(0o600)
+        self.link = self.sessions / "owner.session"
+        self.link.symlink_to(self.real)
+        self.record = self.base / "imported-session.json"
+
+    def move_in(self, **kwargs):
+        return importer.import_session(session_file=self.link, store=self.store, app_env=self.app,
+                                       record_path=self.record, all_chats=True, whoami=lambda s: OWNER, **kwargs)
+
+    def test_the_session_moves_in_place_and_comes_back_the_same(self) -> None:
+        result = self.move_in()
+        rec = self.store.load("personal", OWNER)
+        self.assertTrue(rec.imported and rec.all_chats)
+        self.assertEqual(rec.telegram_user_id, OWNER)
+        from telethon.sessions import StringSession
+        restored = StringSession(rec.session_string)
+        self.assertEqual(restored.auth_key.key, AUTH_KEY)
+        self.assertEqual((restored.dc_id, restored.port), (2, 443))
+        # Not copied: the file itself is renamed aside and closed to everyone; the old path opens nothing.
+        self.assertFalse(self.real.exists())
+        moved = Path(result["moved_to"])
+        self.assertEqual(moved.parent, self.sessions)
+        self.assertEqual(moved.stat().st_mode & 0o777, 0)
+        self.assertEqual([p.name for p in self.sessions.iterdir() if p.name.endswith(".session")], ["owner.session"])
+        self.assertFalse(self.link.exists())  # the link of the old scripts is dangling now
+        self.assertNotIn(base64.b64encode(AUTH_KEY[:24]).decode(), self.record.read_text())
+
+        back = importer.give_back(store=self.store, record_path=self.record)
+        self.assertEqual(back["restored"], str(self.real))
+        self.assertIsNone(self.store.load("personal", OWNER))
+        self.assertEqual(self.real.stat().st_mode & 0o777, 0o600)
+        with sqlite3.connect(self.real) as db:
+            self.assertEqual(db.execute("SELECT auth_key FROM sessions").fetchone()[0], AUTH_KEY)
+        self.assertFalse(moved.exists())
+        self.assertFalse(self.record.exists())
+
+    def test_a_session_held_open_by_another_process_is_not_moved(self) -> None:
+        holder = subprocess.Popen([sys.executable, "-c", "import sys,time; f=open(sys.argv[1],'rb'); time.sleep(30)",
+                                   str(self.real)])
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        deadline = time.time() + 10
+        while not importer._holders(self.real) and time.time() < deadline:
+            time.sleep(0.05)
+        with self.assertRaises(ServiceError) as err:
+            self.move_in()
+        self.assertEqual(err.exception.code, "session_in_use")
+        self.assertTrue(self.real.exists())
+        self.assertIsNone(self.store.load("personal", OWNER))
+
+    def test_moving_in_twice_and_giving_back_over_a_new_file_are_refused(self) -> None:
+        self.move_in()
+        with self.assertRaises(ServiceError) as err:
+            self.move_in()
+        self.assertEqual(err.exception.code, "already_imported")
+        self.real.write_bytes(b"a new session someone made meanwhile")
+        with self.assertRaises(ServiceError) as err:
+            importer.give_back(store=self.store, record_path=self.record)
+        self.assertEqual(err.exception.code, "original_exists")
+        self.assertIsNotNone(self.store.load("personal", OWNER))
+
+    def test_all_chats_opens_every_chat_but_a_closed_one_stays_closed(self) -> None:
+        rec = ConnectionRecord(connection_id=f"personal-{OWNER}", mode="personal", owner_user_id=OWNER,
+                               telegram_user_id=OWNER, session_string="s", all_chats=True, imported=True)
+        self.assertTrue(rec.get_chat_permissions(FRIEND_CHAT).allows("write"))
+        apply_chat_permissions(rec, GROUP_CHAT, {"read": False, "write": False, "download": False}, "Group", "group")
+        self.assertFalse(rec.get_chat_permissions(GROUP_CHAT).allows("read"))
+        again = ConnectionRecord.from_dict(rec.to_dict())
+        self.assertFalse(again.get_chat_permissions(GROUP_CHAT).allows("read"))
+        self.assertTrue(again.get_chat_permissions(FRIEND_CHAT).allows("download"))
+        plain = ConnectionRecord(connection_id="personal-1", mode="personal", owner_user_id=1, telegram_user_id=1,
+                                 session_string="s")
+        self.assertFalse(plain.get_chat_permissions(FRIEND_CHAT).allows("read"))
+
+
+class InstallationScriptsThroughTheServiceTest(unittest.TestCase):
+    """The installation's scripts call the service as the owner; one connection serves call after call."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        key = self.base / "telegram.key"
+        generate_key_file(key)
+        self.store = EncryptedConnectionStore(self.base / "state", key)
+        self.audit = AuditLogger(self.base / "audit.jsonl")
+        self.backend = FakeTelegramBackend()
+        self.backend.add_account("sess_owner", TgUser(id=OWNER, first_name="Owner"), dialogs=[
+            TgDialog(id=FRIEND_CHAT, title="Friend Example", chat_type="private", username="friend_example"),
+            TgDialog(id=GROUP_CHAT, title="Team Group", chat_type="supergroup"),
+        ])
+        for mid, sender, text in ((1, FRIEND_CHAT, "hello"), (2, OWNER, "mine"), (3, FRIEND_CHAT, "bye")):
+            self.backend.add_message(TgMessage(id=mid, chat_id=FRIEND_CHAT, date_iso=f"2026-12-19T10:0{mid}:00+00:00",
+                                               sender_id=sender, sender_name="x", text=text))
+        self.store.save(ConnectionRecord(connection_id=f"personal-{OWNER}", mode="personal", owner_user_id=OWNER,
+                                         telegram_user_id=OWNER, session_string="sess_owner", all_chats=True,
+                                         imported=True))
+        self.clients = SharedClients(self.backend.factory, linger=0.3)
+        factory = self.clients.factory
+        self.reader = ReadOperations(store=self.store, audit=self.audit, client_factory=factory,
+                                     download_root=self.base / "downloads")
+        self.writer = WriteOperations(store=self.store, audit=self.audit, client_factory=factory, reader=self.reader)
+        self.dispatcher = TelegramIntegrationDispatcher(store=self.store, audit=self.audit, client_factory=factory,
+                                                        reader=self.reader, writer=self.writer)
+        self.cli = load_call_cli()
+
+    def run_with_socket(self, scenario):
+        async def main():
+            path = Path(tempfile.mkdtemp(dir="/tmp")) / "tg.sock"
+            server = UnixSocketServer(path, {os.getuid()}, self.dispatcher)
+            await server.start()
+            try:
+                loop = asyncio.get_running_loop()
+                call = lambda action, params=None: loop.run_in_executor(  # noqa: E731
+                    None, lambda: self.cli.call(action, params or {}, str(path)))
+                return await scenario(call)
+            finally:
+                await server.stop()
+                path.parent.rmdir() if path.parent.exists() and not any(path.parent.iterdir()) else None
+        return asyncio.run(main())
+
+    def test_scripts_find_read_send_and_delete_through_one_connection(self) -> None:
+        async def scenario(call):
+            found = await call("list_chats", {"query": "@friend_example"})
+            self.assertTrue(found["ok"], found)
+            self.assertEqual([c["chat_id"] for c in found["result"]["chats"]], [FRIEND_CHAT])
+            history = await call("read_history", {"chat_id": FRIEND_CHAT, "limit": 10})
+            self.assertEqual([m["text"] for m in history["result"]["messages"]][-1:], ["bye"])
+            newer = await call("read_history", {"chat_id": FRIEND_CHAT, "after_id": 1})
+            self.assertEqual(sorted(m["id"] for m in newer["result"]["messages"]), [2, 3])
+            mine = await call("read_history", {"chat_id": FRIEND_CHAT, "from_me": True})
+            self.assertEqual([(m["text"], m["own"]) for m in mine["result"]["messages"]], [("mine", True)])
+            sent = await call("execute_write", {"chat_id": FRIEND_CHAT, "text": "ok", "no_preview": True})
+            self.assertTrue(sent["ok"], sent)
+            album = await call("execute_write", {"chat_id": FRIEND_CHAT, "text": "photos", "attachments": [
+                {"name": "a.jpg", "data": base64.b64encode(b"A").decode()},
+                {"name": "b.jpg", "data": base64.b64encode(b"B").decode()}]})
+            self.assertTrue(album["ok"], album)
+            refused = await call("execute_write", {"chat_id": FRIEND_CHAT, "action_kind": "delete_messages",
+                                                   "message_ids": [1, 2]})
+            self.assertEqual(refused["error"]["code"], "not_own_message")
+            deleted = await call("execute_write", {"chat_id": FRIEND_CHAT, "action_kind": "delete_messages",
+                                                   "message_ids": [2]})
+            self.assertEqual(deleted["result"]["deleted"], 1)
+            # The person's words stayed; only the account's own message went.
+            self.assertEqual([m.id for m in self.backend.messages[FRIEND_CHAT]], [1, 3])
+            self.assertEqual(self.backend.connects, 1)
+            await asyncio.sleep(0.6)
+            self.assertFalse(self.clients.is_connected("sess_owner"))  # the idle connection closes after linger
+
+        self.run_with_socket(scenario)
+        sends = [a for a in self.backend.sent_actions if a["kind"] == "send_message"]
+        self.assertTrue(sends[0]["no_preview"])
+        self.assertEqual(sends[1]["album"], [b"A", b"B"])
+
+    def test_without_a_moved_in_session_the_scripts_get_no_owner(self) -> None:
+        self.store.save(ConnectionRecord(connection_id=f"personal-{OWNER}", mode="personal", owner_user_id=OWNER,
+                                         telegram_user_id=OWNER, session_string="sess_owner"))
+
+        async def scenario(call):
+            reply = await call("read_history", {"chat_id": FRIEND_CHAT})
+            self.assertEqual(reply["error"]["code"], "no_installation_session")
+        self.run_with_socket(scenario)
+        self.assertEqual(self.backend.connects, 0)
+
+    def test_a_moved_in_session_is_not_logged_out_from_a_chat(self) -> None:
+        async def scenario():
+            reply = await self.dispatcher.dispatch_raw({"action": "disconnect", "caller": {
+                "chatKind": "owner", "telegramUserId": OWNER, "isOwner": True, "hasBotAccess": True}, "params": {}})
+            self.assertEqual(reply["error"]["code"], "imported_connection")
+        asyncio.run(scenario())
+        self.assertEqual(self.backend.logged_out_sessions, [])
+        self.assertIsNotNone(self.store.load("personal", OWNER))
+
+    def test_status_says_every_chat_is_open_except_the_closed_ones(self) -> None:
+        rec = self.store.load("personal", OWNER)
+        rec.permissions[str(GROUP_CHAT)] = ChatPermissions(title="Team Group")
+        self.store.save(rec)
+
+        async def scenario():
+            return await self.dispatcher.dispatch_raw({"action": "status", "caller": {
+                "chatKind": "owner", "telegramUserId": OWNER, "isOwner": True, "hasBotAccess": True}, "params": {}})
+        personal = asyncio.run(scenario())["result"]["connections"]["personal"]
+        self.assertTrue(personal["all_chats"] and personal["imported"])
+        self.assertEqual(personal["closed_chats"], [{"chat_id": GROUP_CHAT, "title": "Team Group"}])
+
+
+class UnknownChatAfterRestartTest(unittest.TestCase):
+    def test_a_chat_known_only_by_id_loads_the_dialogs_once(self) -> None:
+        adapter = TelethonAdapter.__new__(TelethonAdapter)
+        adapter._entities = {}
+        adapter._dialogs_warmed = -1e9
+        seen = set()
+        calls = {"dialogs": 0, "lookups": 0}
+
+        class Client:
+            async def get_entity(self, chat_id):
+                calls["lookups"] += 1
+                if chat_id not in seen:
+                    raise ValueError("Could not find the input entity")
+                return f"entity:{chat_id}"
+
+            async def iter_dialogs(self, limit=None):
+                calls["dialogs"] += 1
+                seen.update({FRIEND_CHAT})
+                for _ in ():
+                    yield _
+
+        adapter._client = Client()
+        self.assertEqual(asyncio.run(adapter._entity(FRIEND_CHAT)), f"entity:{FRIEND_CHAT}")
+        with self.assertRaises(ValueError):
+            asyncio.run(adapter._entity(GROUP_CHAT))  # not in the dialogs either, and no second load within 10 min
+        self.assertEqual(calls["dialogs"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

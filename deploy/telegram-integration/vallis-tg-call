@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""Call «My Telegram» from the installation's own scripts, as the owner of the session the installation moved in.
+
+    vallis-tg-call <action> < params.json      → the service's JSON reply on stdout (exit 1 when ok is false)
+
+Only the account running BB may use the socket (the service checks the peer UID), the same account that held the
+session file before it moved in. Personal mode, the owner's private conversation: the installation's scripts act as
+the owner, as they did with the file. Parameters come on stdin so attachments (base64) never land in argv.
+"""
+import json
+import os
+import re
+import socket
+import sys
+from pathlib import Path
+
+CLIENT_DIR = Path("/etc/vallis-integrations-clients")
+LEGACY_SOCKET = "/run/vallis-integrations/telegram.sock"
+TIMEOUT = float(os.environ.get("VALLIS_TG_CALL_TIMEOUT", "120"))
+
+
+def socket_path():
+    try:
+        record = json.loads((CLIENT_DIR / f"{os.getuid()}.json").read_text())
+    except FileNotFoundError:
+        return os.environ.get("VALLIS_TG_SOCKET") or LEGACY_SOCKET
+    path, name = record["socketPath"], record["instance"]
+    if (name is not None and not re.fullmatch(r"[a-z][a-z0-9-]{0,20}", name)) or not os.path.isabs(path) or "\0" in path:
+        raise ValueError("invalid binding")
+    return path
+
+
+def request(path, payload):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(TIMEOUT)
+        client.connect(path)
+        client.sendall((json.dumps(payload) + "\n").encode())
+        with client.makefile("rb") as incoming:
+            return json.loads(incoming.readline())
+
+
+def call(action, params, path=None):
+    path = path or socket_path()
+    owner = request(path, {"action": "installation_owner"})
+    if not owner.get("ok"):
+        return owner
+    uid = owner["result"]["owner_user_id"]
+    caller = {"chatKind": "owner", "telegramUserId": uid, "isOwner": True, "isAdmin": True, "hasBotAccess": True,
+              "threadId": os.environ.get("BB_THREAD_ID", "installation"), "chatId": uid}
+    params = dict(params or {})
+    params.setdefault("mode", "personal")
+    return request(path, {"action": action, "caller": caller, "params": params})
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1].startswith("-"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    params = json.loads(raw) if raw.strip() else {}
+    try:
+        reply = call(argv[1], params)
+    except (OSError, ValueError, KeyError) as exc:
+        reply = {"ok": False, "error": {"code": "service_unavailable", "message": f"My Telegram is unavailable: {exc}"}}
+    json.dump(reply, sys.stdout, ensure_ascii=False)
+    sys.stdout.write("\n")
+    return 0 if reply.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

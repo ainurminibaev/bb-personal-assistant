@@ -200,6 +200,8 @@ export function registerTelegramIntegrationTools(
       until: z.string().max(64).optional(),
       limit: z.number().int().min(1).max(200).optional(),
       ids: z.array(z.number().int().positive()).max(100).optional(),
+      after_id: z.number().int().min(0).optional().describe("read_history: only messages newer than this id"),
+      from_me: z.boolean().optional().describe("read_history: only the account's own messages (how the owner writes here)"),
     }),
     async execute(args, ctx) {
       const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
@@ -231,11 +233,14 @@ export function registerTelegramIntegrationTools(
     name: "tg_account_send",
     mcpAnnotations: { readOnlyHint: false, openWorldHint: true },
     description:
-      "Execute an agreed Telegram write action (send_message, edit_message, forward_message, click_button, mark_reactions_read). In personal mode allowed only from the connection owner's DM; always requires write permission on target chat. Returns needs_setup=true if not connected or write permission is missing. " +
+      "Execute an agreed Telegram write action (send_message, edit_message, forward_message, click_button, mark_reactions_read, delete_messages — own messages only). In personal mode allowed only from the connection owner's DM; always requires write permission on target chat. Returns needs_setup=true if not connected or write permission is missing. " +
       "A message to a person: write it in the style of that chat (as the account owner writes there: address, length, greetings), short, without lists or officialese, never revealing an AI unless the owner asked; then, if an answer is awaited, subscribe to it (`bb personal-assistant watch add`, skill people-messages).",
     parameters: z.object({
       mode: modeSchema.optional(),
-      action_kind: z.enum(["send_message", "edit_message", "forward_message", "click_button", "mark_reactions_read"]).default("send_message"),
+      action_kind: z.enum(["send_message", "edit_message", "forward_message", "click_button", "mark_reactions_read",
+        "delete_messages"]).default("send_message"),
+      message_ids: z.array(z.number().int().positive()).min(1).max(100).optional()
+        .describe("delete_messages: ids of the account's own messages in chat_id"),
       chat_id: z.number().int(),
       topic_id: z.number().int().positive().optional(),
       source_chat_id: z.number().int().optional(),

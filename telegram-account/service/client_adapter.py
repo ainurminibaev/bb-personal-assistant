@@ -50,6 +50,9 @@ class TgMessage:
     attachment: TgAttachment | None = None
     url: str = ""
     buttons: list[str] = field(default_factory=list)
+    reply_to_id: int | None = None
+    reactions: list[str] = field(default_factory=list)
+    grouped_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -130,6 +133,8 @@ class TelegramClientProtocol(Protocol):
         since_iso: str | None = None,
         until_iso: str | None = None,
         ids: list[int] | None = None,
+        after_id: int | None = None,
+        from_me: bool = False,
     ) -> list[TgMessage]: ...
     async def download_media(self, chat_id: int, message_id: int, dest_path: Path, max_size_bytes: int) -> Path: ...
     async def send_message(
@@ -142,6 +147,8 @@ class TelegramClientProtocol(Protocol):
         voice: bool = False,
         as_media: bool = False,
         idempotency_key: int | None = None,
+        no_preview: bool = False,
+        album: list[Path] | None = None,
     ) -> int: ...
     async def edit_message(self, chat_id: int, message_id: int, new_text: str, *, no_preview: bool = False) -> bool: ...
     async def forward_message(
@@ -156,11 +163,13 @@ class TelegramClientProtocol(Protocol):
     async def click_button(self, chat_id: int, message_id: int, *, text: str | None = None, index: int | None = None) -> str: ...
     async def get_unread_reactions(self, chat_id: int, *, topic_id: int | None = None) -> dict[str, int]: ...
     async def mark_reactions_read(self, chat_id: int, *, topic_id: int | None = None, kinds: list[str] | None = None) -> bool: ...
+    async def delete_messages(self, chat_id: int, message_ids: list[int]) -> int: ...
     def on_new_message(self, callback: Callable[[TgMessage], None]) -> None: ...
 
 
 ClientFactory = Callable[[str], TelegramClientProtocol]
 ENTITY_TTL = 3600.0  # seconds a chat's entity is reused before Telegram is asked again
+DIALOGS_WARM = 600.0  # an unknown chat loads the dialog list at most this often
 
 
 class TelethonAdapter:
@@ -179,13 +188,24 @@ class TelethonAdapter:
         )
         self._client.flood_guard = self.flood_guard
         self._entities: dict[int, tuple[float, Any]] = {}
+        self._dialogs_warmed = -DIALOGS_WARM
 
     async def _entity(self, chat_id: int) -> Any:
         """The chat's entity, asked of Telegram once per ENTITY_TTL: every read used to cost a second request (С29)."""
         cached = self._entities.get(chat_id)
         if cached and time.monotonic() - cached[0] < ENTITY_TTL:
             return cached[1]
-        entity = await self._client.get_entity(chat_id)
+        try:
+            entity = await self._client.get_entity(chat_id)
+        except ValueError:
+            # A session without its entity cache (a fresh start, a moved-in session) knows a chat only by id;
+            # Telegram needs its access hash. Loading the dialogs once fills the cache; not more often than DIALOGS_WARM.
+            if time.monotonic() - self._dialogs_warmed < DIALOGS_WARM:
+                raise
+            self._dialogs_warmed = time.monotonic()
+            async for _ in self._client.iter_dialogs(limit=None):
+                pass
+            entity = await self._client.get_entity(chat_id)
         self._entities[chat_id] = (time.monotonic(), entity)
         return entity
 
@@ -309,6 +329,8 @@ class TelethonAdapter:
         since_iso: str | None = None,
         until_iso: str | None = None,
         ids: list[int] | None = None,
+        after_id: int | None = None,
+        from_me: bool = False,
     ) -> list[TgMessage]:
         import datetime as dt
 
@@ -320,6 +342,10 @@ class TelethonAdapter:
             kwargs["search"] = search
         if ids is not None:
             kwargs["ids"] = ids
+        if after_id:
+            kwargs["min_id"] = after_id
+        if from_me:
+            kwargs["from_user"] = "me"
         since_dt = dt.datetime.fromisoformat(since_iso) if since_iso else None
         until_dt = dt.datetime.fromisoformat(until_iso) if until_iso else None
         if until_dt:
@@ -354,11 +380,18 @@ class TelethonAdapter:
         voice: bool = False,
         as_media: bool = False,
         idempotency_key: int | None = None,
+        no_preview: bool = False,
+        album: list[Path] | None = None,
     ) -> int:
         entity = await self._entity(chat_id)
         kwargs: dict[str, Any] = {}
         if topic_id is not None:
             kwargs["reply_to"] = topic_id
+        if album:
+            # One grouped message (photo album); the caption goes under the first item.
+            sent = await self._client.send_file(entity, [str(f) for f in album], caption=text or None, **kwargs)
+            first = sent[0] if isinstance(sent, list) else sent
+            return int(first.id)
         if file_path is not None:
             sent = await self._client.send_file(
                 entity,
@@ -369,8 +402,13 @@ class TelethonAdapter:
                 **kwargs,
             )
         else:
-            sent = await self._client.send_message(entity, text, **kwargs)
+            sent = await self._client.send_message(entity, text, link_preview=not no_preview, **kwargs)
         return int(sent.id)
+
+    async def delete_messages(self, chat_id: int, message_ids: list[int]) -> int:
+        entity = await self._entity(chat_id)
+        affected = await self._client.delete_messages(entity, list(message_ids), revoke=True)
+        return sum(int(getattr(a, "pts_count", 0) or 0) for a in (affected or []))
 
     async def edit_message(self, chat_id: int, message_id: int, new_text: str, *, no_preview: bool = False) -> bool:
         entity = await self._entity(chat_id)
@@ -467,7 +505,41 @@ def _to_tg_message(msg: Any, chat_id: int, entity: Any, topic_id: int | None) ->
         topic_id=topic_id,
         attachment=att,
         url=url,
+        buttons=_buttons_of(msg),
+        reply_to_id=_reply_of(msg, topic_id),
+        reactions=_reactions_of(msg),
+        grouped_id=int(msg.grouped_id) if getattr(msg, "grouped_id", None) else None,
     )
+
+
+def _reactions_of(msg: Any) -> list[str]:
+    """Reactions under a message as emoji with counts ("👍×2"); custom emoji show as "?"."""
+    results = getattr(getattr(msg, "reactions", None), "results", None) or []
+    out = []
+    for r in results:
+        emoji = getattr(getattr(r, "reaction", None), "emoticon", None) or "?"
+        count = int(getattr(r, "count", 1) or 1)
+        out.append(emoji if count == 1 else f"{emoji}×{count}")
+    return out
+
+
+def _buttons_of(msg: Any) -> list[str]:
+    """Inline button labels in reading order (a bot's menu); click_button takes their index or text."""
+    labels: list[str] = []
+    for row in getattr(msg, "buttons", None) or []:
+        for button in row:
+            text = getattr(button, "text", None)
+            if text:
+                labels.append(str(text))
+    return labels
+
+
+def _reply_of(msg: Any, topic_id: int | None) -> int | None:
+    reply = getattr(msg, "reply_to", None)
+    target = getattr(reply, "reply_to_msg_id", None) if reply is not None else None
+    if not target or (topic_id is not None and int(target) == topic_id and not getattr(reply, "reply_to_top_id", None)):
+        return None  # a plain message in a forum topic points at the topic, not at a message
+    return int(target)
 
 
 _GUARDED_CLIENT: Any = None

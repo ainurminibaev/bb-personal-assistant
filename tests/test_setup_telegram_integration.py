@@ -44,6 +44,7 @@ class TelegramSetupTest(unittest.TestCase):
         self.other_bb = SimpleNamespace(pw_name="other-bb", pw_uid=50002)
         self.active_sockets = set()
         self.service_accounts = []
+        self.imports = []
         self.service_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
@@ -53,8 +54,9 @@ class TelegramSetupTest(unittest.TestCase):
                                                 run=self.run_host, systemctl=self.systemctl,
                                                 service_account=self.get_service_account))
         self.stack.enter_context(patch.object(installer.os, "geteuid", return_value=0))
+        self.root_bb = SimpleNamespace(pw_name="root", pw_uid=0)
         self.stack.enter_context(patch.object(installer.pwd, "getpwnam", side_effect={
-            "example-bb": self.bb_user, "other-bb": self.other_bb,
+            "example-bb": self.bb_user, "other-bb": self.other_bb, "root": self.root_bb,
         }.__getitem__))
         self.stack.enter_context(contextlib.redirect_stdout(self.stdout))
         self.stack.enter_context(contextlib.redirect_stderr(self.stderr))
@@ -77,6 +79,14 @@ class TelegramSetupTest(unittest.TestCase):
             record = json.loads((self.host / installer.CLIENT_DIR / f"{uid}.json").read_text())
             self.assertIn(installer.instance_files(record["instance"])[0], self.active_sockets)
             self.assertEqual(cmd[3:], ("--", str(self.status)))
+        elif "service.import_session" in cmd:
+            self.imports.append(cmd)
+            record = Path(cmd[cmd.index("--record") + 1])
+            if "--give-back" in cmd:
+                record.unlink()
+            else:
+                record.write_text("{}")
+                record.chmod(0o600)
         elif cmd[-1].endswith("/telegram-app.env"):
             # Run the actual credential parsers, with only fictitious credentials.
             subprocess.run([sys.executable, *cmd[1:]], check=True, **kwargs)
@@ -153,6 +163,55 @@ class TelegramSetupTest(unittest.TestCase):
         self.assertIn(("try-restart", "vallis-tg@alpha.service"), self.calls)
         self.assertNotIn(("try-restart", "vallis-tg@beta.service"), self.calls)
         self.assertEqual(self.record(self.other_bb), beta)
+
+    def test_a_moved_in_session_without_sign_in_page_under_root_bb_and_its_rollback(self):
+        session = self.host / "srv/assistant/personal.session"
+        session.parent.mkdir(parents=True)
+        session.write_bytes(b"sqlite")
+        old_env = self.host / "srv/assistant/.env"
+        old_env.write_text("TG_API_ID=12345\nTG_API_HASH=" + "b" * 32 + "\n")
+        if os.getuid() == 0:  # the test itself runs as root: the service account must still differ from BB
+            self.service_user = SimpleNamespace(pw_uid=65534, pw_gid=65534)
+        base = ["--bb-user", "root", "--no-sign-in", "--instance", "pa"]
+        self.assertEqual(installer.main(base), 1)
+        self.assertIn("--allow-root-bb", self.stderr.getvalue())
+        self.assertFalse(self.config.exists())
+        with self.assertRaises(SystemExit):
+            installer.main(["--bb-user", "root", "--allow-root-bb", "--instance", "pa", "--import-session", str(session),
+                            "--public-origin", "https://telegram.example.org"])
+        move_in = base + ["--allow-root-bb", "--import-session", str(session), "--app-credentials-from", str(old_env),
+                          "--all-chats"]
+        self.assertEqual(installer.main(move_in), 0, self.stderr.getvalue())
+        record = self.record(self.root_bb)
+        self.assertIsNone(record["publicOrigin"])
+        self.assertIsNone(record["wizardPort"])
+        conf = self.named_config("pa")
+        self.assertEqual((conf / "telegram-wizard.env").read_text(), "VALLIS_TG_WIZARD=off\n")
+        app = (conf / "telegram-app.env").read_text()
+        self.assertIn("TELEGRAM_API_ID=12345", app)
+        self.assertEqual(stat.S_IMODE((conf / "telegram-app.env").stat().st_mode), 0o600)
+        self.assertNotIn("Caddy", self.stdout.getvalue())
+        self.assertNotIn("b" * 32, self.stdout.getvalue() + self.stderr.getvalue())
+        # The service is stopped before the session moves, and the socket comes up after it.
+        stop = self.calls.index(("stop", "vallis-tg@pa.service", "vallis-tg@pa.socket"))
+        moved = self.calls.index(self.imports[0])
+        start = self.calls.index(("enable", "--now", "vallis-tg@pa.socket"))
+        self.assertLess(stop, moved)
+        self.assertLess(moved, start)
+        self.assertIn("--all-chats", self.imports[0])
+        self.assertEqual(self.imports[0][self.imports[0].index("--session-file") + 1], str(session))
+        self.assertTrue((self.host / "usr/local/bin/vallis-tg-call").is_file())
+        # A second move-in is refused before anything stops.
+        self.calls.clear()
+        self.assertEqual(installer.main(move_in), 1)
+        self.assertIn("already moved", self.stderr.getvalue())
+        self.assertFalse(any("stop" in c for c in self.calls))
+        # Rollback: socket disabled, service stopped, the session given back, the BB account unbound.
+        self.assertEqual(installer.main(base + ["--allow-root-bb", "--give-back-session"]), 0, self.stderr.getvalue())
+        self.assertIn(("disable", "--now", "vallis-tg@pa.socket"), self.calls)
+        self.assertIn("--give-back", self.imports[-1])
+        self.assertFalse((self.host / installer.CLIENT_DIR / "0.json").exists())
+        self.assertFalse((conf / "imported-session.json").exists())
 
     def test_refuses_duplicate_uid_name_and_origin_during_initial_setup(self):
         self.assertEqual(self.setup(instance="alpha"), 1)  # reserves the binding before activation
