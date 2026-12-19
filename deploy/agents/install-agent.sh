@@ -3,6 +3,8 @@
 #
 #   install-agent.sh install <учётка> --bb-user <учётка BB> [--allow-port N]...
 #   install-agent.sh remove  <учётка> --bb-user <учётка BB> [--purge]
+#   install-agent.sh update                    обновить общие части сервера до этой версии: программы обёртки,
+#                                              службы входа, сетевой экран; учётки агентов и их инструменты не трогает
 #
 # Служба BB должна запускаться с /usr/local/lib/bb-agents/shim первым в PATH: тогда codex и claude
 # в папках агентов идут под их учётками (dispatch), а остальные треды — как раньше.
@@ -18,7 +20,9 @@
 # Ничего чужого не меняет и не сбрасывает.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-action=${1:?install|remove}; agent=${2:?учётка агента}; shift 2
+action=${1:?install|remove|update}; shift
+agent=""
+if [ "$action" != update ]; then agent=${1:?учётка агента}; shift; fi
 bbuser=""; purge=0; ports=(); owner_tg=""; chats=(); projects=(); bbcli=""; bburl=""; workspace=""; bbenv=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -35,12 +39,87 @@ while [ $# -gt 0 ]; do
     *) echo "неизвестный параметр $1" >&2; exit 64;;
   esac
 done
-[ -n "$bbuser" ] || [ "$action" = migrate-claude ] || { echo "нужен --bb-user" >&2; exit 64; }
-[[ $agent =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "имя учётки: латиница, цифры, дефис" >&2; exit 64; }
-[ "$(id -u)" = 0 ] || { echo "запускать от root" >&2; exit 77; }
+case "$action" in install|remove|migrate-claude|update) ;; *) echo "действие: install, remove, update или migrate-claude" >&2; exit 64;; esac
+[ -n "$bbuser" ] || [ "$action" = migrate-claude ] || [ "$action" = update ] || { echo "нужен --bb-user" >&2; exit 64; }
+[ "$action" = update ] || [[ $agent =~ ^[a-z][a-z0-9-]{1,30}$ ]] || { echo "имя учётки: латиница, цифры, дефис" >&2; exit 64; }
+[ "$(id -u)" = 0 ] || [ -n "${BB_AGENTS_ROOT:-}" ] || { echo "запускать от root" >&2; exit 77; }
 
-lib=/usr/local/lib/bb-agents; login=/var/lib/bb-agents/login; conf=/etc/bb-agents
+# BB_AGENTS_ROOT — только для проверок: всё пишется под эту папку, systemctl и nft не вызываются.
+root=${BB_AGENTS_ROOT:-}
+lib=$root/usr/local/lib/bb-agents; login=$root/var/lib/bb-agents/login; conf=$root/etc/bb-agents
+units=$root/etc/systemd/system
+systemctl() { if [ -n "$root" ]; then echo "systemctl $*" >> "$root/systemctl.log"; else command systemctl "$@"; fi; }
 group=bbws-$agent
+
+# Юниты выкладки входа — по текущей настройке login.env, при каждом запуске (исправляет и записанные раньше).
+# Слежение за файлом входа (.path) ставится, только если в настройке есть хотя бы один файл входа: юнит .path
+# без PathChanged systemd не загружает (bad-setting). Без файлов входа остаётся таймер раз в 30 минут.
+write_unit() {  # файл содержимое → 0, если файл изменился
+  [ -f "$1" ] && [ "$(cat "$1")" = "$2" ] && return 1
+  printf '%s\n' "$2" > "$1"
+}
+login_units() {
+  local CODEX_SOURCE="" CLAUDE_SOURCE="" LOGIN_REFRESH="" changed=0 watch="" mode=publish
+  . "$conf/login.env" 2>/dev/null || true
+  # Режим выкладки: LOGIN_REFRESH из настройки; без неё — как у уже стоящей службы (ничего не меняется молча).
+  if [ "$LOGIN_REFRESH" = 1 ]; then mode=refresh
+  elif [ -z "$LOGIN_REFRESH" ] && grep -q '^ExecStart=.*login-keeper.sh refresh$' "$units/bb-agents-login.service" 2>/dev/null; then
+    mode=refresh
+  fi
+  [ -n "$CODEX_SOURCE" ] && watch+="PathChanged=$CODEX_SOURCE"$'\n'
+  [ -n "$CLAUDE_SOURCE" ] && watch+="PathChanged=$CLAUDE_SOURCE"$'\n'
+  install -d -m 755 "$units"
+  write_unit "$units/bb-agents-login.service" "$(printf '[Unit]\nDescription=Выкладка входа в модель агентам\n[Service]\nType=oneshot\nExecStart=%s/login-keeper.sh %s' \
+    "${lib#"$root"}" "$mode")" && changed=1
+  write_unit "$units/bb-agents-login.timer" "$(printf '[Unit]\nDescription=Выкладка входа агентам раз в 30 минут\n[Timer]\nOnBootSec=1min\nOnUnitActiveSec=30min\n[Install]\nWantedBy=timers.target')" && changed=1
+  if [ -n "$watch" ]; then
+    write_unit "$units/bb-agents-login.path" "$(printf '[Unit]\nDescription=Выкладка входа агентам при изменении файла входа\n[Path]\n%s[Install]\nWantedBy=multi-user.target' "$watch")" && changed=1
+  elif [ -f "$units/bb-agents-login.path" ]; then
+    systemctl disable --now bb-agents-login.path >/dev/null 2>&1 || true
+    rm -f "$units/bb-agents-login.path"; changed=1
+  fi
+  if [ $changed = 1 ]; then
+    systemctl daemon-reload
+    systemctl reset-failed bb-agents-login.path >/dev/null 2>&1 || true
+  fi
+  systemctl enable --now bb-agents-login.timer >/dev/null 2>&1 || true
+  if [ -n "$watch" ]; then
+    systemctl enable bb-agents-login.path >/dev/null 2>&1 || true
+    if [ $changed = 1 ]; then systemctl restart bb-agents-login.path >/dev/null 2>&1 || true
+    else systemctl start bb-agents-login.path >/dev/null 2>&1 || true; fi
+  fi
+}
+
+# Общие части сервера: программы обёртки, вход, подмена codex/claude для службы BB агентов, пути к CLI.
+install_shared() {
+  if [ -n "$root" ]; then install -d -m 750 "$login" "$login/codex" "$login/claude"
+  else install -d -o root -g bb-agents-login -m 750 "$login" "$login/codex" "$login/claude"; fi   # агентам только чтение (login-keeper.sh)
+  install -d -m 755 "$lib"
+  install -m 755 "$here/agent-exec" "$lib/agent-exec"
+  install -m 755 "$here/runner" "$lib/runner"
+  install -m 755 "$here/firewall.sh" "$lib/firewall.sh"
+  install -m 755 "$here/codex-proxy.mjs" "$lib/codex-proxy.mjs"
+  install -m 755 "$here/login-keeper.sh" "$lib/login-keeper.sh"
+  install -m 755 "$here/codex-refresh.mjs" "$lib/codex-refresh.mjs"
+  # Выкладка входа агентам (обновление штатным CLI — только при LOGIN_REFRESH=1 в login.env): при каждом изменении штатного файла входа и раз в 30 минут (login-keeper.sh).
+  login_units
+  install -d -m 755 "$lib/shim"
+  install -m 755 "$here/dispatch" "$lib/shim/codex"; install -m 755 "$here/dispatch" "$lib/shim/claude"
+  # Пути к общим программам сервера (настоящие CLI) — один файл root.
+  install -d -m 755 "$conf"
+  [ -f "$conf/agents.env" ] || printf 'CLAUDE_BIN=%s\nCODEX_BIN=%s\nTOOLS_PATH=%s\n' \
+    "$(command -v claude || echo /usr/local/bin/claude)" "$(command -v codex || echo /usr/local/bin/codex)" "/usr/local/bin" > "$conf/agents.env"
+  chmod 644 "$conf/agents.env"
+}
+
+if [ "$action" = update ]; then
+  # Повтор общей части без учёток: экран перечитывает свою настройку (firewall.conf) и применяется заново.
+  [ -n "$root" ] || getent group bb-agents-login >/dev/null || groupadd --system bb-agents-login
+  install_shared
+  if [ -n "$root" ]; then echo "firewall.sh apply" >> "$root/systemctl.log"; else "$lib/firewall.sh" apply; fi
+  echo "общие части BB агентов обновлены: $lib, службы входа, сетевой экран"
+  exit 0
+fi
 
 if [ "$action" = migrate-claude ]; then
   # Перевод агента из формата Claude Code в общий (как навык совместимости), под учёткой агента:
@@ -82,36 +161,14 @@ for d in workspace .bb-runtime .bb-thread-storage inbox; do
     setfacl -R -m "g:$group:rwX" "$home/$d"; setfacl -R -d -m "g:$group:rwX" "$home/$d"
   fi
 done
-install -d -o root -g bb-agents-login -m 750 "$login" "$login/codex" "$login/claude"   # агентам только чтение (login-keeper.sh)
 install -d -o "$agent" -g "$agent" -m 700 "$home/.codex" "$home/.claude"
 ln -sfn "$login/codex/auth.json" "$home/.codex/auth.json"
 ln -sfn "$login/claude/.credentials.json" "$home/.claude/.credentials.json"
 chown -h "$agent:$agent" "$home/.codex/auth.json" "$home/.claude/.credentials.json"
 
 # Обёртка запуска
-install -d -m 755 "$lib" "$lib/$agent" "$lib/$agent/bin"
-install -m 755 "$here/agent-exec" "$lib/agent-exec"
-install -m 755 "$here/runner" "$lib/runner"
-install -m 755 "$here/firewall.sh" "$lib/firewall.sh"
-install -m 755 "$here/codex-proxy.mjs" "$lib/codex-proxy.mjs"
-install -m 755 "$here/login-keeper.sh" "$lib/login-keeper.sh"
-install -m 755 "$here/codex-refresh.mjs" "$lib/codex-refresh.mjs"
-# Выкладка входа агентам (обновление штатным CLI — только при LOGIN_REFRESH=1 в login.env): при каждом изменении штатного файла входа и раз в 30 минут (login-keeper.sh).
-. "$conf/login.env" 2>/dev/null || true
-if [ ! -f /etc/systemd/system/bb-agents-login.service ]; then
-  printf '[Unit]\nDescription=Выкладка входа в модель агентам\n[Service]\nType=oneshot\nExecStart=%s/login-keeper.sh %s\n' "$lib" "$( [ "${LOGIN_REFRESH:-0}" = 1 ] && echo refresh || echo publish )" > /etc/systemd/system/bb-agents-login.service
-  printf '[Unit]\nDescription=Выкладка входа агентам раз в 30 минут\n[Timer]\nOnBootSec=1min\nOnUnitActiveSec=30min\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/bb-agents-login.timer
-  printf '[Unit]\nDescription=Выкладка входа агентам при изменении файла входа\n[Path]\n%b%b[Install]\nWantedBy=multi-user.target\n' \
-    "${CODEX_SOURCE:+PathChanged=$CODEX_SOURCE\n}" "${CLAUDE_SOURCE:+PathChanged=$CLAUDE_SOURCE\n}" > /etc/systemd/system/bb-agents-login.path
-  systemctl daemon-reload; systemctl enable --now bb-agents-login.timer bb-agents-login.path >/dev/null 2>&1 || true
-fi
-install -d -m 755 "$lib/shim"
-install -m 755 "$here/dispatch" "$lib/shim/codex"; install -m 755 "$here/dispatch" "$lib/shim/claude"
-# Пути к общим программам сервера (настоящие CLI) — один файл root.
-install -d -m 755 "$conf"
-[ -f "$conf/agents.env" ] || printf 'CLAUDE_BIN=%s\nCODEX_BIN=%s\nTOOLS_PATH=%s\n' \
-  "$(command -v claude || echo /usr/local/bin/claude)" "$(command -v codex || echo /usr/local/bin/codex)" "/usr/local/bin" > "$conf/agents.env"
-chmod 644 "$conf/agents.env"
+install_shared
+install -d -m 755 "$lib/$agent" "$lib/$agent/bin"
 for kind in claude codex; do
   printf '#!/bin/sh\nexec %s/runner %s %s "$@"\n' "$lib" "$kind" "$agent" > "$lib/$agent/$kind"
   chmod 755 "$lib/$agent/$kind"

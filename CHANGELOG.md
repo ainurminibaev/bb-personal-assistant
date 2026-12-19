@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `deploy/agents/install-agent.sh update` brings a server's shared agents parts to the package version — the wrapper programs, the login units and the firewall — without touching agent accounts or their tools.
+- The login units are written from `login.env` on every run. The file watch unit is written only when a login file is named; an earlier unit without `PathChanged` (systemd's `bad-setting`) is rewritten or removed. Without `LOGIN_REFRESH` the mode of the service already in place is kept.
+- `setup.py tools install --only commitments` installs `vallis-commitments` into an existing installation.
+- An unknown field of an employee's description is a note, not a refusal, for `tools install --only`; the passport's `avatar` is a known field.
+
 ## 0.4.30
 
 - Add Design Studio to the general list: every assistant, employee and agent installation gets the `design-studio` plugin (one `design-studio` skill that routes design tasks over 15 pinned third-party design skills), tracking its own `design-studio/vX.Y.Z` tags in its public repository from `^0.1.0`. An installation that already has the plugin keeps it as is.

@@ -23,6 +23,9 @@
    `BB_AGENTS_FW_NO_UNIT=1`; проверить, что BB владельца отвечает root и помощник отвечает, затем `firewall.sh enable-unit`.
 3. Вход: `/etc/bb-agents/login.env` — `LOGIN_USER`, `CODEX_SOURCE` (штатный вход учётки владельца входа);
    `login-keeper.sh publish`. Служба выкладки только выкладывает копию; обновление штатным CLI — `LOGIN_REFRESH=1`.
+   Юниты выкладки установщик пишет по этой настройке при каждом запуске; слежение за файлом входа
+   (`bb-agents-login.path`) — только если назван хотя бы один файл входа, иначе остаётся таймер раз в 30 минут.
+   Без `LOGIN_REFRESH` режим уже стоящей службы сохраняется.
 4. `/etc/bb-agents/agents.env`: `CODEX_BIN`, `CLAUDE_BIN`, `NODE_BIN`, `TOOLS_PATH`; память агента —
    `AGENT_MEMORY_MAX` (1G), `AGENT_PIDS_MAX` (256).
 5. Агент: `install-agent.sh install <агент> --bb-user bbagents --project <id> --bb-cli … --bb-url http://127.0.0.1:39300
@@ -34,6 +37,13 @@
    Формат — [docs/tools.md](../../docs/tools.md).
 7. Проверки: ход агента (`id -un`, `pwd`), отказы `checkCommand`, порты BB владельца и BB агентов от учётки агента,
    правила Docker и ufw до и после.
+
+## Обновление
+
+`install-agent.sh update` от root из пакета новой версии — программы обёртки в `/usr/local/lib/bb-agents`, юниты
+выкладки входа и сетевой экран (`firewall.sh apply` по своей настройке `firewall.conf`). Учётки агентов, их
+инструменты и sudoers не трогает. Откат: сохранить до обновления `/usr/local/lib/bb-agents`, `/etc/bb-agents`,
+`/etc/systemd/system/bb-agents-*` и `nft list table inet bb_agents`, вернуть их и применить таблицу.
 
 ## Память
 

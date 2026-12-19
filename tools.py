@@ -5,7 +5,8 @@
     python3 tools.py install --kind agents --account <agent> ...             general tools for an agent (root)
 
 setup.py installs the tools of an assistant or an employee itself; `setup.py tools status` runs the status above.
-Use `setup.py tools install --only web-reading-browsers` (or `--only persistent-browser`) for an existing installation.
+Use `setup.py tools install --only web-reading-browsers` (or `--only persistent-browser`, `--only commitments`) for an
+existing installation.
 Every line of tools.yml and every MCP connection of the description gets one state: installed, excluded,
 needs_login, needs_setup or error, with the reason and what to do. Format: docs/tools.md.
 """
@@ -19,6 +20,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from organization import Notice
 
 REGISTRY = Path(__file__).resolve().with_name("tools.yml")
 KINDS = ("assistant", "employee", "agents")
@@ -81,7 +84,7 @@ def select(registry, kind, organization=None, employee=None):
             problems.append(f"{label} tools: expected exclude and add lists")
             continue
         for key in sorted(set(section) - {"exclude", "add"}):
-            problems.append(f"{label} tools.{key}: unknown field, not used")
+            problems.append(Notice(f"{label} tools.{key}: unknown field, not used"))
         for key in ("exclude", "add"):
             for name in _names(section, key):
                 if name not in registry:
@@ -134,8 +137,8 @@ def mcp_servers(organization, employee, name):
                 continue
             unknown = sorted(set(entry) - MCP_FIELDS)
             if unknown:
-                problems.append(f"{label} mcp.{server}: {', '.join(unknown)} not used; values and keys do not "
-                                "belong in the repository, name the environment variable in token_env")
+                problems.append(Notice(f"{label} mcp.{server}: {', '.join(unknown)} not used; values and keys do not "
+                                       "belong in the repository, name the environment variable in token_env"))
             url, token = str(entry.get("url") or ""), entry.get("token_env")
             if not re.match(r"https?://", url):
                 problems.append(f"{label} mcp.{server}: url must start with https://")
@@ -168,7 +171,7 @@ def described_secrets(organization, employee, name):
             problems.append(f"{label} secrets: expected admin and keys")
             continue
         for field in sorted(set(section) - {"admin", "keys"}):
-            problems.append(f"{label} secrets.{field}: unknown field, not used")
+            problems.append(Notice(f"{label} secrets.{field}: unknown field, not used"))
         for key in _names(section, "admin"):
             if level != "organization" or not key.startswith(("age1", "ssh-")):
                 problems.append(f"{label} secrets.admin: {key[:12]}… — age public keys, in organization.yml only")
@@ -185,8 +188,8 @@ def described_secrets(organization, employee, name):
                 continue
             unknown = sorted(set(entry) - SECRET_FIELDS)
             if unknown:
-                problems.append(f"{label} secrets.keys.{key}: {', '.join(unknown)} not used; values never go into "
-                                "the repository, the store holds them")
+                problems.append(Notice(f"{label} secrets.keys.{key}: {', '.join(unknown)} not used; values never go "
+                                       "into the repository, the store holds them"))
             if level == "organization":
                 who = entry.get("to")
                 if who is None:
@@ -224,7 +227,7 @@ def described_spaces(organization, employee, name):
                 continue
             unknown = sorted(set(entry) - SPACE_FIELDS)
             if unknown:
-                problems.append(f"{label} spaces.{key}: {', '.join(unknown)} not used")
+                problems.append(Notice(f"{label} spaces.{key}: {', '.join(unknown)} not used"))
             what, kind, via = str(entry.get("what") or "").strip(), entry.get("kind"), str(entry.get("via") or "")
             access = entry.get("access", "read")
             if not what or kind not in SPACE_KINDS or not SPACE_VIA.fullmatch(via) or access not in ("read", "write"):
@@ -502,7 +505,7 @@ def _cli_name(tool):
 
 
 # Lines that can be installed alone into an existing installation (`tools install --only`).
-ONLY = ("web-reading-browsers", "persistent-browser")
+ONLY = ("web-reading-browsers", "persistent-browser", "commitments")
 
 
 def _cli_dir(account):
@@ -1439,8 +1442,13 @@ def main(argv=None):
         decisions, more = select(registry, kind, description, employee)
         if args.only:
             selected, _, reason = decisions[args.only]
-            if problems or more:
-                raise SystemExit("; ".join(problems + more))
+            # Remarks that change nothing (an unknown field of the description) are shown, not refused (С39).
+            blocking = [p for p in problems + more if not isinstance(p, Notice)]
+            for note in problems + more:
+                if isinstance(note, Notice):
+                    print(f"note: {note}", file=sys.stderr)
+            if blocking:
+                raise SystemExit("; ".join(blocking))
             if not selected:
                 raise SystemExit(f"{args.only}: {reason}")
             error = install_tool(args.only, registry[args.only], Account(), {}, bb, {})

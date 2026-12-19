@@ -663,3 +663,36 @@ class McpProcess(unittest.TestCase):
             row = tools.tool_state("google-workspace", self.tool, (True, "organization", ""), account, {}, self.home, {})
             self.assertEqual(row["state"], state, age)
             self.assertIn(part, row["reason"])
+
+
+class OnlyOneLine(unittest.TestCase):
+    """`tools install --only` into an existing employee: an unknown field of the description is a note, not a refusal."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        org = self.tmp / "org"
+        (org / "employees" / "alpha").mkdir(parents=True)
+        (org / "organization.yml").write_text("name: Example\nemployees: [alpha]\n")
+        (org / "employees" / "alpha" / "employee.yml").write_text("kind: employee\n")
+        (org / "employees" / "alpha" / "AGENTS.md").write_text("# Alpha\n")
+        (org / "employees" / "alpha" / "passport.yml").write_text("name: Альфа\nleads_chats: true\navatar_color: red\n")
+        self.workspace = org / "employees" / "alpha"
+
+    def tearDown(self):
+        subprocess.run(["rm", "-rf", str(self.tmp)], check=True)
+
+    def run_only(self, name):
+        installed = []
+        with patch.object(tools, "bb_command", lambda cmd: None), \
+                patch.object(tools, "install_tool", lambda n, *a, **k: installed.append(n)):
+            code = tools.main(["install", "--only", name, "--workspace", str(self.workspace)])
+        return code, installed
+
+    def test_unknown_passport_field_does_not_stop_the_line(self):
+        code, installed = self.run_only("commitments")
+        self.assertEqual((code, installed), (0, ["commitments"]))
+
+    def test_a_real_problem_still_refuses(self):
+        (self.workspace / "AGENTS.md").unlink()                       # the employee has no role
+        with self.assertRaises(SystemExit) as refused:
+            self.run_only("commitments")
+        self.assertIn("AGENTS.md is missing", str(refused.exception))

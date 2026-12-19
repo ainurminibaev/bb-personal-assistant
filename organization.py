@@ -18,9 +18,16 @@ EMPLOYEE_FIELDS = {"kind", "machine", "bot", "bot_id", "provider", "model", "tim
                    "quiet_hours", "reminders", "description", "tools", "mcp", "secrets", "spaces"}
 # С94: the passport — who does what, who gives tasks, who curates, who owns, the state. In employee.yml or in
 # employees/<name>/passport.yml (the passport file wins); `bb personal-assistant team` prints the registry from them.
+# `avatar` names the bot's picture in the employee's folder (setup.py avatar_file).
 PASSPORT_FIELDS = {"leads_chats", "name", "position", "state", "owner", "curator", "tasks_from", "tasks_to", "duties",
-                   "not_allowed", "grants_within", "chats", "accounts", "connections"}
+                   "not_allowed", "grants_within", "chats", "accounts", "connections", "avatar"}
 PASSPORT_STATES = ("active", "paused", "retired")
+
+
+class Notice(str):
+    """A remark about a description that changes nothing, such as an unknown field that is not used (С39).
+    It is reported with the other problems, but never stops an installation."""
+
 EMPLOYEE_FIELDS = EMPLOYEE_FIELDS | PASSPORT_FIELDS
 NOT_COMPARED = ("quiet_hours", "reminders")
 SKILL_DIRS = (Path(".claude") / "skills", Path(".agents") / "skills")
@@ -168,11 +175,11 @@ def read_organization(clone, employee):
                 problems.append(f"{name} at the repository root is missing: shared/AGENTS.md does not reach "
                                 f"{'Codex' if name == 'AGENTS.md' else 'Claude Code'}")
     for key in sorted(set(config) - EMPLOYEE_FIELDS):
-        problems.append(f"employee.yml {key}: unknown field, not used")
+        problems.append(Notice(f"employee.yml {key}: unknown field, not used"))
     passport_file = root / "passport.yml"
     passport = load_yaml(passport_file) if passport_file.is_file() else {}
     for key in sorted(set(passport) - PASSPORT_FIELDS):
-        problems.append(f"passport.yml {key}: unknown field, not used")
+        problems.append(Notice(f"passport.yml {key}: unknown field, not used"))
     config = {**config, **{k: v for k, v in passport.items() if k in PASSPORT_FIELDS}}
     if config.get("state", "active") not in PASSPORT_STATES:
         problems.append(f"passport state {config.get('state')}: one of {', '.join(PASSPORT_STATES)}")

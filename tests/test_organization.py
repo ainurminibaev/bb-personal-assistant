@@ -113,11 +113,19 @@ class Organization(unittest.TestCase):
         org, config, problems = organization.read_organization(clone, "alpha")
         self.assertFalse(any("employee.yml" in p and "unknown field" in p for p in problems))   # С94 fields are known
         self.assertTrue(any("passport.yml hobby" in p for p in problems))
+        self.assertTrue(all(isinstance(p, organization.Notice) for p in problems if "hobby" in p))   # С39: not a refusal
         self.assertEqual(config["position"], "ИИ-менеджер")          # the passport file wins
         self.assertEqual(config["duties"], ["встречи"])
         write(clone / "employees" / "alpha" / "passport.yml", "state: sleeping\n")
         _, _, problems = organization.read_organization(clone, "alpha")
         self.assertTrue(any("passport state sleeping" in p for p in problems))
+
+    def test_avatar_of_the_passport_is_known(self):
+        clone, _, _ = self.install("alpha")
+        write(clone / "employees" / "alpha" / "passport.yml", "name: Альфа\navatar: face.png\n")
+        _, config, problems = organization.read_organization(clone, "alpha")
+        self.assertFalse(any("avatar" in p for p in problems))
+        self.assertEqual(config["avatar"], "face.png")                # setup.py avatar_file reads it
 
     def test_one_default_leader_of_shared_chats(self):
         clone, _, _ = self.install("alpha")
