@@ -691,8 +691,12 @@ class OnlyOneLine(unittest.TestCase):
         code, installed = self.run_only("commitments")
         self.assertEqual((code, installed), (0, ["commitments"]))
 
-    def test_a_real_problem_still_refuses(self):
-        (self.workspace / "AGENTS.md").unlink()                       # the employee has no role
+    def test_remarks_about_the_organization_are_notes(self):
+        (self.workspace / "passport.yml").write_text("name: Альфа\nleads_chats: false\n")   # nobody leads chats
+        self.assertEqual(self.run_only("commitments"), (0, ["commitments"]))
+
+    def test_a_problem_of_the_tools_list_still_refuses(self):
+        (self.workspace / "employee.yml").write_text("kind: employee\ntools:\n  add: [no-such-tool]\n")
         with self.assertRaises(SystemExit) as refused:
             self.run_only("commitments")
-        self.assertIn("AGENTS.md is missing", str(refused.exception))
+        self.assertIn("no-such-tool is not in the platform list", str(refused.exception))

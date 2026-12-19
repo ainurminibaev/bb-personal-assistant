@@ -5,7 +5,7 @@
 - `deploy/agents/install-agent.sh update` brings a server's shared agents parts to the package version — the wrapper programs, the login units and the firewall — without touching agent accounts or their tools.
 - The login units are written from `login.env` on every run. The file watch unit is written only when a login file is named; an earlier unit without `PathChanged` (systemd's `bad-setting`) is rewritten or removed. Without `LOGIN_REFRESH` the mode of the service already in place is kept.
 - `setup.py tools install --only commitments` installs `vallis-commitments` into an existing installation.
-- An unknown field of an employee's description is a note, not a refusal, for `tools install --only`; the passport's `avatar` is a known field.
+- `tools install --only` into an employee's folder prints remarks about the organization's description (an unknown field, nobody leading shared chats) as notes instead of refusing, as the full setup does; problems of the tools lists still refuse. The passport's `avatar` is a known field.
 
 ## 0.4.30
 

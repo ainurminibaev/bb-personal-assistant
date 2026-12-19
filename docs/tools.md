@@ -223,7 +223,8 @@ python3 setup.py tools install --only persistent-browser --workspace /path/to/in
 
 `--only commitments` installs `vallis-commitments` the same way into an existing assistant or employee. With
 `--workspace` pointing at an employee's folder of the organization copy, a remark such as an unknown field of the
-description is printed as a note and does not stop the line; a real problem of the description still does.
+description or nobody leading shared chats, is printed as a note and does not stop the line, as in the full setup;
+a problem of the tools lists (a line that is not in tools.yml) still does.
 
 - **Memory.** One browser per installation account: a transient systemd service `vallis-browser-<uid>` with the
   same 1536 MiB ceiling as `vallis-web`, no swap. It starts on the first command and stops after 120 seconds

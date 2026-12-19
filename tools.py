@@ -1442,11 +1442,12 @@ def main(argv=None):
         decisions, more = select(registry, kind, description, employee)
         if args.only:
             selected, _, reason = decisions[args.only]
-            # Remarks that change nothing (an unknown field of the description) are shown, not refused (С39).
-            blocking = [p for p in problems + more if not isinstance(p, Notice)]
-            for note in problems + more:
-                if isinstance(note, Notice):
-                    print(f"note: {note}", file=sys.stderr)
+            # One line into an existing installation: remarks about the organization's description (layout, an
+            # unknown field, who leads shared chats) are shown, not refused — the full setup does not stop on them
+            # either (С39). Problems of the tools lists change what is installed and still refuse.
+            blocking = [p for p in more if not isinstance(p, Notice)]
+            for note in problems + [p for p in more if isinstance(p, Notice)]:
+                print(f"note: {note}", file=sys.stderr)
             if blocking:
                 raise SystemExit("; ".join(blocking))
             if not selected:
