@@ -17,6 +17,7 @@ import pwd
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -567,11 +568,32 @@ def flush(state_dir, send, now=None):
     return sent
 
 
+def held(path, locks_file="/proc/locks"):
+    """Whether someone holds a lock on this file — read from /proc/locks, without taking the lock: an installer
+    that tries its own lock with `flock -n` at that moment must not find it busy because of the observer."""
+    try:
+        inode = os.stat(path).st_ino
+        text = Path(locks_file).read_text()
+    except OSError:
+        return False
+    for line in text.splitlines():
+        fields = line.split()
+        device_inode = next((f for f in fields if f.count(":") == 2), "")
+        if device_inode.rsplit(":", 1)[-1] == str(inode):
+            return True
+    return False
+
+
 def run(config_dir=CONFIG_DIR, now=None, send=None, registry=None, lock=True):
-    """One pass over the server's installations. Returns the reports it queued."""
+    """One pass over the server's installations. Returns the reports it queued. While an installation or a release
+    holds one of the server's busyLocks, the pass is skipped: the observer does not read half-installed states."""
     server = json.loads((Path(config_dir) / "server.json").read_text(encoding="utf-8"))
     state_dir = Path(server.get("state", STATE_DIR))
     state_dir.mkdir(parents=True, exist_ok=True)
+    busy = [path for path in server.get("busyLocks") or [] if held(path)]
+    if busy:
+        print(f"skipped: busy {', '.join(busy)}", file=sys.stderr)
+        return []
     with open(state_dir / "lock", "w") as handle:
         if lock:
             try:

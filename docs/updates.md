@@ -67,6 +67,10 @@ containers, `/opt` (all of `/opt` with `wide` — the stand), free disk and memo
 `/var/lib/vallis-updates/outbox` and go to the mailbox in order; on a failure the pause doubles from 1 minute to
 6 hours. The last report of each installation stays in `last/`.
 
+While an installer or a release holds one of the server's `busyLocks` (`vallis-updates server --busy-lock FILE`),
+the pass is skipped: the observer reads `/proc/locks` and never takes that lock itself, so an installer's
+`flock -n` is not refused because of it.
+
 Row states: `match`, `behind` (with how many releases), `ahead`, `diverged`, `absent` (the line is selected, the
 installation lacks it), `unpinned`, `not-in-release`, `unknown`. Readiness codes (closed list): the channel codes
 above, `no-backup`, `stale-backup`, `config-refused`, `low-disk`, `low-memory`, `no-profile-account`.

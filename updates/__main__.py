@@ -55,7 +55,7 @@ def write_config(args):
     if args.command == "server":
         data = {"server": args.server, "organization": args.organization, "showcase": args.showcase,
                 "rootKey": args.root_key, "state": args.state, **({"local": args.local} if args.local else {}),
-                **({"wide": True} if args.wide else {}),
+                **({"wide": True} if args.wide else {}), **({"busyLocks": args.busy_lock} if args.busy_lock else {}),
                 **({"mailbox": {"url": args.mailbox, "keyFile": args.key_file}} if args.mailbox else {})}
         target = args.config_dir / "server.json"
     else:
@@ -194,6 +194,8 @@ def main(argv=None):
     srv.add_argument("--state", default=str(observe.STATE_DIR))
     srv.add_argument("--local", help="components-local.yml of the server")
     srv.add_argument("--wide", action="store_true", help="the stand: look at the whole server, not only the platform's space")
+    srv.add_argument("--busy-lock", action="append", default=[], metavar="FILE",
+                     help="a lock file of an installer or a release; while someone holds it, the pass is skipped")
 
     for name in ("summary", "daily"):
         cmd = sub.add_parser(name)

@@ -384,6 +384,28 @@ class Queue(unittest.TestCase):
             self.assertEqual([r["kind"] for r in sent], ["installation", "server"])
 
 
+class BusyServer(unittest.TestCase):
+    """While someone else installs on the server, the observer skips its pass and does not take their lock."""
+
+    def test_skips_while_a_lock_is_held_and_leaves_it_free(self):
+        import fcntl
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        lock = folder / "release.lock"
+        lock.write_text("")
+        (folder / "server.json").write_text(json.dumps({"server": "s1", "organization": "org", "showcase": str(folder),
+                                                       "rootKey": str(folder / "none"), "state": str(folder / "state"),
+                                                       "busyLocks": [str(lock)]}))
+        self.assertFalse(observe.held(lock))
+        with open(lock) as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            self.assertTrue(observe.held(lock))
+            self.assertEqual(observe.run(folder, send=lambda r: None), [])
+            self.assertFalse((folder / "state" / "last").exists())
+        self.assertFalse(observe.held(lock))
+        self.assertTrue(observe.run(folder, send=lambda r: None))     # free again: the server report is made
+
+
 class Command(unittest.TestCase):
     def test_release_check_command(self):
         done = subprocess.run([sys.executable, "-m", "updates", "check"], cwd=ROOT, text=True, capture_output=True)
