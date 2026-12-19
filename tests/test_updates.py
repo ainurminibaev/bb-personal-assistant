@@ -413,6 +413,15 @@ class FirstEmployee(unittest.TestCase):
         fact, _ = facts.probe("secrets-store", tool)
         self.assertEqual(fact, observe.release_value("secrets-store", tool))
 
+    def test_the_newest_cli_of_a_versioned_bb(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        for version in ("0.9.0", "0.52.0", "0.51.0"):
+            (folder / version).mkdir()
+            (folder / version / "bb").write_text("")
+        self.assertEqual(observe.newest(str(folder / "*" / "bb")), str(folder / "0.52.0" / "bb"))
+        self.assertEqual(observe.newest("bb"), "bb")
+
     def test_unit_templates_need_a_line(self):
         self.assertEqual(components.UNIT.findall("vallis-tg@.service, bb-agents.service; vallis-tg@worker.socket"),
                          ["vallis-tg@.service", "bb-agents.service"])

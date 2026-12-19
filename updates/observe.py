@@ -72,6 +72,15 @@ def profiles(config_dir=CONFIG_DIR):
 
 # --- running probes as the installation's account -------------------------------------------------------------
 
+def newest(part):
+    """A glob in bbCommand (the CLI of a BB that keeps one folder per app version): the highest version that exists."""
+    if not any(c in part for c in "*?["):
+        return part
+    found = [str(p) for p in Path("/").glob(part.lstrip("/"))]
+    key = lambda path: [int(n) if n.isdigit() else n for n in re.split(r"(\d+)", path)]
+    return max(found, key=key) if found else part
+
+
 class Runner:
     """Commands as the installation's account with the PATH its BB service has; never through a shell."""
 
@@ -106,7 +115,7 @@ class Runner:
         return None
 
     def bb(self, *args):
-        command = self.profile.get("bbCommand") or ["bb"]
+        command = [newest(part) for part in (self.profile.get("bbCommand") or ["bb"])]
         done = self.run(*command, *args, "--json", timeout=60)
         if done.returncode:
             raise RuntimeError(f"bb {' '.join(args)}: exit {done.returncode}")
