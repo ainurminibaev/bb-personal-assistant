@@ -399,6 +399,20 @@ class FirstEmployee(unittest.TestCase):
         self.assertEqual(observe.platform_file(folder / "*-activate")[0], "разные")
         self.assertEqual(observe.platform_file(folder / "none-*")[0], None)
 
+    def test_an_account_command_is_found_where_the_agents_find_it(self):
+        import getpass
+        import os
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / "node" / "bin").mkdir(parents=True)
+        (folder / "node" / "bin" / "vallis-secret").write_text((ROOT / "deploy" / "vallis-secret").read_text())
+        profile = {"account": getpass.getuser(), "runtimeDir": str(folder)}
+        facts = observe.Facts.__new__(observe.Facts)
+        facts.profile, facts.runner, facts.plugins = profile, observe.Runner(profile), {}
+        tool = tools.load(described=True)["secrets-store"]
+        fact, _ = facts.probe("secrets-store", tool)
+        self.assertEqual(fact, observe.release_value("secrets-store", tool))
+
     def test_unit_templates_need_a_line(self):
         self.assertEqual(components.UNIT.findall("vallis-tg@.service, bb-agents.service; vallis-tg@worker.socket"),
                          ["vallis-tg@.service", "bb-agents.service"])

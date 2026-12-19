@@ -205,7 +205,13 @@ class Facts:
                 return str(check[-1]), ""
             return "?", "its own check fails"
         if probe.startswith("platform-file:"):
-            return platform_file(expand(tool.get("where", ""), self.profile, self.runner))
+            installed = expand(tool.get("where", ""), self.profile, self.runner)
+            if tool.get("scope") == "account" and not installed.is_file():
+                # the installer puts an account's command where its agents find it: ~/.local/bin when that is on the
+                # PATH, else the folder of node (tools.user_bin_dir) — look it up the way the agents do
+                found = self.runner.which(installed.name)
+                installed = Path(found) if found else installed
+            return platform_file(installed)
         if probe == "platform":
             return self.platform_version(), "comes with the platform plugin"
         if probe == "skill":
