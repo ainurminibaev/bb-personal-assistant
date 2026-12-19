@@ -205,10 +205,7 @@ class Facts:
                 return str(check[-1]), ""
             return "?", "its own check fails"
         if probe.startswith("platform-file:"):
-            installed = expand(tool.get("where", ""), self.profile, self.runner)
-            if not installed.is_file():
-                return None, ""
-            return _sha(installed), ""
+            return platform_file(expand(tool.get("where", ""), self.profile, self.runner))
         if probe == "platform":
             return self.platform_version(), "comes with the platform plugin"
         if probe == "skill":
@@ -279,11 +276,24 @@ class Facts:
                 return None, ""
             return time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(max(times))), f"age {int((time.time() - max(times)) / 3600)} h"
         if probe.startswith("git:"):
+            # as the installation's account: git refuses a repository of another owner («dubious ownership»)
             folder = expand(probe.removeprefix("git:"), self.profile, self.runner)
-            done = subprocess.run(["git", "-C", str(folder), "rev-parse", "--short=12", "HEAD"], text=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            return (done.stdout.strip() or None), ""
+            done = self.runner.run("git", "-C", str(folder), "rev-parse", "--short=12", "HEAD")
+            return ((done.stdout.strip() if done.returncode == 0 else "") or None), ""
         return "?", f"no probe {probe}"
+
+
+def platform_file(installed):
+    """(fact, note) of a platform file installed as a copy: its hash; a glob (one copy per BB service) — the hash when
+    all copies are the same, else «разные»."""
+    text = str(installed)
+    paths = sorted(Path("/").glob(text.lstrip("/"))) if any(c in text for c in "*?[") else [installed]
+    hashes = sorted({_sha(p) for p in paths if p.is_file()})
+    if not hashes:
+        return None, ""
+    if len(hashes) == 1:
+        return hashes[0], (f"{len(paths)} copies" if len(paths) > 1 else "")
+    return "разные", "copies differ: " + ", ".join(hashes)
 
 
 def release_value(name, tool, package=components.PACKAGE):
@@ -462,7 +472,8 @@ def inventory_account(profile, runner, facts):
             found["plugins"].append(plugin_id)
     for folder in (runner.home / ".local" / "bin", runner.runtime / "node" / "bin"):
         if folder.is_dir():
-            found["programs"] += [p.name for p in folder.iterdir() if not p.name.startswith(".")]
+            found["programs"] += [p.name for p in folder.iterdir()
+                                  if not p.name.startswith((".", "__")) and not p.is_dir()]
     workspace = Path(profile.get("workspace") or "/nonexistent")
     try:
         found["mcp"] += list((json.loads((workspace / ".mcp.json").read_text()).get("mcpServers") or {}))

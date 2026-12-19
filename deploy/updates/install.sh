@@ -42,7 +42,8 @@ cp -r "$HERE/updates" "$new/updates"
 cp "$HERE/tools.py" "$HERE/tools.yml" "$HERE/organization.py" "$HERE/web_reading.py" "$new/"
 mkdir -p "$new/deploy" && cp -r "$HERE/deploy/." "$new/deploy/"
 find "$new" -name __pycache__ -prune -exec rm -rf {} +
-git -C "$HERE" rev-parse --short=12 HEAD > "$new/REVISION" 2>/dev/null || echo unknown > "$new/REVISION"
+git -C "$HERE" rev-parse --short=12 HEAD > "$new/REVISION" 2>/dev/null || cp "$HERE/REVISION" "$new/REVISION" 2>/dev/null \
+  || echo unknown > "$new/REVISION"   # from an archive: the sender writes REVISION next to the code
 chmod -R go-w "$new"; chmod 755 "$new"
 rm -rf "$OPT.old"; [ -d "$OPT" ] && mv "$OPT" "$OPT.old"
 mv "$new" "$OPT"; rm -rf "$OPT.old"

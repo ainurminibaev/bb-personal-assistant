@@ -384,6 +384,26 @@ class Queue(unittest.TestCase):
             self.assertEqual([r["kind"] for r in sent], ["installation", "server"])
 
 
+class FirstEmployee(unittest.TestCase):
+    """What the first observation on a working server showed (19.12): a copy per BB service, a cache folder among the
+    programs, unit templates kept outside deploy/."""
+
+    def test_a_copy_per_service_is_one_fact(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        for uid in ("991", "999"):
+            (folder / f"{uid}-activate").write_text("rules\n")
+        fact, note = observe.platform_file(folder / "*-activate")
+        self.assertEqual((fact, note), (observe._sha(folder / "991-activate"), "2 copies"))
+        (folder / "999-activate").write_text("older rules\n")
+        self.assertEqual(observe.platform_file(folder / "*-activate")[0], "разные")
+        self.assertEqual(observe.platform_file(folder / "none-*")[0], None)
+
+    def test_unit_templates_need_a_line(self):
+        self.assertEqual(components.UNIT.findall("vallis-tg@.service, bb-agents.service; vallis-tg@worker.socket"),
+                         ["vallis-tg@.service", "bb-agents.service"])
+
+
 class BusyServer(unittest.TestCase):
     """While someone else installs on the server, the observer skips its pass and does not take their lock."""
 

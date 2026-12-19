@@ -383,6 +383,7 @@ tools:
     probe: service
     update: script:deploy/telegram-integration/install.py
     names: [vallis-tg-status]
+    units: [vallis-tg@.service, vallis-tg@.socket, vallis-tg.service, vallis-tg.socket]   # telegram-account/systemd; без @ — прежняя одиночная установка
     rollback: none
     approval: admin
     kind: service
@@ -390,6 +391,23 @@ tools:
     check_status: [/usr/local/bin/vallis-tg-status, --json]
     install: настройте HTTPS-адрес и ключи приложения Telegram по docs/install.md, затем запустите setup.py telegram-integration
     installs: [assistant, employee]
+
+  private-history:
+    what: Закрытая история Telegram владельца для помощника — служба personal-agent-history (telegram-account/PRIVATE-HISTORY.md)
+    kind: service
+    default: false
+    installs: [assistant]
+    scope: server
+    check_units: [personal-agent-history.socket]
+    units: [personal-agent-history.socket, personal-agent-history@.service]
+    names: [personal-agent-history, pa-history]
+    where: /opt/personal-agent-history
+    latest: platform
+    probe: service
+    update: manual
+    rollback: none
+    approval: admin
+    install: ставит администратор сервера вручную по telegram-account/PRIVATE-HISTORY.md
 
   # --- Описываются, ставит не этот установщик (С134) ------------------------------------------------------------
 
@@ -612,7 +630,7 @@ tools:
     check_commands: [/usr/sbin/nft]
     installs: [assistant, employee, agents]
     scope: server
-    where: правила nftables, /etc/systemd/system/*.d/bb-service-shell.conf
+    where: /etc/vallis-bb-isolation/*-activate         # копия deploy/bb-isolation.sh на каждую службу BB; правила nftables
     latest: platform
     probe: platform-file:deploy/bb-isolation.sh
     update: script:deploy/bb-isolation.sh
@@ -626,7 +644,8 @@ tools:
     units: [bb-agents.service, bb-agents-login.service]
     installs: [agents]
     scope: server
-    where: /opt/bb-agents
+    where: /usr/local/lib/bb-agents/firewall.sh        # и BB агентов в /opt/bb-agents
+    names: [bb-agents]
     latest: platform
     probe: platform-file:deploy/agents/firewall.sh
     update: script:deploy/agents/install-agent.sh

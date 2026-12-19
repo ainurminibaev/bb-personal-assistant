@@ -25,7 +25,7 @@ DEFAULT_PROBE = {"plugin": "bb-plugin", "npm": "npm", "cli": "cli", "skill": "sk
 # Install scripts of the platform: each must be the `update` of some line (a new script without a line is refused).
 INSTALL_SCRIPTS = ("deploy/**/install.sh", "deploy/**/install.py", "deploy/server-setup.sh", "deploy/telegram-local.sh",
                    "deploy/bb-isolation.sh", "deploy/agents/install-agent.sh")
-UNIT = re.compile(r"\b((?:bb|vallis)-[a-z0-9-]+\.(?:service|socket|timer))\b")
+UNIT = re.compile(r"\b((?:bb|vallis)-[a-z0-9-]+@?\.(?:service|socket|timer))(?![\w-])")
 PLACED = re.compile(r"(/usr/local/bin/[A-Za-z0-9_.-]+|/opt/[A-Za-z0-9_.-]+)")
 HOW_TO_FIX = "добавьте строку или отметьте как личное в components-local.yml"
 
@@ -150,13 +150,17 @@ def static_check(root=PACKAGE, registry=None):
     text = " ".join(_line_text(t) for t in registry.values())
     sources = [p for p in (root / "deploy").rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     sources += [root / "setup.py", root / "tools.py"]
+    # unit files kept anywhere in the package (outside tests) are installed by some script: their names need a line
+    sources += [p for pattern in ("*.service", "*.socket", "*.timer") for p in root.rglob(pattern)
+                if "tests" not in p.relative_to(root).parts and ".git" not in p.parts]
     seen = set()
     for source in sources:
         try:
             content = source.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        for found in UNIT.findall(content) + PLACED.findall(content):
+        own = [source.name] if source.suffix in (".service", ".socket", ".timer") and UNIT.fullmatch(source.name) else []
+        for found in own + UNIT.findall(content) + PLACED.findall(content):
             if found in seen:
                 continue
             seen.add(found)
