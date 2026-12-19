@@ -35,7 +35,7 @@ RETRIES, RETRY_PAUSE = 3, 20
 # A whole-account pass makes many requests; a short FLOOD_WAIT is waited out in full (the account's guard has
 # logged it and lets nothing out meanwhile), then the same request goes once more. A long wait, or more waiting
 # than the budget per run, ends the run with FLOOD_WAIT as before.
-FLOOD_PAUSE_MAX, FLOOD_BUDGET = 60, 300
+FLOOD_PAUSE_MAX, FLOOD_BUDGET = 60, 600  # the owner's hourly pass already spends ~4 min in such waits
 _waited: contextvars.ContextVar[list[int]] = contextvars.ContextVar("flood_waited")
 
 
