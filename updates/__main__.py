@@ -13,6 +13,9 @@
     vallis-updates mailbox register --url URL --key-file FILE --id ID --name N --ring R [--server S] [--out FILE]
     vallis-updates summary (--url URL --key-file FILE | --db FILE) [--line | --json | --detail NAME]
     vallis-updates daily (--url URL --key-file FILE | --db FILE) -- COMMAND …   the daily line to the administrator
+    vallis-updates profile --name N --id ID --organization O --role R --ring R --account A [--workspace DIR] …
+                                                           write /etc/vallis/updates/<name>.json (the installer; root)
+    vallis-updates server --server ID --organization O --showcase URL --root-key FILE [--mailbox URL --key-file F]
 
 Nothing here installs or updates a component. Format and meaning: docs/updates.md.
 """
@@ -44,6 +47,41 @@ def zero_release(report, number=0, now=None):
     return ch.check_release({"format": ch.FORMAT, "number": number, "created": int(time.time() if now is None else now),
                              "platform": str(report.get("platform") or "0"), "components": parts, "class": "fix",
                              "data": "none", "order": order})
+
+
+def write_config(args):
+    """The installer's step: one installation profile or the server file, checked before it is written (0640)."""
+    args.config_dir.mkdir(parents=True, exist_ok=True)
+    if args.command == "server":
+        data = {"server": args.server, "organization": args.organization, "showcase": args.showcase,
+                "rootKey": args.root_key, "state": args.state, **({"local": args.local} if args.local else {}),
+                **({"wide": True} if args.wide else {}),
+                **({"mailbox": {"url": args.mailbox, "keyFile": args.key_file}} if args.mailbox else {})}
+        target = args.config_dir / "server.json"
+    else:
+        data = {"format": observe.FORMAT, "id": args.id, "name": args.name, "organization": args.organization,
+                "role": args.role, "ring": args.ring, "mode": args.mode, "account": args.account,
+                "timezone": args.timezone, "window": args.window}
+        optional = {"kind": args.kind, "workspace": args.workspace, "dataDir": args.data_dir,
+                    "runtimeDir": args.runtime_dir, "bbCommand": args.bb_command, "backupStamp": args.backup_stamp,
+                    "mailboxKeyFile": args.mailbox_key_file,
+                    "bbEnv": dict(e.split("=", 1) for e in args.bb_env) or None}
+        data.update({k: v for k, v in optional.items() if v})
+        if not ch.ID.match(args.name) or args.name == "server":
+            raise SystemExit("--name: lower-case letters, digits and dashes; not «server»")
+        target = args.config_dir / f"{args.name}.json"
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    temporary.chmod(0o640)
+    if args.command == "profile":
+        try:
+            observe.load_profile(temporary)
+        except ValueError as error:
+            temporary.unlink()
+            raise SystemExit(str(error).replace(temporary.name, target.name)) from None
+    temporary.replace(target)
+    print(f"written {target}")
+    return 0
 
 
 def _fleet(args):
@@ -129,6 +167,33 @@ def main(argv=None):
     rem.add_argument("--url", required=True)
     rem.add_argument("--key-file", type=Path, required=True)
     rem.add_argument("--id", required=True)
+
+    prof = sub.add_parser("profile")
+    prof.add_argument("--config-dir", type=Path, default=observe.CONFIG_DIR)
+    for field in ("name", "id", "organization", "role", "ring", "account"):
+        prof.add_argument(f"--{field}", required=True)
+    prof.add_argument("--mode", default="observe", choices=observe.MODES)
+    prof.add_argument("--kind")
+    prof.add_argument("--timezone", default="UTC")
+    prof.add_argument("--window", default="03:00-05:00")
+    prof.add_argument("--workspace")
+    prof.add_argument("--data-dir")
+    prof.add_argument("--runtime-dir")
+    prof.add_argument("--bb-command", nargs="+")
+    prof.add_argument("--bb-env", action="append", default=[], metavar="VAR=VALUE")
+    prof.add_argument("--backup-stamp")
+    prof.add_argument("--mailbox-key-file")
+    srv = sub.add_parser("server")
+    srv.add_argument("--config-dir", type=Path, default=observe.CONFIG_DIR)
+    srv.add_argument("--server", required=True)
+    srv.add_argument("--organization", required=True)
+    srv.add_argument("--showcase", required=True)
+    srv.add_argument("--root-key", required=True, help="the root public key file")
+    srv.add_argument("--mailbox")
+    srv.add_argument("--key-file", help="the server's key for the mailbox")
+    srv.add_argument("--state", default=str(observe.STATE_DIR))
+    srv.add_argument("--local", help="components-local.yml of the server")
+    srv.add_argument("--wide", action="store_true", help="the stand: look at the whole server, not only the platform's space")
 
     for name in ("summary", "daily"):
         cmd = sub.add_parser(name)
@@ -219,6 +284,8 @@ def main(argv=None):
             return 0
         print(mailbox.request(args.url, key, "/v1/installations/remove", {"id": args.id}))
         return 0
+    if args.command in ("profile", "server"):
+        return write_config(args)
     installs, reports, servers, now = _fleet(args)
     data = summary.build(installs, reports, servers, now)
     if args.command == "daily":

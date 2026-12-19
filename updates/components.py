@@ -80,7 +80,11 @@ def check_line(name, tool, root=PACKAGE):
         bad("source", "— плагин платформы из папки не видит новых версий; нужен git-источник с меткой")
     if tool.get("pinned", True) is not False:
         if tool.get("kind") == "plugin" and not (source.startswith("builtin:") or "@" in source):
-            bad("source", "— нет закрепления версии (@semver:… или @метка)")
+            bad("source", "— нет закрепления версии (@semver:…)")
+        ref = source.rsplit("@", 1)[1] if source.startswith("git:") and "@" in source.split("://", 1)[-1] else ""
+        if ref and not re.match(r"(semver:|[\^~<>=*]|\d)", ref):
+            bad("source", "— точная метка: BB такой плагин потом не обновляет (проба 0.2-4); нужен диапазон, "
+                          "для одной версии — @semver:X.Y.Z")
         if tool.get("kind") in ("npm", "container") and not tool.get("version"):
             bad("version", "— закреплённая строка без версии")
     if tool.get("kind") == "backup" and not isinstance(tool.get("max_age_hours"), (int, float)):

@@ -492,7 +492,8 @@ tools:
   tool-catalog:
     what: Каталог инструментов — найти, описать и вызвать инструмент любого хоста BB
     kind: plugin
-    source: git:https://github.com/ainurminibaev/bb-tool-catalog.git@semver:^0.4.0
+    source: git:ssh://git@github.com/ainurminibaev/bb-tool-catalog.git@semver:^0.4.0
+    login: ключ на чтение этого репозитория на сервере (deploy key, без записи; репозиторий закрытый — решение 19.12)
     installs: [assistant, employee]
     scope: account
     where: <data>/plugins/tool-catalog

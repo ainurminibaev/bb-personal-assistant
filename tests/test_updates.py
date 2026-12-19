@@ -393,3 +393,111 @@ class Command(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+FAKE_BB = r'''#!/usr/bin/env python3
+import json, sys
+args = [a for a in sys.argv[1:] if a != "--json"]
+if args[:2] == ["plugin", "list"]:
+    print(json.dumps({"plugins": [
+        {"id": "telegram-projects", "version": "0.9.92", "enabled": True, "source": "git:https://example.invalid/bridge.git@semver:^0.9.1"},
+        {"id": "personal-assistant", "version": "0.4.26", "enabled": True, "source": "path:/srv/platform"},
+        {"id": "vallis-browser", "version": "0.1.0", "enabled": True, "source": "path:/tmp/vallis-browser"},
+        {"id": "codex-hook-trust", "version": "0.1.0", "enabled": True, "source": "git:https://example.invalid/x.git@^0.1.0"},
+        {"id": "browser-automation", "version": "0.1.1", "enabled": True, "source": "builtin:browser-automation"}]}))
+elif args[:2] == ["updates", "status"]:
+    print(json.dumps({"app": {"currentVersion": "0.52.0"}}))
+else:
+    sys.exit(2)
+'''
+
+
+@unittest.skipUnless(HAS_SSH_KEYGEN, "ssh-keygen is needed for signatures")
+class ExecutorPass(unittest.TestCase):
+    """One pass of the executor over a stand-in installation: facts, comparison with the ring's release, outside the
+    list, readiness, the server report, the queue — and the summary built from what the mailbox received."""
+
+    def test_one_pass(self):
+        import getpass
+        import os
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        showcase, etc, state = folder / "showcase", folder / "etc", folder / "state"
+        root_public = ch.keygen(folder / "root", "root")
+        (folder / "root.pub.line").write_text(root_public)
+        ch.keygen(folder / "center", "center")
+        ch.publish_keys(showcase, folder / "root", {"c1": (folder / "center.pub").read_text()}, 1)
+        ch.publish_release(showcase, folder / "center", {
+            "format": 1, "number": 0, "created": 1, "platform": "0.4.26", "class": "fix", "data": "none",
+            "components": {"personal-assistant": {"version": "0.4.26"}, "telegram-projects": {"version": "0.9.93"},
+                           "codex-cli": {"version": "0.177.3"}}, "order": ["codex-cli"]})
+        now = 1_800_000_000
+        ch.publish_channel(showcase, folder / "center", ch.make_channel("canary", 1, 0, now=now))
+        runtime = folder / "runtime"
+        (runtime / "node" / "bin").mkdir(parents=True)
+        codex = runtime / "node" / "bin" / "codex"
+        codex.write_text("#!/bin/sh\necho codex-cli 0.177.3\n")
+        codex.chmod(0o755)
+        fake = folder / "fake-bb"
+        fake.write_text(FAKE_BB)
+        fake.chmod(0o755)
+        workspace = folder / "employees" / "kit"
+        workspace.mkdir(parents=True)
+        (folder / "organization.yml").write_text("name: Test\nemployees: [kit]\n")
+        (workspace / "employee.yml").write_text("bot: kit_bot\nmood: calm\n")
+        (workspace / "local").mkdir()
+        (workspace / "local" / "components-local.yml").write_text(
+            "local:\n  - name: codex-hook-trust\n    why: поставлен руками, решение владельца ждёт\n")
+        etc.mkdir()
+        (etc / "server.json").write_text(json.dumps({"server": "s1", "organization": "org", "showcase": str(showcase),
+                                                    "rootKey": str(folder / "root.pub.line"), "state": str(state)}))
+        (etc / "kit.json").write_text(json.dumps({
+            "format": 1, "id": "i-kit", "name": "kit", "organization": "org", "role": "employee", "ring": "canary",
+            "mode": "observe", "account": getpass.getuser(), "workspace": str(workspace), "runtimeDir": str(runtime),
+            "bbCommand": [sys.executable, str(fake)]}))
+        (etc / "off.json").write_text(json.dumps({
+            "id": "i-off", "name": "off", "organization": "org", "role": "employee", "ring": "main", "mode": "off",
+            "account": getpass.getuser()}))
+        sent = []
+        reports = observe.run(etc, now=now + 30, send=sent.append)
+        self.assertEqual([r["kind"] for r in reports], ["installation", "server"])
+        kit = reports[0]
+        rows = {r["id"]: r for r in kit["components"]}
+        self.assertEqual(rows["personal-assistant"]["state"], "match")
+        self.assertIn("source is a folder", rows["personal-assistant"]["note"])
+        self.assertEqual(rows["telegram-projects"]["state"], "diverged")
+        self.assertEqual((rows["codex-cli"]["state"], rows["codex-cli"]["fact"]), ("match", "0.177.3"))
+        self.assertEqual((rows["bb-app"]["state"], rows["bb-app"]["fact"]), ("not-in-release", "0.52.0"))
+        self.assertEqual(rows["thread-cleanup"]["state"], "absent")
+        self.assertNotIn("claude-code", rows)                       # not for an employee
+        outside = {(o["name"], o["state"]) for o in kit["outside"]}
+        self.assertIn(("vallis-browser", "unlisted"), outside)
+        self.assertIn(("codex-hook-trust", "local"), outside)
+        self.assertNotIn("browser-automation", {o["name"] for o in kit["outside"]})
+        self.assertEqual(kit["release"], 0)
+        self.assertIn("no-backup", kit["ready"]["codes"])
+        self.assertEqual(kit["config"]["ok"], True)
+        self.assertEqual(kit["form"]["employee.yml"], ["bot", "mood"])
+        self.assertEqual([r["kind"] for r in sent], ["installation", "server"])
+        self.assertEqual(list((state / "outbox").glob("*.json")), [])
+        self.assertEqual(json.loads((state / "state.json").read_text())["generations"], {"canary": 1})
+        verify = subprocess.run([sys.executable, "-m", "updates", "verify", "--report", str(state / "last" / "i-kit.json")],
+                                cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(verify.returncode, 1)
+        self.assertIn("plugins: vallis-browser", verify.stdout)
+        self.assertIn("строка thread-cleanup есть в tools.yml, на установке её нет", verify.stdout)
+        # the mailbox takes them; the summary shows the installation with its differences
+        store = mailbox.Store(folder / "m.db", clock=lambda: now + 60)
+        key = store.register("org", "i-kit", "kit", "canary", "s1")
+        store.put(store.who(key), kit)
+        server_key = store.add_key("server", "org", "s1")
+        store.put(store.who(server_key), reports[1])
+        data = summary.build(*store.fleet("org"), now + 60)
+        self.assertEqual(data["installations"][0]["state"], "not-ready")
+        self.assertIn("plugins: vallis-browser", data["outside"])
+        self.assertIn("kit", summary.text(data))
+        # an older channel generation afterwards: the executor rejects it and reports why
+        ch.publish_channel(showcase, folder / "center", ch.make_channel("canary", 0, 0, now=now))
+        again = observe.run(etc, now=now + 90, send=sent.append)
+        self.assertEqual(again[0]["ready"]["codes"][0], "channel-generation")
+        self.assertIsNone(again[0]["release"])

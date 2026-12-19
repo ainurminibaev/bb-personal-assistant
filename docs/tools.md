@@ -52,6 +52,20 @@ tools:
 - `setting` — what has to be configured after installation (`env` variable or `file` in the installation's closed
   folder); without it the line is `needs_setup`.
 
+**Everything the platform puts on a server has a line (С134).** Lines of the kinds `bb`, `agent-cli`, `runtime`,
+`container`, `backup`, `apt`, `description` and `config` are only described: BB, the server setup or a script of
+`deploy/` installs them, the installer above never sees them (`tools.load()` leaves them out;
+`tools.load(described=True)` gives the whole list). Every line also says how it is updated — `scope`, `latest`,
+`probe`, `update`, `rollback`, `approval` (and `pinned: false` for system packages); the meaning of each field is at
+the top of `tools.yml`. `python3 -m updates check` is the release check: a line without these fields, a plugin folder,
+an install script, an executable of `deploy/`, a service unit or a program put into `/usr/local/bin` or `/opt` that no
+line names — the release is refused, with the reason. A platform plugin from a folder (`path:`) or pinned to an exact
+tag is refused too: BB does not update either. The update center that reads these fields — `docs/updates.md`.
+
+`tools.py check-config [--workspace DIR] [--json]` reads the installation's settings with this version and says what
+it would refuse, changing nothing; a field this version does not know is a warning, not a refusal (the installer goes
+on). `tools.py check-form --form FILE` does the same from the settings form of an update report (names only).
+
 ## Organization and employee
 
 ```yaml

@@ -170,8 +170,9 @@ class Facts:
             return str(plugin.get("version") or "?"), note
         if probe == "bb-app":
             try:
-                status = self.runner.bb("updates", "status")
-                version = ((status.get("app") or status).get("current") or {}).get("version")
+                status = self.runner.bb("updates", "status")   # probe 0.2-1: the server's version, not `bb --version`
+                version = (status.get("app") or {}).get("currentVersion") or \
+                    ((status.get("appUpdate") or {}).get("current") or {}).get("version")
                 if version:
                     return str(version), ""
             except (RuntimeError, ValueError, AttributeError, TypeError):
@@ -552,12 +553,16 @@ def run(config_dir=CONFIG_DIR, now=None, send=None, registry=None, lock=True):
     server = json.loads((Path(config_dir) / "server.json").read_text(encoding="utf-8"))
     state_dir = Path(server.get("state", STATE_DIR))
     state_dir.mkdir(parents=True, exist_ok=True)
-    handle = open(state_dir / "lock", "w")
-    if lock:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return []
+    with open(state_dir / "lock", "w") as handle:
+        if lock:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return []
+        return _pass(server, state_dir, config_dir, now, send, registry)
+
+
+def _pass(server, state_dir, config_dir, now, send, registry):
     now = time.time() if now is None else now
     registry = registry or components.load()
     state = _load_json(state_dir / "state.json", {})
@@ -579,9 +584,20 @@ def run(config_dir=CONFIG_DIR, now=None, send=None, registry=None, lock=True):
             report = {"format": FORMAT, "kind": "installation", "installation": profile["id"], "name": profile["name"],
                       "organization": profile["organization"], "server": server["server"], "ring": profile["ring"],
                       "at": int(now), "ready": {"ok": False, "codes": ["no-profile-account"]}, "components": []}
-        if "clock" not in report["ready"]["codes"] and ntp_synchronized() is False:
-            report["ready"]["codes"].append("clock")
-            report["ready"]["ok"] = False
+        codes = report["ready"]["codes"]
+        if "clock" not in codes and ntp_synchronized() is False:
+            codes.append("clock")
+        folder = Path(profile.get("dataDir") or "/")
+        try:
+            if shutil.disk_usage(folder if folder.exists() else "/").free < MIN_DISK_GB * 2**30:
+                codes.append("low-disk")
+        except OSError:
+            pass
+        memory = _memory_mb()
+        if memory is not None and memory < MIN_MEMORY_MB:
+            codes.append("low-memory")
+        report["ready"]["codes"] = sorted(set(codes), key=READY_CODES.index)
+        report["ready"]["ok"] = not report["ready"]["codes"]
         enqueue(state_dir, report)
         reports.append(report)
     srv = server_report(server, registry, now, server_local)
