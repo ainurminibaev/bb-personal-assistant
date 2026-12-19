@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
 /**
@@ -11,14 +10,14 @@ import { randomBytes } from "node:crypto";
  * dates. Docs: ai_agents docs/tasks/people-messages.md.
  */
 
-export const POLL_MS = 30_000;          // one read of each live subscription
+export const POLL_MS = 30_000;          // one look at each live subscription: a local call, nothing goes to Telegram
 export const QUIET_MS = 25_000;         // a batch closes when the person has written nothing this long…
 export const CAP_MS = 180_000;          // …or this long after its first message, if they keep writing
 export const MAX_LIFE_MS = 14 * 86_400_000;
 export const FAILURES_TO_STOP = 20;     // ~10 minutes of reads failing for a reason that may pass
-const READ_LIMIT = 50;
 
-export type WatchSource = "telegram" | "command";
+/** Where the chats are read: «Мой Telegram», one connection per account (the service holds it, С29). */
+export type WatchSource = "telegram";
 
 export interface Watch {
   id: string;
@@ -58,13 +57,20 @@ export type ReadResult =
   | { ok: true; title?: string; messages: WatchMessage[] }
   | { ok: false; code: string; message: string; fatal: boolean };
 
+type Target = Pick<Watch, "source" | "mode" | "chat" | "topic" | "creator" | "seen">;
+
 export interface WatchReader {
-  read(w: Pick<Watch, "source" | "mode" | "chat" | "topic" | "creator">, limit: number): Promise<ReadResult>;
-  download(w: Pick<Watch, "source" | "mode" | "chat" | "topic" | "creator">, messageId: number): Promise<{ ok: true; path: string } | { ok: false; message: string }>;
+  /** New messages after `seen`, from the service's memory (events of its one connection): no request to Telegram. */
+  poll(w: Target): Promise<ReadResult>;
+  /** The chat's history for `watch read`: one request, made when the thread reads. */
+  history(w: Target, limit: number): Promise<ReadResult>;
+  download(w: Target, messageId: number): Promise<{ ok: true; path: string } | { ok: false; message: string }>;
 }
 
 /** Service refusals that will not pass by themselves: the subscription ends at once and says why. */
-const FATAL = new Set(["chat_access_denied", "not_connected", "session_revoked", "personal_dm_only", "caller_not_bound", "invalid_chat_id", "reader_missing"]);
+const FATAL = new Set(["chat_access_denied", "not_connected", "session_revoked", "personal_dm_only", "caller_not_bound", "invalid_chat_id"]);
+/** Telegram asked the account to wait: the subscription keeps waiting too, without counting it as a failure. */
+export const isFloodWait = (code: string) => code === "flood_wait";
 export const isFatal = (code: string) => FATAL.has(code);
 
 export function newId(): string {
@@ -153,64 +159,44 @@ export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number
   return [`Переписка «${w.title}» после сообщения №${w.after} (подписка ${w.id}):`, ...(rows.length ? rows : ["новых сообщений нет"])].join("\n");
 }
 
-/** The installation's own reading command (setting `watchReader`): `read` and `download`, JSON on stdout. */
-export function commandReader(path: () => string): Pick<WatchReader, "read" | "download"> {
-  const run = (args: string[]) => new Promise<unknown>((resolve, reject) => {
-    const cmd = path();
-    if (!cmd) return reject(Object.assign(new Error("no reading command is set for subscriptions"), { code: "reader_missing" }));
-    execFile(cmd, args, { timeout: 60_000, maxBuffer: 8 << 20 }, (err, stdout) => {
-      if (err) return reject(err);
-      try { resolve(JSON.parse(stdout)); } catch (e) { reject(e); }
-    });
-  });
-  return {
-    async read(w, limit) {
-      try {
-        const out = await run(["read", "--chat", String(w.chat), ...(w.topic ? ["--topic", String(w.topic)] : []), "--limit", String(limit)]) as
-          { title?: string; messages?: WatchMessage[]; error?: { code?: string; message?: string } };
-        if (out?.error) return { ok: false, code: out.error.code ?? "read_failed", message: out.error.message ?? "read failed", fatal: isFatal(out.error.code ?? "") };
-        return { ok: true, title: out?.title, messages: (out?.messages ?? []).map(m => ({ ...m, own: Boolean(m.own), text: String(m.text ?? "") })) };
-      } catch (e) {
-        const code = (e as { code?: unknown }).code === "reader_missing" ? "reader_missing" : "read_failed";
-        return { ok: false, code, message: (e as Error).message, fatal: isFatal(code) };
-      }
-    },
-    async download(w, messageId) {
-      try {
-        const out = await run(["download", "--chat", String(w.chat), "--message", String(messageId)]) as { path?: string; error?: { message?: string } };
-        return out?.path ? { ok: true, path: out.path } : { ok: false, message: out?.error?.message ?? "no file" };
-      } catch (e) { return { ok: false, message: (e as Error).message }; }
-    },
-  };
-}
-
 type ServiceMessage = { id: number; date?: string; sender_name?: string; text?: string; own?: boolean; attachment?: { filename?: string; size_bytes?: number } };
 type ServiceResult = { ok: true; result?: Record<string, unknown> } | { ok: false; error: { code?: string; message?: string } };
 
-/** «Мой Telegram» (С128): every read goes with the creator conversation's caller, resolved by the bridge each time. */
+const toMessages = (list: unknown): WatchMessage[] => ((list ?? []) as ServiceMessage[]).map(m => ({
+  id: m.id, date: m.date, sender: m.sender_name, text: String(m.text ?? ""), own: m.own === true,
+  ...(m.attachment ? { file: { name: m.attachment.filename || `файл ${m.id}`, size: m.attachment.size_bytes } } : {}),
+}));
+
+/**
+ * «Мой Telegram» (С128): every call goes with the creator conversation's caller, resolved by the bridge each time.
+ * `poll` asks the service's subscription hub (`watch_poll`): it answers from the events of the account's one
+ * connection; Telegram is asked only to fill a gap, every 5 minutes at most per chat, and never during FLOOD_WAIT.
+ */
 export function serviceReader(
   resolveCaller: (threadId: string) => Promise<unknown | null>,
   call: (caller: unknown, action: string, params: Record<string, unknown>) => Promise<ServiceResult>,
-): Pick<WatchReader, "read" | "download"> {
+): WatchReader {
+  const ask = async (w: Target, action: string, params: Record<string, unknown>): Promise<ServiceResult | ReadResult> => {
+    const caller = await resolveCaller(w.creator).catch(() => null);
+    if (!caller) return { ok: false, code: "caller_not_bound", message: "the conversation that made the subscription is no longer bound to Telegram", fatal: true };
+    const res = await call(caller, action, { mode: w.mode, ...params })
+      .catch(e => ({ ok: false as const, error: { code: "service_unavailable", message: (e as Error).message } }));
+    if (res.ok) return res;
+    const code = res.error?.code ?? "read_failed";
+    return { ok: false, code, message: res.error?.message ?? code, fatal: isFatal(code) };
+  };
   return {
-    async read(w, limit) {
-      const caller = await resolveCaller(w.creator).catch(() => null);
-      if (!caller) return { ok: false, code: "caller_not_bound", message: "the conversation that made the subscription is no longer bound to Telegram", fatal: true };
-      const res = await call(caller, "read_history", { mode: w.mode, chat_id: w.chat, ...(w.topic ? { topic_id: w.topic } : {}), limit })
-        .catch(e => ({ ok: false as const, error: { code: "service_unavailable", message: (e as Error).message } }));
-      if (!res.ok) {
-        const code = res.error?.code ?? "read_failed";
-        return { ok: false, code, message: res.error?.message ?? code, fatal: isFatal(code) };
-      }
-      const r = res.result ?? {};
-      return {
-        ok: true,
-        title: typeof r.chat_title === "string" ? r.chat_title : undefined,
-        messages: ((r.messages ?? []) as ServiceMessage[]).map(m => ({
-          id: m.id, date: m.date, sender: m.sender_name, text: String(m.text ?? ""), own: m.own === true,
-          ...(m.attachment ? { file: { name: m.attachment.filename || `файл ${m.id}`, size: m.attachment.size_bytes } } : {}),
-        })),
-      };
+    async poll(w) {
+      const res = await ask(w, "watch_poll", { chats: [{ chat_id: w.chat, ...(w.topic ? { topic_id: w.topic } : {}), after: w.seen }] });
+      if (!res.ok) return res as ReadResult;
+      const chat = ((res as { result?: { chats?: { chat_title?: string; messages?: unknown }[] } }).result?.chats ?? [])[0];
+      return { ok: true, title: typeof chat?.chat_title === "string" ? chat.chat_title : undefined, messages: toMessages(chat?.messages) };
+    },
+    async history(w, limit) {
+      const res = await ask(w, "read_history", { chat_id: w.chat, ...(w.topic ? { topic_id: w.topic } : {}), limit });
+      if (!res.ok) return res as ReadResult;
+      const r = (res as { result?: Record<string, unknown> }).result ?? {};
+      return { ok: true, title: typeof r.chat_title === "string" ? r.chat_title : undefined, messages: toMessages(r.messages) };
     },
     async download(w, messageId) {
       const caller = await resolveCaller(w.creator).catch(() => null);
@@ -223,4 +209,3 @@ export function serviceReader(
   };
 }
 
-export { READ_LIMIT };

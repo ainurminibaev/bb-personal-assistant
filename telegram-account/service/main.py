@@ -14,7 +14,9 @@ from .crypto_store import EncryptedConnectionStore, load_key_file
 from .operations_read import ReadOperations
 from .operations_write import WriteOperations
 from .permissions import PermissionManager
+from .shared_clients import SharedClients
 from .unix_server import TelegramIntegrationDispatcher, UnixSocketServer
+from .watch_hub import WatchHub
 from .wizard import WizardHttpServer, WizardManager
 
 
@@ -51,13 +53,19 @@ async def run_service() -> None:
     store = EncryptedConnectionStore(state_dir, key_path)
     audit = AuditLogger(state_dir / "audit.jsonl")
 
-    def client_factory(session_string: str) -> TelethonAdapter:
-        return TelethonAdapter(creds.api_id, creds.api_hash, session_string)
+    def new_client(session_string: str) -> TelethonAdapter:
+        # Every FLOOD_WAIT goes to the audit log once; the account's requests stop until it passes.
+        return TelethonAdapter(creds.api_id, creds.api_hash, session_string, on_flood=lambda seconds: audit.record(
+            actor_user_id=None, action="telegram", outcome="flood_wait", reason=f"{seconds}s"))
+
+    # One connection per account for every operation and for the subscriptions (С29); new logins stay separate.
+    clients = SharedClients(new_client)
+    client_factory = clients.factory
 
     wizard = WizardManager(
         store=store,
         audit=audit,
-        client_factory=client_factory,
+        client_factory=new_client,
         public_origin=public_origin,
     )
     permissions = PermissionManager(store=store, audit=audit, client_factory=client_factory)
@@ -73,6 +81,7 @@ async def run_service() -> None:
         client_factory=client_factory,
         reader=reader,
     )
+    watch_hub = WatchHub(audit=audit, reader=reader, clients=clients)
     dispatcher = TelegramIntegrationDispatcher(
         store=store,
         audit=audit,
@@ -81,13 +90,24 @@ async def run_service() -> None:
         permissions=permissions,
         reader=reader,
         writer=writer,
+        watch_hub=watch_hub,
     )
+
+    async def housekeeping() -> None:
+        # Chats nobody polled for a while stop being watched; an account with none gives its connection back.
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await watch_hub.expire()
+            except Exception:  # noqa: BLE001 — housekeeping never stops the service
+                audit.record(actor_user_id=None, action="watch_expire", outcome="error")
 
     unix_srv = UnixSocketServer(socket_path, _resolve_allowed_uids(), dispatcher)
     http_srv = WizardHttpServer(wizard, host=wizard_host, port=wizard_port)
     await http_srv.start()
     try:
         await unix_srv.start()
+        keeper = asyncio.create_task(housekeeping())
         try:
             stop_event = asyncio.Event()
             loop = asyncio.get_running_loop()
@@ -95,6 +115,7 @@ async def run_service() -> None:
                 loop.add_signal_handler(sig, stop_event.set)
             await stop_event.wait()
         finally:
+            keeper.cancel()
             await unix_srv.stop()
     finally:
         await http_srv.stop()

@@ -1,6 +1,6 @@
 import {
-  announced, describe, endText, FAILURES_TO_STOP, formatRead, newId, noticeText, parseUntil, READ_LIMIT, step,
-  type ReadResult, type Watch, type WatchReader, type WatchSource,
+  announced, describe, endText, FAILURES_TO_STOP, formatRead, isFloodWait, newId, noticeText, parseUntil, step,
+  type ReadResult, type Watch, type WatchReader,
 } from "./watch.ts";
 
 export const WATCH_USAGE = [
@@ -19,9 +19,7 @@ export interface WatchDeps {
   alive(threadId: string): Promise<boolean>;
   ancestors(threadId: string): Promise<string[]>;
   send(threadId: string, text: string): Promise<void>;
-  readers: Record<WatchSource, Pick<WatchReader, "read" | "download">>;
-  /** Which source reads the chats of this installation: the installation's own command when set, else «Мой Telegram». */
-  source(): WatchSource;
+  reader: WatchReader;
   /** The owner's coordinator conversation of this installation, if any. */
   ownerThread(): string | undefined;
   /** «Мой Telegram»: the conversation's Telegram caller (null — not bound to Telegram). */
@@ -47,7 +45,7 @@ export function watches(deps: WatchDeps) {
   const load = async () => (await deps.kv.get<Watch[]>(KEY)) ?? [];
   const save = (list: Watch[]) => deps.kv.set(KEY, list);
 
-  /** The owner's conversation or one of its subthreads: may use the installation's own reading of the owner's chats. */
+  /** The owner's conversation or one of its subthreads: sees and manages every subscription of the installation. */
   const ownerSide = async (threadId: string) => {
     const owner = deps.ownerThread();
     return Boolean(owner) && (threadId === owner || (await deps.ancestors(threadId).catch(() => [])).includes(owner!));
@@ -70,29 +68,20 @@ export function watches(deps: WatchDeps) {
     if (until === null) return { exitCode: 2, stderr: "Нужен --until: момент в будущем, не дальше 14 дней (2026-12-20T18:00, 2d, 36h)." };
 
     // Rights: the reading goes with the creator's rights; the subscription goes only to a thread the creator answers for.
-    const source = deps.source();
-    let ownerAuthority: boolean;
-    if (source === "command") {
-      if (!await ownerSide(threadId))
-        return { exitCode: 1, stderr: "Подписку на переписку владельца ставит его помощник: попроси его через `bb thread tell` (строка «Как связаться с владельцем»)." };
-      ownerAuthority = true;
-    } else {
-      const caller = await deps.callerOf(threadId).catch(() => null);
-      if (!caller) return { exitCode: 1, stderr: "Этот разговор не связан с Telegram: подписку ставит разговор, которому разрешено читать этот чат." };
-      ownerAuthority = caller.isOwner;
-    }
-    if (target !== threadId && !ownerAuthority && !(await deps.ancestors(target).catch(() => [])).includes(threadId))
+    const caller = await deps.callerOf(threadId).catch(() => null);
+    if (!caller) return { exitCode: 1, stderr: "Этот разговор не связан с Telegram: подписку ставит разговор, которому разрешено читать этот чат (тред проекта просит помощника)." };
+    if (target !== threadId && !caller.isOwner && !(await deps.ancestors(target).catch(() => [])).includes(threadId))
       return { exitCode: 1, stderr: "Подписать можно себя или свой подтред." };
     if (!await deps.alive(target)) return { exitCode: 1, stderr: `Тред ${target} не найден или в архиве.` };
 
     const probe: Watch = {
-      id: newId(), source, mode, chat, ...(topic ? { topic } : {}), title: flag(argv, "--title") ?? `чат ${chat}`,
+      id: newId(), source: "telegram", mode, chat, ...(topic ? { topic } : {}), title: flag(argv, "--title") ?? `чат ${chat}`,
       after: after ?? 0, seen: after ?? 0, thread: target, creator: threadId, until,
       ...(flag(argv, "--case") ? { caseId: flag(argv, "--case") } : {}),
       createdAt: now(), pending: [], answered: 0, files: 0, pendingFiles: 0, notices: 0, failures: 0,
     };
-    // The first read checks the right to read this chat now and fixes the window when --after is not given.
-    const first = await deps.readers[source].read(probe, 1);
+    // The first look checks the right to read this chat now and fixes the window when --after is not given.
+    const first = await deps.reader.poll(probe);
     if (!first.ok) return { exitCode: 1, stderr: `Читать этот чат нельзя: ${first.message} (${first.code}).` };
     const newest = first.messages.reduce((m, x) => Math.max(m, x.id), 0);
     const w: Watch = {
@@ -120,12 +109,12 @@ export function watches(deps: WatchDeps) {
   async function read(id: string | undefined, threadId: string): Promise<Result> {
     const w = (await load()).find(x => x.id === id);
     if (!w || !await mayTouch(w, threadId)) return { exitCode: 1, stderr: `Подписки ${id ?? ""} нет среди твоих.` };
-    const res = await deps.readers[w.source].read(w, 200);
+    const res = await deps.reader.history(w, 200);
     if (!res.ok) return { exitCode: 1, stderr: `Прочитать не удалось: ${res.message} (${res.code}).` };
     const files = new Map<number, string>();
     const problems: string[] = [];
     for (const m of res.messages.filter(x => x.id > w.after && x.file && !x.own).slice(-10)) {
-      const got = await deps.readers[w.source].download(w, m.id);
+      const got = await deps.reader.download(w, m.id);
       if (got.ok) files.set(m.id, got.path);
       else problems.push(`файл №${m.id} не скачан: ${got.message}`);
     }
@@ -155,8 +144,13 @@ export function watches(deps: WatchDeps) {
         done.set(w.id, null);
         continue;
       }
-      const res: ReadResult = await deps.readers[w.source].read(w, READ_LIMIT)
+      const res: ReadResult = await deps.reader.poll(w)
         .catch(e => ({ ok: false as const, code: "read_failed", message: (e as Error).message, fatal: false }));
+      if (!res.ok && isFloodWait(res.code)) {
+        // Telegram asked the account to wait: the service sends nothing until then; the subscription just waits.
+        done.set(w.id, { ...w, lastError: res.message });
+        continue;
+      }
       if (!res.ok) {
         const failures = w.failures + 1;
         if (res.fatal || failures >= FAILURES_TO_STOP) {

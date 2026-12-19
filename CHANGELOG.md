@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Messages to people from any thread (С109): the `people-messages` skill for every conversation; the owner-contact line names the assistant's Telegram and how to use it; the assistant gives a style card without samples of the chat and remarks on another thread's draft instead of rewriting it. `tg_account_*` and `telegram-integration` carry the same basics.
-- Subscriptions to an answer (С29): `bb personal-assistant watch add|list|cancel|read` and the background service `people-watch` — one message to the thread per batch of a person's answers, read with the creator's rights, a required deadline, no model turn per check. `read_history` of «Мой Telegram» marks messages written from the connected account (`own`). An installation that reads the owner's Telegram with its own tools sets `watchReader` ([docs/people-messages.md](docs/people-messages.md)).
+- Subscriptions to an answer (С29): `bb personal-assistant watch add|list|cancel|read` and the background service `people-watch` — one message to the thread per batch of a person's answers, read with the creator's rights, a required deadline, no model turn per check. `read_history` of «Мой Telegram» marks messages written from the connected account (`own`). The «Мой Telegram» service keeps one connection per account for all operations, delivers new messages of watched chats by events (`watch_poll` answers from memory; Telegram is asked only to fill a gap and to reconcile every 5 minutes per chat) and waits out every FLOOD_WAIT, logged once, without repeating requests ([docs/people-messages.md](docs/people-messages.md)).
 
 ## 0.4.31
 

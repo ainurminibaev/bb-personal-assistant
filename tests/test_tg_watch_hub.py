@@ -1,0 +1,199 @@
+"""С29 on the service side: one connection per account, new messages by events, FLOOD_WAIT waited out and logged."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "telegram-account"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+from fake_tg_client import FakeTelegramBackend  # noqa: E402
+from service.audit import AuditLogger  # noqa: E402
+from service.client_adapter import FloodGuard, FloodWait, TgDialog, TgMessage, TgUser  # noqa: E402
+from service.crypto_store import EncryptedConnectionStore, generate_key_file  # noqa: E402
+from service.models import ChatPermissions, ConnectionRecord  # noqa: E402
+from service.operations_read import ReadOperations  # noqa: E402
+from service.shared_clients import SharedClients  # noqa: E402
+from service.unix_server import TelegramIntegrationDispatcher  # noqa: E402
+from service.watch_hub import WatchHub  # noqa: E402
+
+OWNER, PERSON, OTHER = 20001, 20009, 20010
+CHAT_A, CHAT_B, CLOSED = 5001, 5002, 5003  # invented private chats
+
+
+def caller() -> dict:
+    return {"threadId": "thr_owner", "rootThreadId": "thr_owner", "chatKind": "owner", "chatId": OWNER, "topicId": 0,
+            "telegramUserId": OWNER, "isOwner": True, "isAdmin": True, "hasBotAccess": True}
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1_800_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class WatchHubTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        generate_key_file(base / "k")
+        self.store = EncryptedConnectionStore(base / "state", base / "k")
+        self.audit_path = base / "audit.jsonl"
+        self.audit = AuditLogger(self.audit_path)
+        self.backend = FakeTelegramBackend()
+        self.backend.add_account("sess_owner", TgUser(id=OWNER, first_name="Owner"),
+                                 dialogs=[TgDialog(id=c, title=f"Chat {c}", chat_type="private") for c in (CHAT_A, CHAT_B, CLOSED)])
+        self.backend.add_message(TgMessage(id=10, chat_id=CHAT_A, date_iso="2026-12-19T10:00:00+00:00",
+                                           sender_id=OWNER, sender_name="Owner", text="question"))
+        self.store.save(ConnectionRecord(
+            connection_id=f"personal-{OWNER}", mode="personal", owner_user_id=OWNER, telegram_user_id=OWNER,
+            session_string="sess_owner",
+            permissions={str(CHAT_A): ChatPermissions(read=True, title="Пётр"), str(CHAT_B): ChatPermissions(read=True, title="Анна")},
+        ))
+        self.clock = Clock()
+        self.clients = SharedClients(self.backend.factory)
+        self.reader = ReadOperations(store=self.store, audit=self.audit, client_factory=self.clients.factory,
+                                     download_root=base / "downloads")
+        self.hub = WatchHub(audit=self.audit, reader=self.reader, clients=self.clients, clock=self.clock)
+        self.dispatcher = TelegramIntegrationDispatcher(store=self.store, audit=self.audit, client_factory=self.clients.factory,
+                                                        reader=self.reader, watch_hub=self.hub)
+        self.loop = asyncio.new_event_loop()
+        self.addCleanup(self.loop.close)
+
+    def run_(self, coro):
+        return self.loop.run_until_complete(coro)
+
+    def poll(self, *chats: tuple[int, int]) -> dict:
+        return self.run_(self.dispatcher.dispatch_raw({
+            "action": "watch_poll", "caller": caller(),
+            "params": {"mode": "personal", "chats": [{"chat_id": c, "after": a} for c, a in chats]},
+        }))
+
+    def say(self, mid: int, chat: int = CHAT_A, sender: int = PERSON) -> None:
+        self.backend.push("sess_owner", TgMessage(id=mid, chat_id=chat, date_iso="2026-12-19T10:01:00+00:00",
+                                                  sender_id=sender, sender_name="Пётр", text=f"m{mid}"))
+
+    def audit_rows(self) -> list[dict]:
+        return [json.loads(line) for line in self.audit_path.read_text().splitlines()] if self.audit_path.exists() else []
+
+    def test_one_connection_for_every_subscription_and_answers_by_events(self) -> None:
+        first = self.poll((CHAT_A, 10), (CHAT_B, 0))
+        self.assertTrue(first["ok"], first)
+        self.assertEqual(self.backend.connects, 1)
+        self.assertEqual(sorted(self.backend.requests), ["get_me", f"iter_messages:{CHAT_A}", f"iter_messages:{CHAT_B}"])
+
+        # Ten minutes of polling every 30 s: answers come by events; Telegram is asked only to reconcile every 5 minutes.
+        self.say(11); self.say(12); self.say(13, sender=OWNER)
+        seen: list[tuple[int, bool]] = []
+        for step in range(1, 21):
+            self.clock.now += 30
+            res = self.poll((CHAT_A, 10), (CHAT_B, 0))
+            self.assertTrue(res["ok"], res)
+            if step == 1:
+                seen = [(m["id"], m["own"]) for m in res["result"]["chats"][0]["messages"]]
+        self.assertEqual(seen, [(11, False), (12, False), (13, True)])
+        self.assertEqual(self.backend.connects, 1, "one connection for the whole time")
+        self.assertLessEqual(len(self.backend.requests), 1 + 2 * 3, self.backend.requests)
+
+        # An ordinary tool call while subscriptions hold the connection uses the same connection.
+        hist = self.run_(self.dispatcher.dispatch_raw({"action": "read_history", "caller": caller(),
+                                                       "params": {"mode": "personal", "chat_id": CHAT_A}}))
+        self.assertTrue(hist["ok"], hist)
+        self.assertEqual(self.backend.connects, 1)
+
+    def test_the_connection_is_given_back_when_nobody_polls(self) -> None:
+        self.assertTrue(self.poll((CHAT_A, 0))["ok"])
+        self.assertTrue(self.clients.is_connected("sess_owner"))
+        self.clock.now += 601
+        self.run_(self.hub.expire())
+        self.assertFalse(self.clients.is_connected("sess_owner"))
+        self.assertEqual(self.hub.status()["accounts"], 0)
+
+    def test_flood_wait_is_waited_out_logged_once_and_never_repeated(self) -> None:
+        self.assertTrue(self.poll((CHAT_A, 10))["ok"])
+        before = len(self.backend.requests)
+        self.clock.now += 300
+        self.backend.flood_next = 120                        # the reconcile read gets FLOOD_WAIT 120 s
+        res = self.poll((CHAT_A, 10))
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["result"]["flood_wait_seconds"], 120)
+        self.say(11)                                         # events still arrive: they cost no request
+        for _ in range(3):                                   # 30 s polls inside the wait: nothing goes to Telegram
+            self.clock.now += 30
+            res = self.poll((CHAT_A, 10))
+            self.assertTrue(res["ok"])
+            self.assertIn("flood_wait_seconds", res["result"])
+        self.assertEqual(len(self.backend.requests), before)
+        self.assertEqual([m["id"] for m in res["result"]["chats"][0]["messages"]], [11])
+        floods = [r for r in self.audit_rows() if r.get("outcome") == "flood_wait"]
+        self.assertEqual(len(floods), 1)
+        self.assertEqual(floods[0]["reason"], "120s")
+        self.clock.now += 31                                 # 121 s after the wait began: one read, then quiet
+        res = self.poll((CHAT_A, 10))
+        self.assertNotIn("flood_wait_seconds", res["result"])
+        self.assertEqual(len(self.backend.requests), before + 1)
+
+    def test_flood_wait_on_connecting_blocks_reconnecting(self) -> None:
+        self.backend.flood_next = 90                         # get_me right after connecting
+        res = self.poll((CHAT_A, 10))
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"]["code"], "flood_wait")
+        self.assertEqual(res["error"]["retry_after"], 90)
+        connects = self.backend.connects
+        for _ in range(2):
+            self.clock.now += 30
+            self.assertEqual(self.poll((CHAT_A, 10))["error"]["code"], "flood_wait")
+        self.assertEqual(self.backend.connects, connects, "no new connection while Telegram asked to wait")
+        self.assertFalse(self.clients.is_connected("sess_owner"))
+        self.clock.now += 31
+        self.assertTrue(self.poll((CHAT_A, 10))["ok"])
+
+    def test_only_chats_with_the_read_right(self) -> None:
+        res = self.poll((CHAT_A, 10), (CLOSED, 0))
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"]["code"], "chat_access_denied")
+        self.assertEqual(self.backend.connects, 0, "a refusal opens no connection")
+
+
+class FloodGuardTests(unittest.TestCase):
+    def test_guard_logs_each_wait_once_and_blocks_until_it_passes(self) -> None:
+        clock, logged = Clock(), []
+        guard = FloodGuard(clock=clock, on_wait=logged.append)
+        guard.check()
+        err = guard.hit(45)
+        self.assertIsInstance(err, FloodWait)
+        self.assertEqual(logged, [45])
+        clock.now += 44
+        with self.assertRaises(FloodWait) as ctx:
+            guard.check()
+        self.assertEqual(ctx.exception.seconds, 1)
+        clock.now += 1
+        guard.check()
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("telethon"), "telethon is not installed")
+    def test_the_real_client_sends_nothing_while_waiting(self) -> None:
+        from telethon import functions  # type: ignore[import-not-found]
+
+        from service.client_adapter import TelethonAdapter
+
+        adapter = TelethonAdapter(1, "0" * 32, "")
+        self.assertEqual(adapter._client.flood_sleep_threshold, 0)
+        adapter.flood_guard.hit(30)
+
+        async def call() -> None:
+            await adapter._client._call(None, functions.help.GetConfigRequest())
+
+        with self.assertRaises(FloodWait):
+            asyncio.new_event_loop().run_until_complete(call())
+
+
+if __name__ == "__main__":
+    unittest.main()

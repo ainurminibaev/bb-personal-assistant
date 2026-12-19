@@ -1,6 +1,8 @@
 """Abstract Telegram client protocol and lazy Telethon adapter for production use."""
 from __future__ import annotations
 
+import math
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Protocol
@@ -69,6 +71,43 @@ class InvalidPasswordError(Exception):
     """Raised when Telegram rejects the supplied 2FA password."""
 
 
+class FloodWait(Exception):
+    """Telegram asked this account to wait (FLOOD_WAIT); nothing is sent to Telegram until it passes."""
+
+    def __init__(self, seconds: int):
+        super().__init__(f"Telegram asked to wait {seconds} s before the next request (FLOOD_WAIT).")
+        self.seconds = max(1, int(seconds))
+
+
+class FloodGuard:
+    """One account's FLOOD_WAIT: remembered, logged once, and no request goes out until it passes.
+
+    Telethon would otherwise sleep through short waits silently and retry; here every wait is logged and the
+    request fails at once, so nothing repeats while Telegram asked to wait (С29: subscriptions must never push
+    the owner's account towards limits).
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.time, on_wait: Callable[[int], None] | None = None):
+        self.until = 0.0
+        self.clock = clock
+        self.on_wait = on_wait
+
+    def remaining(self) -> int:
+        return max(0, math.ceil(self.until - self.clock()))
+
+    def check(self) -> None:
+        left = self.remaining()
+        if left > 0:
+            raise FloodWait(left)
+
+    def hit(self, seconds: int) -> FloodWait:
+        seconds = max(1, int(seconds))
+        self.until = max(self.until, self.clock() + seconds)
+        if self.on_wait is not None:
+            self.on_wait(seconds)
+        return FloodWait(seconds)
+
+
 class TelegramClientProtocol(Protocol):
     """Minimal async MTProto interface implemented by TelethonAdapter and FakeTelegramClient."""
 
@@ -117,6 +156,7 @@ class TelegramClientProtocol(Protocol):
     async def click_button(self, chat_id: int, message_id: int, *, text: str | None = None, index: int | None = None) -> str: ...
     async def get_unread_reactions(self, chat_id: int, *, topic_id: int | None = None) -> dict[str, int]: ...
     async def mark_reactions_read(self, chat_id: int, *, topic_id: int | None = None, kinds: list[str] | None = None) -> bool: ...
+    def on_new_message(self, callback: Callable[[TgMessage], None]) -> None: ...
 
 
 ClientFactory = Callable[[str], TelegramClientProtocol]
@@ -125,16 +165,28 @@ ClientFactory = Callable[[str], TelegramClientProtocol]
 class TelethonAdapter:
     """Production adapter wrapping telethon.TelegramClient (imported lazily)."""
 
-    def __init__(self, api_id: int, api_hash: str, session_string: str = ""):
-        from telethon import TelegramClient  # type: ignore[import-not-found]
+    def __init__(self, api_id: int, api_hash: str, session_string: str = "", *, on_flood: Callable[[int], None] | None = None):
         from telethon.sessions import StringSession  # type: ignore[import-not-found]
 
-        self._client = TelegramClient(
+        self.flood_guard = FloodGuard(on_wait=on_flood)
+        self._client = _guarded_client_class()(
             StringSession(session_string),
             api_id,
             api_hash,
             device_model="Vallis Telegram Integration",
+            flood_sleep_threshold=0,
         )
+        self._client.flood_guard = self.flood_guard
+
+    def on_new_message(self, callback: Callable[[TgMessage], None]) -> None:
+        """New messages of every chat, incoming and outgoing, as Telegram pushes them over this one connection."""
+        from telethon import events  # type: ignore[import-not-found]
+
+        async def handler(event: Any) -> None:
+            msg = event.message
+            callback(_to_tg_message(msg, int(event.chat_id), None, _topic_of(msg)))
+
+        self._client.add_event_handler(handler, events.NewMessage())
 
     async def connect(self) -> None:
         await self._client.connect()
@@ -267,27 +319,7 @@ class TelethonAdapter:
                 continue
             if since_dt and msg.date and msg.date < since_dt:
                 break
-            att = None
-            if getattr(msg, "file", None):
-                att = TgAttachment(
-                    filename=str(getattr(msg.file, "name", None) or f"file_{msg.id}"),
-                    size_bytes=int(getattr(msg.file, "size", 0) or 0),
-                    mime_type=str(getattr(msg.file, "mime_type", None) or "application/octet-stream"),
-                )
-            username = getattr(entity, "username", None)
-            internal_id = getattr(entity, "id", abs(chat_id))
-            url = f"https://t.me/{username}/{msg.id}" if username else f"https://t.me/c/{internal_id}/{msg.id}"
-            out.append(TgMessage(
-                id=int(msg.id),
-                chat_id=chat_id,
-                date_iso=msg.date.isoformat() if msg.date else "",
-                sender_id=int(msg.sender_id) if getattr(msg, "sender_id", None) else None,
-                sender_name=str(getattr(getattr(msg, "sender", None), "first_name", "") or ""),
-                text=str(getattr(msg, "raw_text", "") or ""),
-                topic_id=topic_id,
-                attachment=att,
-                url=url,
-            ))
+            out.append(_to_tg_message(msg, chat_id, entity, topic_id))
         return out
 
     async def download_media(self, chat_id: int, message_id: int, dest_path: Path, max_size_bytes: int) -> Path:
@@ -390,3 +422,61 @@ class TelethonAdapter:
         if "mentions" in selected:
             await self._client(functions.messages.ReadMentionsRequest(peer=entity, top_msg_id=topic_id))
         return True
+
+
+def _topic_of(msg: Any) -> int | None:
+    """The forum topic of a message, when it is in one."""
+    reply = getattr(msg, "reply_to", None)
+    if reply is None or not getattr(reply, "forum_topic", False):
+        return None
+    top = getattr(reply, "reply_to_top_id", None) or getattr(reply, "reply_to_msg_id", None)
+    return int(top) if top else None
+
+
+def _to_tg_message(msg: Any, chat_id: int, entity: Any, topic_id: int | None) -> TgMessage:
+    att = None
+    if getattr(msg, "file", None):
+        att = TgAttachment(
+            filename=str(getattr(msg.file, "name", None) or f"file_{msg.id}"),
+            size_bytes=int(getattr(msg.file, "size", 0) or 0),
+            mime_type=str(getattr(msg.file, "mime_type", None) or "application/octet-stream"),
+        )
+    username = getattr(entity, "username", None) if entity is not None else None
+    internal_id = getattr(entity, "id", None) if entity is not None else None
+    if internal_id is None:
+        internal_id = int(str(abs(chat_id))[3:]) if str(abs(chat_id)).startswith("100") else abs(chat_id)
+    url = f"https://t.me/{username}/{msg.id}" if username else f"https://t.me/c/{internal_id}/{msg.id}"
+    return TgMessage(
+        id=int(msg.id),
+        chat_id=chat_id,
+        date_iso=msg.date.isoformat() if msg.date else "",
+        sender_id=int(msg.sender_id) if getattr(msg, "sender_id", None) else None,
+        sender_name=str(getattr(getattr(msg, "sender", None), "first_name", "") or ""),
+        text=str(getattr(msg, "raw_text", "") or ""),
+        topic_id=topic_id,
+        attachment=att,
+        url=url,
+    )
+
+
+_GUARDED_CLIENT: Any = None
+
+
+def _guarded_client_class() -> Any:
+    """telethon.TelegramClient whose every request goes through the account's FloodGuard (built lazily)."""
+    global _GUARDED_CLIENT
+    if _GUARDED_CLIENT is None:
+        from telethon import TelegramClient, errors  # type: ignore[import-not-found]
+
+        class GuardedTelegramClient(TelegramClient):  # type: ignore[misc, valid-type]
+            flood_guard: FloodGuard
+
+            async def _call(self, sender: Any, request: Any, ordered: bool = False, flood_sleep_threshold: Any = None) -> Any:
+                self.flood_guard.check()
+                try:
+                    return await super()._call(sender, request, ordered=ordered, flood_sleep_threshold=0)
+                except (errors.FloodWaitError, errors.FloodPremiumWaitError) as exc:
+                    raise self.flood_guard.hit(int(getattr(exc, "seconds", 60) or 60)) from exc
+
+        _GUARDED_CLIENT = GuardedTelegramClient
+    return _GUARDED_CLIENT

@@ -11,27 +11,34 @@ subscription: one message to the thread per batch of answers, with no model turn
   thread has no right to read it.
 - **Command** `bb personal-assistant watch add|list|cancel|read` (`watch.ts`, `watch-command.ts`): a subscription
   is made by a conversation allowed to read the chat and goes to that conversation, its subthread, or — from the
-  owner's side — any thread. The plugin's background service `people-watch` reads each live subscription every
-  30 s with the creator's rights; a batch closes after 25 s of silence (at most 3 minutes) and the thread gets one
-  message (`queue-if-active`). Messages written from the connected account itself never wake it. The deadline is
-  required (≤ 14 days); an archived thread, a closed chat or a revoked binding ends the subscription.
+  owner's side — any thread. The plugin's background service `people-watch` looks at each live subscription every
+  30 s; a batch closes after 25 s of silence (at most 3 minutes) and the thread gets one message
+  (`queue-if-active`). Messages written from the connected account itself never wake it. The deadline is required
+  (≤ 14 days); an archived thread, a closed chat or a revoked binding ends the subscription.
 
-## Reading the chats
+## One connection per account, events instead of polling Telegram
 
-- **«Мой Telegram»** (default): `read_history` and `download_media` of the account service with the creator
-  conversation's caller, resolved by the bridge on every read; per-chat `read`/`download` permissions apply.
-  `read_history` marks each message `own` when it was written from the connected account.
-- **The installation's own command** — plugin setting `watchReader`, an absolute path, for an installation that
-  reads the owner's Telegram with its own tools. Only the owner's conversation and its subthreads may subscribe then.
-  Contract (JSON on stdout, exit 0):
+Reading the owner's account every 30 s with a new connection each time would push it towards Telegram's limits.
+So the «Мой Telegram» service (`telegram-account/service`) works like this:
 
-  ```text
-  <watchReader> read --chat <id> [--topic <id>] --limit <n>
-    → {"title": "...", "messages": [{"id": 1, "date": "ISO", "sender": "...", "text": "...", "own": false,
-                                      "file": {"name": "...", "size": 1}}]}        newest first
-    → {"error": {"code": "chat_access_denied", "message": "..."}}                  refusal
-  <watchReader> download --chat <id> --message <id>
-    → {"path": "/absolute/path"}  or  {"error": {"message": "..."}}
-  ```
+- **One connection per account for the whole service** (`shared_clients.py`): every operation — reading, sending,
+  subscriptions — leases the account's one client; it connects only when nobody holds it and disconnects when
+  the last lease ends and no subscription pins it. New logins (the setup wizard) stay separate.
+- **Subscriptions by events** (`watch_hub.py`, action `watch_poll`): while a chat is watched, the account's
+  connection stays open and Telegram pushes new messages to it (Telethon `NewMessage`). `watch_poll` answers from
+  memory — the plugin's look every 30 s sends nothing to Telegram. Requests go out only to fill the gap when a chat
+  starts being watched or the connection opened again (last 50 messages), and once per 5 minutes per chat to
+  reconcile (last 20). A chat nobody looked at for 10 minutes stops being watched; an account with no watched chats
+  gives its connection back.
+- **FLOOD_WAIT** (`FloodGuard` in `client_adapter.py`): Telethon never sleeps and retries on its own
+  (`flood_sleep_threshold=0`). Each wait is written to the audit log once (`outcome: flood_wait`, `reason: <n>s`);
+  until it passes no request of that account goes to Telegram — operations answer `flood_wait` with
+  `retry_after`, the hub answers from memory and does not reconnect, subscriptions keep waiting without counting
+  it as a failure.
+
+`read_history` and `watch_poll` mark each message `own` when it was written from the connected account.
+
+The owner's assistant that reads Telegram with its own scripts gets subscriptions once the owner's account is connected to
+«Мой Telegram»: a script started per read would open a new connection every time — exactly what is avoided here.
 
 Design and acceptance: ai_agents `docs/tasks/people-messages.md`.

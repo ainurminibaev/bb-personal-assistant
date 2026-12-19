@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from service.client_adapter import (
+    FloodWait,
     InvalidPasswordError,
     PasswordNeededError,
     SessionRevokedError,
@@ -34,6 +35,24 @@ class FakeTelegramBackend:
         self.logged_out_sessions: list[str] = []
         self.qr_outcome: dict[str, Any] = {}                     # configured next QR outcome
         self._next_msg_id = 9000
+        # С29: one connection per account, events, FLOOD_WAIT.
+        self.connects = 0                                        # real connects made by all clients
+        self.requests: list[str] = []                            # every call that would reach Telegram
+        self.flood_next: int | None = None                       # the next request gets FLOOD_WAIT of this many s
+        self.listeners: list[tuple[str, Any]] = []               # (session, callback) of on_new_message
+
+    def push(self, session_string: str, msg: TgMessage) -> None:
+        """A new message arrives in the account's chat: stored, and pushed to that account's connected clients."""
+        self.add_message(msg)
+        for session, callback in self.listeners:
+            if session == session_string:
+                callback(msg)
+
+    def request(self, name: str) -> None:
+        if self.flood_next is not None:
+            seconds, self.flood_next = self.flood_next, None
+            raise FloodWait(seconds)
+        self.requests.append(name)
 
     def add_account(self, session_string: str, user: TgUser, dialogs: list[TgDialog] | None = None) -> None:
         self.sessions[session_string] = user
@@ -64,13 +83,18 @@ class FakeTelegramClient:
 
     async def connect(self) -> None:
         self.connected = True
+        self.backend.connects += 1
         if self.session_string in self.backend.revoked_sessions:
             raise SessionRevokedError("Session revoked.")
 
     async def disconnect(self) -> None:
         self.connected = False
 
+    def on_new_message(self, callback: Any) -> None:
+        self.backend.listeners.append((self.session_string, callback))
+
     async def get_me(self) -> TgUser | None:
+        self.backend.request("get_me")
         if self.session_string in self.backend.revoked_sessions:
             raise SessionRevokedError("Session revoked.")
         return self.backend.sessions.get(self.session_string)
@@ -136,6 +160,7 @@ class FakeTelegramClient:
         until_iso: str | None = None,
         ids: list[int] | None = None,
     ) -> list[TgMessage]:
+        self.backend.request(f"iter_messages:{chat_id}")
         msgs = list(self.backend.messages.get(chat_id, []))
         if topic_id is not None:
             msgs = [m for m in msgs if m.topic_id == topic_id]

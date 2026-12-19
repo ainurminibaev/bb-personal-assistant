@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .audit import AuditLogger
-from .client_adapter import ClientFactory, SessionRevokedError
+from .client_adapter import ClientFactory, FloodWait, SessionRevokedError
 from .crypto_store import EncryptedConnectionStore
 from .models import ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller, connection_id_for, sanitize_params
 
@@ -65,6 +65,7 @@ class TelegramIntegrationDispatcher:
         permissions: Any = None,
         reader: Any = None,
         writer: Any = None,
+        watch_hub: Any = None,
     ):
         self.store = store
         self.audit = audit
@@ -90,6 +91,8 @@ class TelegramIntegrationDispatcher:
             self._handlers["dump_messages"] = reader.dump_messages
             self._handlers["download_media"] = reader.download_media
             self._handlers["reactions_check"] = reader.reactions_check
+        if watch_hub is not None:
+            self._handlers["watch_poll"] = watch_hub.poll
         if writer is not None:
             self._handlers["execute_write"] = writer.execute_write
             self._handlers["prepare_digest"] = writer.prepare_digest
@@ -125,6 +128,10 @@ class TelegramIntegrationDispatcher:
                     uid = v
             self.audit.record(actor_user_id=uid, action=action, outcome="denied", reason=err.code)
             return {"ok": False, "error": err.to_dict()}
+        except FloodWait as wait:
+            # The account's FloodGuard already logged the wait; nothing was sent to Telegram for this request.
+            self.audit.record(actor_user_id=None, action=action, outcome="flood_wait", reason=f"{wait.seconds}s")
+            return {"ok": False, "error": {"code": "flood_wait", "message": str(wait), "retry_after": wait.seconds}}
         except Exception as exc:
             self.audit.record(actor_user_id=None, action=action, outcome="error", reason=type(exc).__name__)
             return {"ok": False, "error": {"code": "internal_error", "message": "Internal service error."}}

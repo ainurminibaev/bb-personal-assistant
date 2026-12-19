@@ -1,0 +1,226 @@
+"""Subscriptions to answers (С29) on the service side: one connection per account, new messages by events.
+
+The plugin asks `watch_poll` for the chats it watches as often as it likes: the answer comes from memory, nothing
+is sent to Telegram. Telegram pushes new messages over the account's one shared connection (Telethon NewMessage
+events); the hub keeps them per watched chat. Requests to Telegram happen only:
+
+- once when a chat starts being watched (or the connection was opened again): the last messages, to fill the gap;
+- every `reconcile_seconds` per chat (5 minutes by default): the last few messages, in case an event was lost;
+
+and never while Telegram asked to wait (FLOOD_WAIT): the hub logs the wait in the audit log once, answers from
+memory and asks Telegram again only after it passes. A chat nobody polled for `idle_seconds` stops being watched;
+an account with no watched chats gives its connection back.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from .audit import AuditLogger
+from .client_adapter import FloodWait, SessionRevokedError, TgMessage
+from .models import ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller
+from .operations_read import ReadOperations, _serialize_message
+from .shared_clients import SharedClients
+
+MAX_CHATS = 50
+CATCH_UP_LIMIT = 50
+RECONCILE_LIMIT = 20
+
+
+@dataclass
+class _Chat:
+    chat_id: int
+    topic_id: int | None
+    title: str
+    last_polled: float
+    messages: dict[int, TgMessage] = field(default_factory=dict)
+    fetched_at: float | None = None  # last read from Telegram; None — never since the connection opened
+
+    def add(self, m: TgMessage, limit: int) -> None:
+        self.messages[m.id] = m
+        if len(self.messages) > limit:
+            for old in sorted(self.messages)[: len(self.messages) - limit]:
+                del self.messages[old]
+
+
+@dataclass
+class _Account:
+    connection_id: str
+    session: str
+    own_id: int
+    client: Any
+    chats: dict[tuple[int, int | None], _Chat] = field(default_factory=dict)
+
+
+class WatchHub:
+    def __init__(
+        self,
+        *,
+        audit: AuditLogger,
+        reader: ReadOperations,
+        clients: SharedClients,
+        clock: Callable[[], float] = time.time,
+        idle_seconds: float = 600,
+        reconcile_seconds: float = 300,
+        buffer_limit: int = 500,
+    ):
+        self.audit = audit
+        self.reader = reader
+        self.clients = clients
+        self.clock = clock
+        self.idle_seconds = idle_seconds
+        self.reconcile_seconds = reconcile_seconds
+        self.buffer_limit = buffer_limit
+        self._accounts: dict[str, _Account] = {}
+        self._blocked: dict[str, float] = {}  # connection_id -> FLOOD_WAIT until (also blocks reconnecting)
+        self._listening: set[int] = set()     # shared clients that already deliver events to the hub
+
+    # ----- the action -----
+
+    async def poll(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:
+        uid = caller.require_user()
+        mode: IntegrationMode = params.get("mode", "personal")
+        wanted = params.get("chats")
+        if not isinstance(wanted, list) or not wanted or len(wanted) > MAX_CHATS:
+            raise ServiceError("invalid_chats", f"chats: a list of 1..{MAX_CHATS} chats to watch.")
+        specs: list[tuple[int, int | None, int]] = []
+        rec: ConnectionRecord | None = None
+        for item in wanted:
+            if not isinstance(item, dict):
+                raise ServiceError("invalid_chats", "Each chat is an object with chat_id.")
+            chat_id, topic_id, after = item.get("chat_id"), item.get("topic_id"), item.get("after", 0)
+            if topic_id is not None and (not isinstance(topic_id, int) or isinstance(topic_id, bool) or topic_id <= 0):
+                raise ServiceError("invalid_topic_id", "topic_id must be a positive integer.")
+            if not isinstance(after, int) or isinstance(after, bool) or after < 0:
+                raise ServiceError("invalid_after", "after must be a message id (>= 0).")
+            # The same per-chat read right as read_history; the connection is the caller's own.
+            rec = self.reader._require_chat_permission(caller, mode, chat_id, "read")
+            specs.append((int(chat_id), topic_id, after))
+        assert rec is not None
+
+        now = self.clock()
+        account = await self._account(rec, uid, mode)
+        wait = self._wait_left(rec.connection_id, now)
+        out = []
+        for chat_id, topic_id, after in specs:
+            key = (chat_id, topic_id)
+            chat = account.chats.get(key)
+            if chat is None:
+                chat = _Chat(chat_id, topic_id, rec.get_chat_permissions(chat_id).title, now)
+                account.chats[key] = chat
+            chat.last_polled = now
+            if wait == 0 and (chat.fetched_at is None or now - chat.fetched_at >= self.reconcile_seconds):
+                wait = await self._fetch(account, chat, uid, mode, now)
+            out.append({
+                "chat_id": chat_id,
+                **({"topic_id": topic_id} if topic_id is not None else {}),
+                "chat_title": chat.title,
+                "messages": [_serialize_message(chat.messages[i], account.own_id) for i in sorted(chat.messages) if i > after],
+            })
+        await self.expire(now)
+        return {"mode": mode, "chats": out, **({"flood_wait_seconds": wait} if wait else {})}
+
+    # ----- connection -----
+
+    async def _account(self, rec: ConnectionRecord, uid: int, mode: str) -> _Account:
+        account = self._accounts.get(rec.connection_id)
+        if account is not None and account.session == rec.session_string and self.clients.is_connected(account.session):
+            return account
+        if account is not None:
+            await self._close(account)
+        left = self._wait_left(rec.connection_id, self.clock())
+        if left:
+            raise ServiceError("flood_wait", f"Telegram asked to wait {left} s (FLOOD_WAIT).", details={"retry_after": left})
+        self.clients.pin(rec.session_string)
+        client = self.clients.factory(rec.session_string)
+        try:
+            await client.connect()
+            # One request after connecting: Telegram starts pushing updates to an authorized connection.
+            me = await client.get_me()
+        except FloodWait as exc:
+            await self._abandon(client, rec.session_string)
+            self._flood(rec.connection_id, uid, mode, exc.seconds)
+            raise ServiceError("flood_wait", str(exc), details={"retry_after": exc.seconds}) from exc
+        except SessionRevokedError as exc:
+            await self._abandon(client, rec.session_string)
+            raise ServiceError("session_revoked", "Telegram session is revoked.",
+                               details={"needs_setup": True, "setup_reason": "not_connected", "mode": mode}) from exc
+        except BaseException:
+            await self._abandon(client, rec.session_string)
+            raise
+        account = _Account(rec.connection_id, rec.session_string, rec.telegram_user_id, client)
+        if me is not None and me.id != rec.telegram_user_id:
+            await self._abandon(client, rec.session_string)
+            raise ServiceError("session_revoked", "The connected account changed.", details={"needs_setup": True, "mode": mode})
+        shared = self.clients.client(rec.session_string)
+        if id(shared) not in self._listening:  # the account's shared client outlives a closed watch: one handler
+            self._listening.add(id(shared))
+            shared.on_new_message(lambda m, cid=rec.connection_id: self._on_message(cid, m))
+        self._accounts[rec.connection_id] = account
+        self.audit.record(actor_user_id=uid, mode=mode, connection_id=rec.connection_id, action="watch_connect", outcome="ok")
+        return account
+
+    async def _abandon(self, client: Any, session: str) -> None:
+        try:
+            await client.disconnect()
+        finally:
+            await self.clients.unpin(session)
+
+    async def _close(self, account: _Account) -> None:
+        self._accounts.pop(account.connection_id, None)
+        await self._abandon(account.client, account.session)
+
+    def _on_message(self, connection_id: str, m: TgMessage) -> None:
+        account = self._accounts.get(connection_id)
+        if account is None:
+            return
+        for (chat_id, topic_id), chat in account.chats.items():
+            if chat_id == m.chat_id and (topic_id is None or topic_id == m.topic_id):
+                chat.add(m, self.buffer_limit)
+
+    async def _fetch(self, account: _Account, chat: _Chat, uid: int, mode: str, now: float) -> int:
+        """Read the last messages of one chat from Telegram; returns the FLOOD_WAIT seconds left (0 — none)."""
+        try:
+            msgs = await account.client.iter_messages(
+                chat.chat_id, limit=CATCH_UP_LIMIT if chat.fetched_at is None else RECONCILE_LIMIT, topic_id=chat.topic_id)
+        except FloodWait as exc:
+            self._flood(account.connection_id, uid, mode, exc.seconds)
+            return exc.seconds
+        for m in msgs:
+            chat.add(m, self.buffer_limit)
+        chat.fetched_at = now
+        return 0
+
+    def _flood(self, connection_id: str, uid: int, mode: str, seconds: int) -> None:
+        until = self.clock() + seconds
+        if self._blocked.get(connection_id, 0) < until:
+            self._blocked[connection_id] = until
+            self.audit.record(actor_user_id=uid, mode=mode, connection_id=connection_id, action="watch",
+                              outcome="flood_wait", reason=f"{seconds}s")
+
+    def _wait_left(self, connection_id: str, now: float) -> int:
+        until = self._blocked.get(connection_id, 0)
+        if until <= now:
+            self._blocked.pop(connection_id, None)
+            return 0
+        return max(1, int(until - now + 0.999))
+
+    # ----- housekeeping -----
+
+    async def expire(self, now: float | None = None) -> None:
+        """Forget chats nobody polled lately; give back the connection of an account with none left."""
+        now = self.clock() if now is None else now
+        for account in list(self._accounts.values()):
+            for key, chat in list(account.chats.items()):
+                if now - chat.last_polled >= self.idle_seconds:
+                    del account.chats[key]
+            if not account.chats:
+                await self._close(account)
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "accounts": len(self._accounts),
+            "chats": sum(len(a.chats) for a in self._accounts.values()),
+            "flood_wait": {cid: self._wait_left(cid, self.clock()) for cid in list(self._blocked)},
+        }

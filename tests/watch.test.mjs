@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { watches } from "../watch-command.ts";
 import { CAP_MS, POLL_MS, QUIET_MS, step } from "../watch.ts";
-import plugin from "../dist/server.js";
 
 // С29: a thread subscribes to a person's answer in one Telegram chat. Invented chats, people and threads only.
 const CHAT = -1001234, OTHER_CHAT = -1009999;
 const T0 = Date.parse("2026-12-19T10:00:00Z");
 
-function world({ source = "telegram", callers = { "owner-chat": { isOwner: true }, "person-chat": { isOwner: false } } } = {}) {
+function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { isOwner: false } } } = {}) {
   const clock = { now: T0 };
   const chats = new Map([[CHAT, []], [OTHER_CHAT, []]]);
   const denied = new Set([OTHER_CHAT]);
@@ -22,11 +22,17 @@ function world({ source = "telegram", callers = { "owner-chat": { isOwner: true 
   const say = (id, { own = false, file = null, at = clock.now } = {}) =>
     chats.get(CHAT).push({ id, date: new Date(at).toISOString(), sender: own ? "Владелец" : "Пётр", text: `сообщение ${id}`, own,
       ...(file ? { file: { name: file } } : {}) });
-  let fatalOnce = null;
+  let failOnce = null;
+  const polls = [];
   const reader = {
-    async read(w, limit) {
-      if (fatalOnce) { const e = fatalOnce; fatalOnce = null; return e; }
+    // Like the service's watch_poll: messages after `seen`, from memory.
+    async poll(w) {
+      polls.push(w.id);
+      if (failOnce) { const e = failOnce; failOnce = null; return e; }
       if (denied.has(w.chat)) return { ok: false, code: "chat_access_denied", message: "Access to this chat is not enabled.", fatal: true };
+      return { ok: true, title: "Пётр", messages: chats.get(w.chat).filter(m => m.id > w.seen) };
+    },
+    async history(w, limit) {
       return { ok: true, title: "Пётр", messages: chats.get(w.chat).slice().reverse().slice(0, limit) };
     },
     async download(w, id) { return { ok: true, path: `/downloads/${id}.pdf` }; },
@@ -36,14 +42,13 @@ function world({ source = "telegram", callers = { "owner-chat": { isOwner: true 
     alive: async id => !archived.has(id),
     ancestors: async id => parents[id] ?? [],
     send: async (threadId, text) => { sent.push({ threadId, text }); },
-    readers: { telegram: reader, command: reader },
-    source: () => source,
+    reader,
     ownerThread: () => "owner-chat",
     callerOf: async id => callers[id] ?? null,
     now: () => clock.now,
   });
   const at = async seconds => { clock.now = T0 + seconds * 1000; await api.tick(); };
-  return { api, clock, chats, denied, sent, archived, say, at, failNext: r => { fatalOnce = r; } };
+  return { api, clock, chats, denied, sent, archived, say, at, polls, failNext: r => { failOnce = r; } };
 }
 
 const idOf = res => res.stdout.split("\n")[0];
@@ -132,10 +137,19 @@ test("rights: only a conversation allowed to read the chat subscribes; only the 
   assert.equal((await w.api.run(["add", "--chat", String(CHAT), "--until", "20d"], { threadId: "owner-chat" })).exitCode, 2, "at most 14 days");
 });
 
-test("the installation's own reader is for the owner's side only", async () => {
-  const w = world({ source: "command" });
-  assert.match((await w.api.run(["add", "--chat", String(CHAT), "--until", "1d"], { threadId: "project-thread" })).stderr, /ставит его помощник/);
-  assert.equal((await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "task-1" })).exitCode, 0);
+test("FLOOD_WAIT: the subscription waits without counting failures and goes on after", async () => {
+  const w = world();
+  await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
+  for (let s = 30; s <= 30 * 40; s += 30) {             // 20 minutes of «wait», more than FAILURES_TO_STOP looks
+    w.failNext({ ok: false, code: "flood_wait", message: "Telegram asked to wait 1200 s (FLOOD_WAIT).", fatal: false });
+    await w.at(s);
+  }
+  assert.equal(w.sent.length, 0, "no end line: waiting is not a failure");
+  assert.match((await w.api.run(["list"], { threadId: "project-thread" })).stdout, /FLOOD_WAIT/);
+  w.say(7, { at: T0 + 1230_000 });
+  await w.at(1260);
+  assert.equal(w.sent.length, 1);
+  assert.match(w.sent[0].text, /1 сообщение/);
 });
 
 test("an archived thread drops its subscription silently; a closed chat ends it with the reason", async () => {
@@ -164,19 +178,33 @@ test("step: quiet window and cap", () => {
   assert.deepEqual(step(watch, [m(2, T0 + CAP_MS - 1000)], T0 + CAP_MS).notice, { count: 2, files: 0 }, "the cap closes a running batch");
 });
 
-test("the plugin: the skill and the line for every thread, the command through the installation's reader", async () => {
+test("the plugin: the skill and the line for every thread; a look goes to the service's watch_poll, one notice", async () => {
+  // A fake «Мой Telegram» service on a Unix socket: answers watch_poll from «memory», like the real hub.
   const dir = mkdtempSync(join(tmpdir(), "watch-"));
-  const state = join(dir, "chat.json");
-  writeFileSync(state, JSON.stringify({ title: "Пётр", messages: [{ id: 7, text: "вопрос", own: true }] }));
-  const reader = join(dir, "reader.mjs");
-  writeFileSync(reader, `#!/usr/bin/env node\nimport { readFileSync } from "node:fs";\nconst s = JSON.parse(readFileSync(${JSON.stringify(state)}, "utf8"));\n`
-    + `if (process.argv[2] === "read") console.log(JSON.stringify({ title: s.title, messages: s.messages.slice().reverse() }));\nelse console.log(JSON.stringify({ path: "/tmp/f" }));\n`);
-  chmodSync(reader, 0o755);
+  const socketPath = join(dir, "tg.sock");
+  const calls = [];
+  let messages = [{ id: 7, text: "вопрос", own: true }];
+  const server = createServer(sock => {
+    let buf = "";
+    sock.on("data", d => {
+      buf += d;
+      const nl = buf.indexOf("\n");
+      if (nl < 0) return;
+      const req = JSON.parse(buf.slice(0, nl));
+      calls.push(req);
+      const after = req.params.chats?.[0]?.after ?? 0;
+      sock.end(JSON.stringify({ ok: true, result: { mode: "personal", chats: [{ chat_id: CHAT, chat_title: "Пётр",
+        messages: messages.filter(m => m.id > after) }] } }) + "\n");
+    });
+  });
+  await new Promise(r => server.listen(socketPath, r));
+  process.env.VALLIS_TG_SOCKET = socketPath;
+  const { default: plugin } = await import("../dist/server.js?watch");
   let command, contributed, configure, service;
   const sent = [];
   const kv = new Map();
   await plugin({
-    settings: { define: () => ({ get: async () => ({ projectId: "proj", threadId: "owner-chat", watchReader: reader }), onChange() {} }) },
+    settings: { define: () => ({ get: async () => ({ projectId: "proj", threadId: "owner-chat" }), onChange() {} }) },
     agents: { configure: c => { configure = c; }, registerTool() {}, contributeInstructions: p => { contributed = p; } },
     storage: { database: () => ({ exec() {}, prepare: () => ({ all: () => [], get() {}, run() {} }) }),
       kv: { get: async k => kv.get(k), set: async (k, v) => { kv.set(k, v); }, delete: async k => { kv.delete(k); } } },
@@ -188,33 +216,45 @@ test("the plugin: the skill and the line for every thread, the command through t
       threads: { list: async ({ threadIds }) => (threadIds ?? []).map(id => ({ id })), send: async a => { sent.push(a); return {}; },
         experimental_listAncestors: async ({ threadIds }) => ({ threads: threadIds.map(threadId => ({ threadId, ancestorIds: [] })) }) },
       plugins: { getSettings: async () => ({ values: { installKind: "assistant" } }),
-        callRpc: async ({ pluginId, method, outputSchema }) => {
+        callRpc: async ({ pluginId, method, input, outputSchema }) => {
           if (pluginId === "telegram-projects" && method === "status") return outputSchema.parse({ chatBindings: [{ topicId: 0, threadId: "owner-chat" }] });
+          if (pluginId === "telegram-projects" && method === "resolveThreadCaller")
+            return input.threadId === "owner-chat" ? { threadId: "owner-chat", rootThreadId: "owner-chat", chatKind: "owner", chatId: 70,
+              topicId: 0, telegramUserId: 70, isOwner: true, isAdmin: true, hasBotAccess: true } : null;
           throw Error("plugin_not_found");
         } },
     },
   });
-  await new Promise(r => setTimeout(r, 30));
-  assert.ok(configure({ project: { id: "other" }, thread: { id: "project-thread" }, provider: { id: "codex" } }).skills.includes("people-messages"));
-  assert.ok(configure({ project: { id: "proj" }, thread: { id: "owner-chat" }, provider: { id: "codex" } }).skills.includes("people-messages"));
-  contributed({ threadId: "project-thread", projectId: "other" });   // the owner's conversation is looked up in the background
-  await new Promise(r => setTimeout(r, 30));
-  const line = contributed({ threadId: "project-thread", projectId: "other" });
-  assert.match(line, /people-messages/);
-  assert.match(line, /подписывает тред на ответ/);
+  try {
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(configure({ project: { id: "other" }, thread: { id: "project-thread" }, provider: { id: "codex" } }).skills.includes("people-messages"));
+    assert.ok(configure({ project: { id: "proj" }, thread: { id: "owner-chat" }, provider: { id: "codex" } }).skills.includes("people-messages"));
+    contributed({ threadId: "project-thread", projectId: "other" });   // the owner's conversation is looked up in the background
+    await new Promise(r => setTimeout(r, 30));
+    const line = contributed({ threadId: "project-thread", projectId: "other" });
+    assert.match(line, /people-messages/);
+    assert.match(line, /подписывает тред на ответ/);
 
-  const add = await command.run(["watch", "add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat", projectId: "proj" });
-  assert.equal(add.exitCode, 0, add.stderr);
-  assert.match(add.stdout, /после сообщения №7/);
-  writeFileSync(state, JSON.stringify({ title: "Пётр", messages: [{ id: 7, text: "вопрос", own: true },
-    { id: 8, text: "ответ", own: false, date: "2026-01-01T00:00:00Z" }] }));
-  const ctrl = new AbortController();
-  const running = service.start(ctrl.signal);
-  for (let i = 0; i < 50 && !sent.length; i++) await new Promise(r => setTimeout(r, 20));
-  ctrl.abort();
-  await running;
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].threadId, "project-thread");
-  assert.equal(sent[0].mode, "queue-if-active");
-  assert.match(sent[0].input[0].text, /Ответили в переписке «Пётр»: 1 сообщение/);
+    const refused = await command.run(["watch", "add", "--chat", String(CHAT), "--until", "1d"], { threadId: "project-thread", projectId: "other" });
+    assert.match(refused.stderr, /не связан с Telegram/);
+    const add = await command.run(["watch", "add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat", projectId: "proj" });
+    assert.equal(add.exitCode, 0, add.stderr);
+    assert.match(add.stdout, /после сообщения №7/);
+    messages = [...messages, { id: 8, text: "ответ", own: false, date: "2026-01-01T00:00:00Z" }];
+    const ctrl = new AbortController();
+    const running = service.start(ctrl.signal);
+    for (let i = 0; i < 50 && !sent.length; i++) await new Promise(r => setTimeout(r, 20));
+    ctrl.abort();
+    await running;
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].threadId, "project-thread");
+    assert.equal(sent[0].mode, "queue-if-active");
+    assert.match(sent[0].input[0].text, /Ответили в переписке «Пётр»: 1 сообщение/);
+    assert.ok(calls.every(c => c.action === "watch_poll"), "a look is watch_poll only, never a history read");
+    assert.deepEqual(calls.at(-1).params.chats, [{ chat_id: CHAT, after: 7 }]);
+    assert.equal(calls.at(-1).caller.threadId, "owner-chat", "read with the creator's rights");
+  } finally {
+    server.close();
+    delete process.env.VALLIS_TG_SOCKET;
+  }
 });

@@ -28,7 +28,7 @@ import { registerTelegramIntegrationTools } from "./integrations/tools.ts";
 import type { TrustedCaller } from "./integrations/provider.ts";
 import { livePlatformTools, liveToolRpc } from "./live-tools.ts";
 import { registerPlatformMcp } from "./live-tools-mcp.ts";
-import { commandReader, POLL_MS, serviceReader } from "./watch.ts";
+import { POLL_MS, serviceReader } from "./watch.ts";
 import { watches, WATCH_USAGE } from "./watch-command.ts";
 
 /** For the bridge: the rules in force for a conversation's project and their fingerprint (0.4.4). */
@@ -69,7 +69,6 @@ export default async function personalAssistant(bb: BbPluginApi) {
     threadId: { type: "string", label: "Personal coordinator thread ID", default: "" },
     ownerContact: { type: "boolean", label: "Tell every thread of this BB how to reach the owner through the assistant (assistant installation only)", default: true },
     teamLead: { type: "boolean", label: "Lead the team's tasks to the result (team-lead skill): an employee that walks the team's tasks on a schedule", default: false },
-    watchReader: { type: "string", label: "Subscriptions to answers (С29): the installation's own command that reads the owner's Telegram chats (`read`/`download`, JSON). Empty — read through «Мой Telegram»", default: "" },
   });
   let binding = await settings.get();
   settings.onChange(next => { binding = next; });
@@ -249,7 +248,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
         outputSchema: z.any(),
       } as never).catch(() => ({ ok: false, reason: "rpc_unavailable" }))) as { ok: boolean; reason?: string },
   });
-  // С29: subscriptions to an answer in a Telegram chat; read with the creator's rights, one message per batch.
+  // С29: subscriptions to an answer in a Telegram chat; read with the creator's rights, one message per batch. The
+  // plugin asks the «Мой Telegram» service every POLL_MS; the service answers from the events of the account's one
+  // connection, so nothing goes to Telegram per look.
   const sdkThreads = bb.sdk.threads as unknown as {
     list(a: object): Promise<{ id: string }[]>;
     send(a: object): Promise<unknown>;
@@ -262,12 +263,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
     ancestors: async threadId => (await sdkThreads.experimental_listAncestors?.({ threadIds: [threadId] }))
       ?.threads.find(t => t.threadId === threadId)?.ancestorIds ?? [],
     send: async (threadId, text) => { await sdkThreads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text }] }); },
-    readers: {
-      telegram: serviceReader(resolveCaller, (caller, action, params) =>
-        integrations.telegram.callAction(caller as TrustedCaller, action, params) as never),
-      command: commandReader(() => String(binding.watchReader ?? "").trim()),
-    },
-    source: () => String(binding.watchReader ?? "").trim() ? "command" : "telegram",
+    reader: serviceReader(resolveCaller, (caller, action, params) =>
+      integrations.telegram.callAction(caller as TrustedCaller, action, params) as never),
     ownerThread: () => binding.threadId || undefined,
     callerOf: async threadId => {
       const caller = await resolveCaller(threadId);
