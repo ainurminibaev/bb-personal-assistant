@@ -160,6 +160,7 @@ class TelegramClientProtocol(Protocol):
 
 
 ClientFactory = Callable[[str], TelegramClientProtocol]
+ENTITY_TTL = 3600.0  # seconds a chat's entity is reused before Telegram is asked again
 
 
 class TelethonAdapter:
@@ -177,6 +178,16 @@ class TelethonAdapter:
             flood_sleep_threshold=0,
         )
         self._client.flood_guard = self.flood_guard
+        self._entities: dict[int, tuple[float, Any]] = {}
+
+    async def _entity(self, chat_id: int) -> Any:
+        """The chat's entity, asked of Telegram once per ENTITY_TTL: every read used to cost a second request (С29)."""
+        cached = self._entities.get(chat_id)
+        if cached and time.monotonic() - cached[0] < ENTITY_TTL:
+            return cached[1]
+        entity = await self._client.get_entity(chat_id)
+        self._entities[chat_id] = (time.monotonic(), entity)
+        return entity
 
     def on_new_message(self, callback: Callable[[TgMessage], None]) -> None:
         """New messages of every chat, incoming and outgoing, as Telegram pushes them over this one connection."""
@@ -282,7 +293,7 @@ class TelethonAdapter:
     async def list_topics(self, chat_id: int, limit: int = 100) -> list[TgTopic]:
         from telethon import functions  # type: ignore[import-not-found]
 
-        entity = await self._client.get_entity(chat_id)
+        entity = await self._entity(chat_id)
         resp = await self._client(functions.channels.GetForumTopicsRequest(
             channel=entity, offset_date=0, offset_id=0, offset_topic=0, limit=limit,
         ))
@@ -301,7 +312,7 @@ class TelethonAdapter:
     ) -> list[TgMessage]:
         import datetime as dt
 
-        entity = await self._client.get_entity(chat_id)
+        entity = await self._entity(chat_id)
         kwargs: dict[str, Any] = {"limit": limit}
         if topic_id is not None:
             kwargs["reply_to"] = topic_id
@@ -323,7 +334,7 @@ class TelethonAdapter:
         return out
 
     async def download_media(self, chat_id: int, message_id: int, dest_path: Path, max_size_bytes: int) -> Path:
-        entity = await self._client.get_entity(chat_id)
+        entity = await self._entity(chat_id)
         msg = await self._client.get_messages(entity, ids=message_id)
         if not msg or not getattr(msg, "file", None):
             raise FileNotFoundError("Message has no downloadable attachment.")
@@ -344,7 +355,7 @@ class TelethonAdapter:
         as_media: bool = False,
         idempotency_key: int | None = None,
     ) -> int:
-        entity = await self._client.get_entity(chat_id)
+        entity = await self._entity(chat_id)
         kwargs: dict[str, Any] = {}
         if topic_id is not None:
             kwargs["reply_to"] = topic_id
@@ -362,7 +373,7 @@ class TelethonAdapter:
         return int(sent.id)
 
     async def edit_message(self, chat_id: int, message_id: int, new_text: str, *, no_preview: bool = False) -> bool:
-        entity = await self._client.get_entity(chat_id)
+        entity = await self._entity(chat_id)
         await self._client.edit_message(entity, message_id, new_text, link_preview=not no_preview)
         return True
 
@@ -375,8 +386,8 @@ class TelethonAdapter:
         target_topic_id: int | None = None,
         idempotency_key: int | None = None,
     ) -> int:
-        src = await self._client.get_entity(source_chat_id)
-        dst = await self._client.get_entity(target_chat_id)
+        src = await self._entity(source_chat_id)
+        dst = await self._entity(target_chat_id)
         kwargs: dict[str, Any] = {}
         if target_topic_id is not None:
             kwargs["reply_to"] = target_topic_id
@@ -385,7 +396,7 @@ class TelethonAdapter:
         return int(msg.id)
 
     async def click_button(self, chat_id: int, message_id: int, *, text: str | None = None, index: int | None = None) -> str:
-        entity = await self._client.get_entity(chat_id)
+        entity = await self._entity(chat_id)
         msg = await self._client.get_messages(entity, ids=message_id)
         if text is not None:
             res = await msg.click(text=text)
@@ -398,7 +409,7 @@ class TelethonAdapter:
     async def get_unread_reactions(self, chat_id: int, *, topic_id: int | None = None) -> dict[str, int]:
         from telethon import functions  # type: ignore[import-not-found]
 
-        entity = await self._client.get_entity(chat_id)
+        entity = await self._entity(chat_id)
         reactions = await self._client(functions.messages.GetUnreadReactionsRequest(
             peer=entity, offset_id=0, add_offset=0, limit=100, max_id=0, min_id=0,
             top_msg_id=topic_id,
@@ -415,7 +426,7 @@ class TelethonAdapter:
     async def mark_reactions_read(self, chat_id: int, *, topic_id: int | None = None, kinds: list[str] | None = None) -> bool:
         from telethon import functions  # type: ignore[import-not-found]
 
-        entity = await self._client.get_entity(chat_id)
+        entity = await self._entity(chat_id)
         selected = set(kinds or ["reactions", "mentions"])
         if "reactions" in selected:
             await self._client(functions.messages.ReadReactionsRequest(peer=entity, top_msg_id=topic_id))

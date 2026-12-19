@@ -194,6 +194,33 @@ class FloodGuardTests(unittest.TestCase):
         with self.assertRaises(FloodWait):
             asyncio.new_event_loop().run_until_complete(call())
 
+    @unittest.skipUnless(__import__("importlib").util.find_spec("telethon"), "telethon is not installed")
+    def test_the_real_client_asks_for_a_chat_once_per_ttl(self) -> None:
+        """Stand 19.12: every read cost get_entity + history; the chat is now asked of Telegram once per ENTITY_TTL."""
+        from service import client_adapter
+
+        adapter = client_adapter.TelethonAdapter(1, "0" * 32, "")
+        asked: list[int] = []
+
+        async def get_entity(chat_id: int) -> object:
+            asked.append(chat_id)
+            return object()
+
+        async def no_messages(*_a: object, **_k: object):
+            return
+            yield
+
+        adapter._client.get_entity = get_entity
+        adapter._client.iter_messages = no_messages
+        loop = asyncio.new_event_loop()
+        self.addCleanup(loop.close)
+        for _ in range(3):
+            loop.run_until_complete(adapter.iter_messages(CHAT_A, limit=5))
+        self.assertEqual(asked, [CHAT_A])
+        adapter._entities[CHAT_A] = (adapter._entities[CHAT_A][0] - client_adapter.ENTITY_TTL - 1, None)
+        loop.run_until_complete(adapter.iter_messages(CHAT_A, limit=5))
+        self.assertEqual(asked, [CHAT_A, CHAT_A])
+
 
 if __name__ == "__main__":
     unittest.main()
