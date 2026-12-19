@@ -66,10 +66,10 @@ tools:
   design-studio:
     what: Навык design-studio — одна точка входа для дизайн-задач (сайт, интерфейс, презентация, картинки, моушн) с 15 закреплёнными сторонними навыками внутри
     kind: plugin
-    # Закреплено на один выпуск репозитория (метка v1.69.0, коммит c1922d0): у плагина пока нет своих меток
-    # design-studio/vX.Y.Z. Обновление — новая метка в этой строке после проверки; откат — прежняя метка.
-    # Проверка: python3 skills/design-studio/scripts/vendor.py --check в папке плагина → «ok: 15 pinned skills».
-    source: git:https://github.com/ainurminibaev/mission-control-kit.git@semver:1.69.0
+    # Свои метки design-studio/vX.Y.Z (v0.1.0 — коммит c1922d0); префикс — в самом источнике, поэтому без tag_prefix:
+    # BB не принимает --tag-prefix вместе с явным semver:. Проверка: python3 skills/design-studio/scripts/vendor.py
+    # --check в папке плагина → «ok: 15 pinned skills».
+    source: git:https://github.com/ainurminibaev/mission-control-kit.git@semver:design-studio/:^0.1.0
     subdirectory: plugins/design-studio
     installs: [assistant, employee, agents]
 
