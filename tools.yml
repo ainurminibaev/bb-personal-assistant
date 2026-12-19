@@ -21,11 +21,39 @@
 #   mcp    — MCP-процесс (command) в .mcp.json и .codex/config.toml установки; ключи (secrets) — из хранилища
 #            доступов при запуске (vallis-secret run), вход (login.dir) — закрытая папка, которую ведёт сам MCP;
 #   service — служба сервера, одна на сервер вне любого BB: ставит установщик общих служб, здесь — только состояние.
-# Описание формата и уровней — docs/tools.md.
+#
+# Только описываются (С134): ставит их не этот установщик, а тот, кто назван в update; состояние и версии читает
+# исполнитель обновлений (updates/), установщик (setup.py, tools.py install) их не видит:
+#   bb — сам BB; agent-cli — CLI агента; runtime — среда (Node, uv, gh); container — контейнер сервера (дайджест образа);
+#   backup — резервная копия установки (свежесть); apt — пакеты системы без закрепления; description — копия описания
+#   организации у установки; config — настройка агента, которую ставит сам setup.py (хуки, политика Codex).
+#
+# Поля обновления (у каждой строки; проверяет updates/components.py и тест выпуска tests/test_updates_components.py):
+#   scope    account — у каждой установки своё; server — одно на сервер (отчёт сервера, вне номера выпуска установки);
+#   latest   откуда узнать новую версию: npm:<пакет>, git-tags:<url>[#<приставка>], github-release:<владелец>/<репо>,
+#            pypi:<пакет>, docker:<образ>, bb-updates:<что>, bb-plugin, apt, platform (приходит с выпуском платформы);
+#            источник-папка (path:) для платформы запрещён;
+#   probe    как узнать, что стоит: bb-plugin, bb-app, npm, cli, skill, hook, service, platform-file:<путь в пакете>,
+#            command:<программа> [аргументы], container:<имя>, apt:<пакеты через запятую>, backup:<файл-отметка>,
+#            git:<папка>; по умолчанию — по виду строки;
+#   update   кто ставит: bb-app, bb-updates, bb-plugin, installer, platform, script:<путь> [аргументы], manual;
+#   rollback plugin-reinstall, symlink (прежняя ревизия рядом), keep-prev (контейнер -prev), snapshot (снимок С131), none;
+#   approval auto, owner-button (общий BB владельца, первая цифра), admin (службы сервера — кнопка администратора);
+#   pinned   false — версия не закреплена (пакеты системы): сводка показывает факт, расхождением не считает;
+#   where    где стоит: <data> — данные BB, <runtime> — среда BB, ~ — домашняя папка учётки, <workspace> — папка установки;
+#   max_age_hours  для backup — старше этого копия считается несвежей.
+# Описание формата и уровней — docs/tools.md; центр обновлений — docs/updates.md.
 
 tools:
   telegram-projects:
     what: Мост Telegram — чат и группы, поиск по истории переписки, отправка
+    scope: account
+    where: <data>/plugins/telegram-projects
+    latest: bb-plugin
+    probe: bb-plugin
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
     kind: plugin
     source: git:https://github.com/ainurminibaev/bb-plugin-telegram-projects.git@semver:^0.9.1-personal.24
     core: true
@@ -34,6 +62,13 @@ tools:
 
   personal-assistant:
     what: Плагин платформы — ведение поручений (task-tracking), делегирование, замок гостевых тредов
+    scope: account
+    where: <data>/plugins/personal-assistant
+    latest: bb-plugin
+    probe: bb-plugin
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
     kind: plugin
     source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:^0.4.0
     core: true
@@ -41,6 +76,13 @@ tools:
 
   knowledge-base:
     what: Личная база знаний
+    scope: account
+    where: <data>/plugins/knowledge-base
+    latest: bb-plugin
+    probe: bb-plugin
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
     kind: plugin
     source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:^0.4.0
     subdirectory: plugins/knowledge-base
@@ -48,6 +90,13 @@ tools:
 
   thread-cleanup:
     what: Уборка законченных подтредов в архив раз в сутки, без хода модели; поручение — только закрытое
+    scope: account
+    where: <data>/plugins/thread-cleanup
+    latest: bb-plugin
+    probe: bb-plugin
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
     kind: plugin
     source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:^0.4.3
     subdirectory: plugins/thread-cleanup
@@ -55,6 +104,13 @@ tools:
 
   image-gen:
     what: Генерация и правка картинок при любой модели агента; рисует Codex
+    scope: account
+    where: <data>/plugins/image-gen
+    latest: bb-plugin
+    probe: bb-plugin
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
     kind: plugin
     source: git:https://github.com/ainurminibaev/bb-config.git@^0.1.0
     subdirectory: plugins/image-gen
@@ -75,6 +131,13 @@ tools:
 
   context-mode:
     what: Большие выводы команд остаются вне контекста агента; Codex и Claude Code
+    scope: account
+    where: <runtime>/node/lib/node_modules/context-mode
+    latest: npm:context-mode
+    probe: npm
+    update: installer
+    rollback: snapshot
+    approval: auto
     kind: npm
     package: context-mode
     version: 2.2.1
@@ -83,6 +146,13 @@ tools:
 
   agent-compat:
     what: Навык совместимости правил — AGENTS.md главный, CLAUDE.md одной строкой @AGENTS.md
+    scope: account
+    where: ~/.agents/skills/agent-compat
+    latest: git-tags:https://github.com/ainurminibaev/bb-config.git#shared-guides/
+    probe: skill
+    update: installer
+    rollback: snapshot
+    approval: auto
     kind: skill
     repo: https://github.com/ainurminibaev/bb-config.git
     ref: shared-guides/v0.1.0
@@ -92,6 +162,13 @@ tools:
 
   agent-mail:
     what: Своя почта агента — завести ящик через API почтового сервиса и читать письма с кодами
+    scope: account
+    where: <data>/plugins/personal-assistant
+    latest: platform
+    probe: skill
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
     kind: skill
     plugin: personal-assistant        # навык-инструкция приходит с плагином платформы
     setting:
@@ -102,6 +179,13 @@ tools:
 
   claude-md-guard:
     what: Хук Claude Code — в CLAUDE.md только импорт @AGENTS.md, правила идут в AGENTS.md
+    scope: account
+    where: ~/.claude/settings.json
+    latest: git-tags:https://github.com/ainurminibaev/bb-config.git
+    probe: hook
+    update: installer
+    rollback: snapshot
+    approval: auto
     kind: hook
     repo: https://github.com/ainurminibaev/bb-config.git
     ref: v1.16.0
@@ -110,6 +194,13 @@ tools:
 
   browser:
     what: Браузер агента — открывать страницы, читать, нажимать, заполнять формы, снимки (штатный BB)
+    scope: account
+    where: <data>/plugins/browser-automation/host-data/runtime/chrome
+    latest: bb-updates:bb-app
+    probe: bb-plugin
+    update: installer
+    rollback: snapshot
+    approval: auto
     kind: plugin
     source: builtin:browser-automation
     plugin_id: browser-automation
@@ -131,6 +222,13 @@ tools:
 
   web-reading-browsers:
     what: Чтение публичных страниц — Scrapling и Obscura (обычная и stealth), команда vallis-web
+    scope: account
+    where: ~/.local/share/vallis/web-reading
+    latest: platform
+    probe: cli
+    update: installer
+    rollback: symlink
+    approval: auto
     kind: cli
     path: deploy/web-reading/vallis-web
     check: [--check, scrapling-0.5.4_obscura-0.2.9-r3]
@@ -153,6 +251,13 @@ tools:
 
   secrets-store:
     what: Хранилище доступов — пароли, ключи и входы агента, свои и выданные; значения не печатаются (С37)
+    scope: account
+    where: ~/.local/bin/vallis-secret
+    latest: platform
+    probe: platform-file:deploy/vallis-secret
+    update: installer
+    rollback: snapshot
+    approval: auto
     kind: cli
     path: deploy/vallis-secret         # из пакета платформы; навык secrets-store приходит с плагином платформы
     requires: [age, age-keygen]        # официальный выпуск age, ставится рядом с командой; системный пакет не нужен
@@ -175,6 +280,13 @@ tools:
 
   google-workspace:
     what: Google Drive, документы и таблицы своего Google-аккаунта агента (С51)
+    scope: account
+    where: .mcp.json, .codex/config.toml
+    latest: pypi:workspace-mcp
+    probe: mcp
+    update: installer
+    rollback: snapshot
+    approval: auto
     kind: mcp
     command: [uvx, --python, "3.12", workspace-mcp==2.5.0, --single-user,
               --tools, drive, docs, sheets, --tool-tier, extended]
@@ -194,6 +306,13 @@ tools:
 
   commitments:
     what: Поручения и договорённости людей из групп — список и ежедневная сводка, только чтение переписки (С91, С92) — vallis-commitments
+    scope: account
+    where: ~/.local/bin/vallis-commitments
+    latest: platform
+    probe: platform-file:deploy/vallis-commitments
+    update: installer
+    rollback: snapshot
+    approval: auto
     kind: cli
     path: deploy/vallis-commitments    # из пакета платформы; навык commitments приходит с плагином платформы, только разговору владельца
     check: [guide]                     # команда отвечает; список ведёт плагин платформы в папке установки (bb personal-assistant commitments)
@@ -202,6 +321,14 @@ tools:
 
   speech:
     what: Расшифровка речи каскадом — выбор исполнителя, русская и татарская модели, Codex; одна служба на сервер
+    scope: server
+    where: /opt/bb-speech
+    latest: platform
+    probe: service
+    update: script:deploy/speech/install.sh
+    units: [bb-speech-ru.socket, bb-speech-ru.service, bb-speech-multi.socket, bb-speech-multi.service]
+    rollback: none
+    approval: admin
     kind: service
     check_commands: [voice-to-text]
     check_units: {ru: bb-speech-ru.socket, multi: bb-speech-multi.socket}   # по профилям службы
@@ -211,6 +338,13 @@ tools:
 
   pdf:
     what: PDF с общим оформлением платформы, чтение PDF (pdftotext) и картинки HTML-карточек (схема разбора голосового) — vallis-pdf
+    scope: server
+    where: /opt/vallis-pdf
+    latest: platform
+    probe: service
+    update: script:deploy/pdf/install.sh
+    rollback: none
+    approval: admin
     kind: service
     check_commands: [vallis-pdf, /usr/local/bin/vallis-pdf]   # на PATH учётки (--prefix) или на весь сервер
     check_run: [vallis-pdf, --check]   # что реально запускается: PDF, чтение PDF, схема
@@ -220,6 +354,14 @@ tools:
 
   decide:
     what: Быстрое решение — выбор из списка, да/нет, оценка за секунды (реакции моста и др.); одна служба на сервер, провайдер в самой службе
+    scope: server
+    where: /opt/bb-decide
+    latest: platform
+    probe: service
+    update: script:deploy/decide/install.sh
+    units: [bb-decide.socket, bb-decide.service]
+    rollback: none
+    approval: admin
     kind: service
     check_commands: [/usr/local/bin/vallis-decide]
     check_units: [bb-decide.socket]
@@ -228,8 +370,280 @@ tools:
     installs: [assistant, employee, agents]
   telegram-integration:
     what: Интеграция «Мой Telegram» — личный и общий аккаунт Telegram с QR-входом и правами по чатам (С128)
+    scope: server
+    where: /opt/vallis-tg
+    latest: platform
+    probe: service
+    update: script:deploy/telegram-integration/install.py
+    names: [vallis-tg-status]
+    rollback: none
+    approval: admin
     kind: service
     check_commands: [/usr/local/bin/vallis-tg-status]
     check_status: [/usr/local/bin/vallis-tg-status, --json]
     install: настройте HTTPS-адрес и ключи приложения Telegram по docs/install.md, затем запустите setup.py telegram-integration
     installs: [assistant, employee]
+
+  # --- Описываются, ставит не этот установщик (С134) ------------------------------------------------------------
+
+  bb-app:
+    what: Сам BB — сервер, лаунчер и встроенные плагины (browser-automation, provider-codex, connect и др.)
+    kind: bb
+    scope: account
+    installs: [assistant, employee, agents]
+    where: <runtime>/tools/node_modules/bb-app
+    latest: npm:bb-app
+    probe: bb-app
+    update: script:deploy/server-setup.sh
+    rollback: snapshot
+    approval: owner-button          # общий BB владельца — кнопкой; выделенные BB — установщиком платформы (Р-А, сдача 5)
+
+  codex-cli:
+    what: Codex CLI агента
+    kind: agent-cli
+    scope: account
+    installs: [assistant, employee, agents]
+    where: <runtime>/tools/node_modules/@openai/codex
+    latest: npm:@openai/codex
+    probe: command:codex --version
+    update: script:deploy/server-setup.sh
+    rollback: snapshot
+    approval: auto
+
+  claude-code:
+    what: Claude Code — второй агент помощника
+    kind: agent-cli
+    scope: account
+    installs: [assistant]
+    default: false
+    where: ~/.local/share/claude/versions
+    latest: bb-updates:claude-code
+    probe: command:claude --version
+    update: bb-updates
+    rollback: symlink               # прежние версии лежат рядом в versions/
+    approval: auto
+
+  node:
+    what: Node.js — среда BB и CLI
+    kind: runtime
+    scope: account
+    installs: [assistant, employee, agents]
+    where: <runtime>/node
+    latest: github-release:nodejs/node
+    probe: command:node --version
+    update: script:deploy/server-setup.sh
+    rollback: snapshot
+    approval: admin
+
+  uv:
+    what: uv и uvx — запуск MCP на Python (Google Workspace)
+    kind: runtime
+    scope: account
+    installs: [assistant, employee]
+    where: <runtime>/node/bin/uv
+    latest: github-release:astral-sh/uv
+    probe: command:uv --version
+    update: manual
+    rollback: none
+    approval: admin
+    pinned: false
+
+  gh:
+    what: GitHub CLI агента
+    kind: runtime
+    scope: account
+    installs: [assistant, employee]
+    where: ~/.local/bin/gh
+    latest: github-release:cli/cli
+    probe: command:gh --version
+    update: manual
+    rollback: none
+    approval: admin
+    pinned: false
+
+  employee-gh:
+    what: Вход агента в GitHub через приложение организации — employee-gh (deploy/github-app.md)
+    kind: cli
+    path: deploy/employee-gh
+    default: false
+    installs: [employee]
+    scope: account
+    where: ~/.local/bin/employee-gh
+    latest: platform
+    probe: platform-file:deploy/employee-gh
+    update: manual
+    rollback: none
+    approval: admin
+
+  google-connect:
+    what: Подключение Google-таблиц агента (mcp-google-sheets) — google-connect
+    kind: cli
+    path: deploy/google/google-connect
+    default: false
+    installs: [employee]
+    scope: account
+    where: ~/.local/bin/google-connect
+    latest: platform
+    probe: platform-file:deploy/google/google-connect
+    update: manual
+    rollback: none
+    approval: admin
+
+  tool-catalog:
+    what: Каталог инструментов — найти, описать и вызвать инструмент любого хоста BB
+    kind: plugin
+    source: git:https://github.com/ainurminibaev/bb-tool-catalog.git@semver:^0.4.0
+    installs: [assistant, employee]
+    scope: account
+    where: <data>/plugins/tool-catalog
+    latest: bb-plugin
+    probe: bb-plugin
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
+
+  project-command:
+    what: Команды агентов под своими учётками — подтреды, расписания, свои чаты и проекты (BB агентов)
+    kind: plugin
+    source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:^0.4.0
+    subdirectory: plugins/project-command
+    installs: [agents]
+    scope: account
+    where: <data>/plugins/project-command
+    latest: bb-plugin
+    probe: bb-plugin
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
+
+  guest-thread-guard:
+    what: Хук замка гостевых тредов и гостевая политика Codex (vallis_guest_platform) — ставит setup.py
+    kind: config
+    installs: [assistant, employee]
+    scope: account
+    where: <workspace>/.bb/hooks, ~/.codex/config.toml
+    latest: platform
+    probe: platform
+    update: platform
+    rollback: snapshot
+    approval: auto
+
+  organization-description:
+    what: Копия описания организации у установки (organization.yml, роль и правила сотрудника)
+    kind: description
+    scope: account
+    installs: [employee]
+    where: <workspace>/../..
+    latest: git-tags:organization
+    probe: git:<workspace>/../..
+    update: manual                  # сейчас не обновляется; копия тянется при установке (git pull --ff-only)
+    rollback: none
+    approval: admin
+
+  backup:
+    what: Резервная копия установки по расписанию с проверкой
+    kind: backup
+    scope: account
+    installs: [assistant, employee]
+    where: задаётся профилем установки (backupStamp)
+    latest: none
+    probe: backup:profile
+    update: manual
+    rollback: none
+    approval: admin
+    max_age_hours: 26
+
+  telegram-bot-api:
+    what: Локальный сервер Telegram Bot API (Docker) — большие файлы и быстрые ответы моста
+    kind: container
+    scope: server
+    installs: [assistant, employee]
+    where: контейнер vallis-telegram-api
+    version: sha256:e5dda1cf525887aa6a9629824bc5984a9809614d9c2109aed9374c25ae29f957
+    latest: docker:aiogram/telegram-bot-api
+    probe: container:vallis-telegram-api
+    update: script:deploy/telegram-local.sh upgrade
+    rollback: keep-prev
+    approval: admin
+
+  docker:
+    what: Docker — для локального сервера Telegram Bot API
+    kind: apt
+    scope: server
+    installs: [assistant, employee]
+    where: пакет системы
+    latest: apt
+    probe: apt:docker.io,docker-ce
+    update: manual
+    rollback: none
+    approval: admin
+    pinned: false
+
+  base-packages:
+    what: Пакеты системы, которые ставит server-setup.sh (git, python3, bubblewrap, nftables, ffmpeg и др.)
+    kind: apt
+    scope: server
+    installs: [assistant, employee, agents]
+    where: пакеты системы
+    latest: apt
+    probe: apt:git,python3,python3-yaml,bubblewrap,nftables,ffmpeg,jq,curl,rsync
+    update: manual                  # автоматические обновления безопасности Ubuntu
+    rollback: none
+    approval: admin
+    pinned: false
+
+  bb-isolation:
+    what: Защита сетевых портов служб BB на общем сервере (nftables) — deploy/bb-isolation.sh, bb-service-shell.conf
+    kind: service
+    check_commands: [/usr/sbin/nft]
+    installs: [assistant, employee, agents]
+    scope: server
+    where: правила nftables, /etc/systemd/system/*.d/bb-service-shell.conf
+    latest: platform
+    probe: platform-file:deploy/bb-isolation.sh
+    update: script:deploy/bb-isolation.sh
+    rollback: none
+    approval: admin
+
+  bb-agents:
+    what: BB агентов, вход и замки (bb-agents, bb-agents-login, bb-agents-firewall) — deploy/agents
+    kind: service
+    check_units: [bb-agents-login.timer, bb-agents-firewall.service]
+    units: [bb-agents.service, bb-agents-login.service]
+    installs: [agents]
+    scope: server
+    where: /opt/bb-agents
+    latest: platform
+    probe: platform-file:deploy/agents/firewall.sh
+    update: script:deploy/agents/install-agent.sh
+    rollback: none
+    approval: admin
+
+  updates-executor:
+    what: Исполнитель обновлений — сверка, отчёты установок и сервера, профили /etc/vallis/updates (С131, С134)
+    kind: service
+    check_units: [vallis-updates.timer]
+    units: [vallis-updates.service]
+    names: [vallis-updates]
+    installs: [assistant, employee, agents]
+    scope: server
+    where: /opt/vallis-updates, /etc/vallis/updates
+    latest: platform
+    probe: service
+    update: script:deploy/updates/install.sh
+    rollback: none
+    approval: admin
+
+  updates-mailbox:
+    what: Ящик организации — приём отчётов, список установок, политика (центр обновлений; не на установках)
+    kind: service
+    check_units: [vallis-updates-mailbox.service]
+    units: [vallis-updates-daily.service, vallis-updates-daily.timer]
+    installs: []
+    scope: server
+    where: /var/lib/vallis-updates-mailbox
+    latest: platform
+    probe: service
+    update: script:deploy/updates/install.sh --mailbox
+    rollback: none
+    approval: admin

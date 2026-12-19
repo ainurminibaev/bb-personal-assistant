@@ -57,14 +57,22 @@ def load_yaml(path):
         return yaml.safe_load(stream) or {}
 
 
-def load(path=REGISTRY):
+# Lines the installer only describes (С134): who installs them is said in `update` (BB, the server setup, a script of
+# deploy/), their state and versions are read by the update executor (updates/), never installed by this file.
+DESCRIBED_KINDS = ("bb", "agent-cli", "runtime", "container", "backup", "apt", "description", "config")
+
+
+def load(path=REGISTRY, described=False):
+    """The lines the installer installs; described=True adds the described-only lines (updates/components.py)."""
     tools = load_yaml(path).get("tools") or {}
     for name, tool in tools.items():
-        if tool.get("kind") not in TOOL_KINDS:
+        if tool.get("kind") not in TOOL_KINDS + DESCRIBED_KINDS:
             raise SystemExit(f"tools.yml {name}: unknown kind {tool.get('kind')}")
         if not set(tool.get("installs") or ()) <= set(KINDS):
             raise SystemExit(f"tools.yml {name}: unknown installation kind in installs")
-    return tools
+    if described:
+        return tools
+    return {name: tool for name, tool in tools.items() if tool["kind"] in TOOL_KINDS}
 
 
 def _names(section, key):
@@ -1345,6 +1353,50 @@ def bb_command(prefix):
     return bb
 
 
+# --- reading the settings: an unknown descriptive field warns, it does not stop the installer --------------
+
+UNKNOWN_FIELD = "unknown field, not used"
+
+
+def split_problems(problems):
+    """(blocking, warnings): a field this version does not know is a warning (С131: a harmless description field
+    must not stop an update); everything else stops the installer as before."""
+    blocking = [p for p in problems if not p.endswith(UNKNOWN_FIELD)]
+    return blocking, [p for p in problems if p.endswith(UNKNOWN_FIELD)]
+
+
+def settings_form(root):
+    """The form of the installation's settings: field names of its description files, no values (for the report)."""
+    import organization as org
+    form = {}
+    if root.parent.name == "employees" and (root.parent.parent / "organization.yml").is_file():
+        files = {"organization.yml": root.parent.parent / "organization.yml", "employee.yml": root / "employee.yml",
+                 "passport.yml": root / "passport.yml"}
+        for label, path in files.items():
+            if path.is_file():
+                data = org.load_yaml(path)
+                form[label] = sorted(str(k) for k in data)
+                if label in ("organization.yml", "employee.yml") and isinstance(data.get("tools"), dict):
+                    form[f"{label}:tools"] = sorted(str(k) for k in data["tools"])
+    return form
+
+
+def check_form(form):
+    """Static check of a settings form by this version, without BB and without values: (blocking, warnings)."""
+    import organization as org
+    known = {"employee.yml": org.EMPLOYEE_FIELDS, "passport.yml": org.PASSPORT_FIELDS,
+             "organization.yml:tools": {"exclude", "add"}, "employee.yml:tools": {"exclude", "add"}}
+    problems = []
+    for label, fields in sorted((form or {}).items()):
+        if not isinstance(fields, list):
+            problems.append(f"{label}: the form must list field names")
+            continue
+        for field in sorted(set(map(str, fields)) - known.get(label, set(fields))):
+            name = label.replace(":tools", " tools.")
+            problems.append(f"{name}{'' if name.endswith('.') else ' '}{field}: {UNKNOWN_FIELD}")
+    return split_problems(problems)
+
+
 # --- employee or assistant folder: what the installation is ----------------------------------------------
 
 def describe_folder(root):
@@ -1396,10 +1448,39 @@ def egress_command(args):
     return 0
 
 
+def check_main(args, registry):
+    """check-config: this version reads the installation's settings and says what it would refuse, changing nothing.
+    check-form: the same from a settings form of a report (field names only), without the installation."""
+    if args.action == "check-form":
+        if not args.form:
+            raise SystemExit("check-form needs --form <file with the settings form>")
+        form = json.loads(args.form.read_text(encoding="utf-8"))
+        blocking, warnings = check_form(form.get("form", form) if isinstance(form, dict) else form)
+    else:
+        root = args.workspace.expanduser().resolve()
+        kind, name, description, employee, problems = describe_folder(root)
+        kind = kind or args.kind or "assistant"
+        _, more = select(registry, kind, description, employee)
+        if name:
+            more += mcp_servers(description, employee, name)[1] + described_secrets(description, employee, name)[2]
+            more += described_spaces(description, employee, name)[1]
+        blocking, warnings = split_problems(problems + more)
+    if args.json:
+        print(json.dumps({"ok": not blocking, "blocking": blocking, "warnings": warnings}, ensure_ascii=False))
+    else:
+        for line in blocking:
+            print(f"refused: {line}")
+        for line in warnings:
+            print(f"warning: {line}")
+        print("settings: " + ("refused by this version" if blocking else "accepted by this version"))
+    return 1 if blocking else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tools.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("status", "install", "prepare-browser-user", "egress"))
+    parser.add_argument("action", choices=("status", "install", "prepare-browser-user", "egress", "check-config", "check-form"))
+    parser.add_argument("--form", type=Path, help="check-form: a JSON file with the settings form of a report")
     parser.add_argument("--json", action="store_true", help="machine-readable state (format: docs/tools.md)")
     parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="BB project folder of the installation")
     parser.add_argument("--kind", choices=KINDS, help="installation kind (default: from the folder and the bridge)")
@@ -1433,6 +1514,8 @@ def main(argv=None):
             raise SystemExit(str(error)) from None
         return 0
     registry = load()
+    if args.action in ("check-config", "check-form"):
+        return check_main(args, registry)
     sources = dict(s.split("=", 1) for s in args.tool_source if "=" in s)
     global RERUN
     if args.kind == "agents" or args.account:
