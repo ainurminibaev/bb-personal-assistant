@@ -378,11 +378,11 @@ tools:
   telegram-integration:
     what: Интеграция «Мой Telegram» — личный и общий аккаунт Telegram с QR-входом и правами по чатам (С128)
     scope: server
-    where: /opt/vallis-tg
+    where: /opt/vallis-integrations/telegram-releases    # выпуски службы; /usr/local/bin/vallis-tg-status
     latest: platform
     probe: service
     update: script:deploy/telegram-integration/install.py
-    names: [vallis-tg-status]
+    names: [vallis-tg-status, vallis-integrations]
     units: [vallis-tg@.service, vallis-tg@.socket, vallis-tg.service, vallis-tg.socket]   # telegram-account/systemd; без @ — прежняя одиночная установка
     rollback: none
     approval: admin
