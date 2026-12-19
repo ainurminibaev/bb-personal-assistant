@@ -4,7 +4,7 @@ Every operation used to open its own connection and close it. With subscriptions
 connection to the owner's account every few seconds — a way to Telegram's limits. Now operations of one account
 share one client: `connect()` takes a lease on it (connecting only if nobody holds it), `disconnect()` returns the
 lease (disconnecting only when nobody holds it and the subscription hub has not pinned it). The same client keeps
-the account's FloodGuard, so a FLOOD_WAIT stops every request of that account, not just one operation.
+the account's FloodGuard, so a FLOOD_WAIT stops that kind of request in every operation of the account.
 
 New logins (the setup wizard) never go through here: their session string is empty and changes on sign-in.
 

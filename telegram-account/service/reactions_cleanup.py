@@ -14,7 +14,7 @@ aggregated numbers, no names and no texts.
 
 Moved here from the owner's assistant's script (reactions.py) when its session moved into the service: the service
 is the session's only client, so the clean-up runs over the service's connection. A FLOOD_WAIT is not slept through
-here (the account's FloodGuard stops every request of the account); the next scheduled run continues.
+here (the account's FloodGuard stops this kind of request meanwhile); the next scheduled run continues.
 """
 from __future__ import annotations
 

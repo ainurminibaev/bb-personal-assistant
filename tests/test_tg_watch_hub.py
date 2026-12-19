@@ -178,8 +178,16 @@ class FloodGuardTests(unittest.TestCase):
         clock.now += 1
         guard.check()
         named = []
-        FloodGuard(clock=clock, on_wait=lambda s, what=None: named.append((s, what))).hit(28, "GetUnreadReactionsRequest")
-        self.assertEqual(named, [(28, "GetUnreadReactionsRequest")])
+        g = FloodGuard(clock=clock, on_wait=lambda s, what=None: named.append((s, what)))
+        g.hit(28, "GetUnreadMentionsRequest")
+        self.assertEqual(named, [(28, "GetUnreadMentionsRequest")])
+        # Telegram limited one kind of request: only it waits; the assistant's reads go on (stand of 19.12:
+        # the hourly reactions pass blocked every read of the account for minutes).
+        with self.assertRaises(FloodWait):
+            g.check("GetUnreadMentionsRequest")
+        g.check("GetHistoryRequest")
+        self.assertEqual(g.remaining(), 28)
+        self.assertEqual(g.remaining("GetHistoryRequest"), 0)
 
     @unittest.skipUnless(__import__("importlib").util.find_spec("telethon"), "telethon is not installed")
     def test_the_real_client_sends_nothing_while_waiting(self) -> None:

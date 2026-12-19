@@ -85,30 +85,41 @@ class FloodWait(Exception):
 
 
 class FloodGuard:
-    """One account's FLOOD_WAIT: remembered, logged once, and no request goes out until it passes.
+    """One account's FLOOD_WAITs: remembered, logged once, and the limited request does not go out until it passes.
 
     Telethon would otherwise sleep through short waits silently and retry; here every wait is logged and the
     request fails at once, so nothing repeats while Telegram asked to wait (С29: subscriptions must never push
-    the owner's account towards limits).
+    the owner's account towards limits). Telegram limits one kind of request (for example the unread-mentions
+    count of the hourly reactions pass); other requests of the account go on, as they did before the service.
+    A wait without a named request stops every request of the account.
     """
 
-    def __init__(self, clock: Callable[[], float] = time.time, on_wait: Callable[[int], None] | None = None):
-        self.until = 0.0
+    ALL = ""
+
+    def __init__(self, clock: Callable[[], float] = time.time, on_wait: Callable[..., None] | None = None):
+        self.until: dict[str, float] = {}
         self.clock = clock
         self.on_wait = on_wait
 
-    def remaining(self) -> int:
-        return max(0, math.ceil(self.until - self.clock()))
+    def remaining(self, what: str | None = None) -> int:
+        """Seconds left for this kind of request (any wait of the account when what is None)."""
+        now = self.clock()
+        if what is None:
+            ends = list(self.until.values())
+        else:
+            ends = [self.until.get(what, 0.0), self.until.get(self.ALL, 0.0)]
+        return max([0] + [math.ceil(end - now) for end in ends])
 
-    def check(self) -> None:
-        left = self.remaining()
+    def check(self, what: str | None = None) -> None:
+        left = self.remaining(what) if what is not None else self.remaining(self.ALL)
         if left > 0:
             raise FloodWait(left)
 
     def hit(self, seconds: int, what: str | None = None) -> FloodWait:
-        """what: the request Telegram limited (its type name), so the journal says which one to spare."""
+        """what: the request Telegram limited (its type name); the journal says which one, and only it waits."""
         seconds = max(1, int(seconds))
-        self.until = max(self.until, self.clock() + seconds)
+        key = what or self.ALL
+        self.until[key] = max(self.until.get(key, 0.0), self.clock() + seconds)
         if self.on_wait is not None:
             self.on_wait(seconds) if what is None else self.on_wait(seconds, what)
         return FloodWait(seconds)
@@ -602,7 +613,7 @@ def _guarded_client_class() -> Any:
             flood_guard: FloodGuard
 
             async def _call(self, sender: Any, request: Any, ordered: bool = False, flood_sleep_threshold: Any = None) -> Any:
-                self.flood_guard.check()
+                self.flood_guard.check(type(request).__name__)
                 try:
                     return await super()._call(sender, request, ordered=ordered, flood_sleep_threshold=0)
                 except (errors.FloodWaitError, errors.FloodPremiumWaitError) as exc:
