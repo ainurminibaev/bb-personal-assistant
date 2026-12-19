@@ -641,7 +641,7 @@ tools:
     what: BB агентов, вход и замки (bb-agents, bb-agents-login, bb-agents-firewall) — deploy/agents
     kind: service
     check_units: [bb-agents-login.timer, bb-agents-firewall.service]
-    units: [bb-agents.service, bb-agents-login.service]
+    units: [bb-agents.service, bb-agents-login.service, bb-agents-login.path]
     installs: [agents]
     scope: server
     where: /usr/local/lib/bb-agents/firewall.sh        # и BB агентов в /opt/bb-agents
