@@ -111,6 +111,15 @@ def build(installations, reports, servers, now):
             "servers": server_rows}
 
 
+def word_installations(n):
+    """«1 установка», «3 установки», «5 установок»."""
+    if n % 10 == 1 and n % 100 != 11:
+        return "установка"
+    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        return "установки"
+    return "установок"
+
+
 def line(data):
     """Level 1: one line for the fleet (the daily line to the administrator)."""
     counts = data["counts"]
@@ -119,7 +128,7 @@ def line(data):
     parts = [f"{STATES[s][0]} {counts[s]}" for s in STATES if s != "on-release" and counts.get(s)]
     rings = ", ".join(f"{ring}: выпуск {info['release'] if info['release'] is not None else '—'}"
                       for ring, info in data["rings"].items())
-    head = f"Обновления: {total} установок, на выпуске {on}"
+    head = f"Обновления: {total} {word_installations(total)}, на выпуске {on}"
     tail = []
     if parts:
         tail.append("; ".join(parts))
@@ -152,7 +161,7 @@ def text(data, limit=GROUP_LIMIT):
         out.append("")
         out.append(f"вне списка ({len(data['outside'])}) — нет строки в tools.yml")
         for name, ids in list(data["outside"].items())[:limit]:
-            out.append(f"  {name} — {len(ids)} установ{'ка' if len(ids) == 1 else 'ок'}")
+            out.append(f"  {name} — {len(ids)} {word_installations(len(ids))}")
         if len(data["outside"]) > limit:
             out.append(f"  … и ещё {len(data['outside']) - limit}")
     servers = [s for s in data["servers"] if s["issues"] or s["outside"] or s["stale"]]

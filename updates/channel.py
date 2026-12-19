@@ -216,7 +216,8 @@ def _signed(base, relative, keys, namespace):
     except Rejected:
         raise
     except Exception as error:  # network, TLS, HTTP status: the showcase is unreachable, nothing changes
-        raise Rejected("unreachable", f"{relative}: {type(error).__name__}") from None
+        reason = getattr(error, "reason", None) or getattr(error, "code", None)
+        raise Rejected("unreachable", f"{relative}: {type(error).__name__}" + (f" {reason}" if reason else "")) from None
     if not verify(body, signature.decode(), keys, namespace):
         raise Rejected("signature", relative)
     try:
