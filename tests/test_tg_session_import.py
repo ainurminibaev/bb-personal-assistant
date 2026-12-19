@@ -373,5 +373,32 @@ class UnknownChatAfterRestartTest(unittest.TestCase):
         self.assertEqual((sent[0].peer, sent[0].limit), ("forum-entity", 5))
 
 
+    def test_a_preview_only_edit_sends_the_current_text_and_not_modified_is_a_plain_answer(self) -> None:
+        from telethon import errors
+        adapter = TelethonAdapter.__new__(TelethonAdapter)
+        adapter._entities = {FRIEND_CHAT: (time.monotonic(), "friend-entity")}
+        adapter._dialogs_warmed = 0
+        edits = []
+
+        class Client:
+            unchanged = False
+
+            async def get_messages(self, entity, ids):
+                return type("Msg", (), {"text": "**see** https://example.org"})()
+
+            async def edit_message(self, entity, message_id, text, link_preview=True):
+                if self.unchanged:
+                    raise errors.MessageNotModifiedError(request=None)
+                edits.append((entity, message_id, text, link_preview))
+
+        adapter._client = Client()
+        self.assertTrue(asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "", no_preview=True)))
+        self.assertEqual(edits, [("friend-entity", 5, "**see** https://example.org", False)])
+        adapter._client.unchanged = True
+        with self.assertRaises(ServiceError) as err:
+            asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "", no_preview=True))
+        self.assertEqual(err.exception.code, "not_modified")
+
+
 if __name__ == "__main__":
     unittest.main()

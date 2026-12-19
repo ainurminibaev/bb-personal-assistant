@@ -264,6 +264,38 @@ class RetryTests(unittest.TestCase):
             asyncio.run(reactions.retrying(fn))
         self.assertEqual((state["n"], self.sleeps), (1, []))
 
+    def flood_in_run(self, seconds, times):
+        class FloodWait(Exception):  # the service's own FLOOD_WAIT (client_adapter.FloodWait)
+            def __init__(self, s):
+                self.seconds = s
+        state = {"n": 0}
+
+        async def fn():
+            state["n"] += 1
+            if state["n"] <= times:
+                raise FloodWait(seconds)
+            return "ok"
+
+        async def run_pass():
+            reactions._waited.set([])  # what cleanup() sets for one run
+            return await reactions.retrying(fn)
+        return run_pass, state, FloodWait
+
+    def test_a_short_flood_wait_in_a_run_is_waited_out_once_then_the_request_goes_on(self):
+        run_pass, state, _ = self.flood_in_run(28, 1)
+        self.assertEqual(asyncio.run(run_pass()), "ok")
+        self.assertEqual((state["n"], self.sleeps), (2, [29]))
+
+    def test_a_long_flood_wait_or_too_much_waiting_ends_the_run(self):
+        run_pass, state, FloodWait = self.flood_in_run(120, 1)
+        with self.assertRaises(FloodWait):
+            asyncio.run(run_pass())
+        self.assertEqual((state["n"], self.sleeps), (1, []))
+        run_pass, state, FloodWait = self.flood_in_run(60, 99)
+        with self.assertRaises(FloodWait):
+            asyncio.run(run_pass())
+        self.assertEqual(sum(self.sleeps) - len(self.sleeps), reactions.FLOOD_BUDGET)
+
     def test_other_errors_are_not_retried(self):
         state = {"n": 0}
 

@@ -437,8 +437,22 @@ class TelethonAdapter:
         return sum(int(getattr(a, "pts_count", 0) or 0) for a in (affected or []))
 
     async def edit_message(self, chat_id: int, message_id: int, new_text: str, *, no_preview: bool = False) -> bool:
+        from telethon import errors  # type: ignore[import-not-found]
+
+        from .models import ServiceError
+
         entity = await self._entity(chat_id)
-        await self._client.edit_message(entity, message_id, new_text or None, link_preview=not no_preview)
+        if not new_text:
+            # Preview only: Telegram applies no_webpage together with the text, so the current text goes again
+            # (the markdown form keeps its formatting), as the installation's old edit script did.
+            current = await self._client.get_messages(entity, ids=message_id)
+            if current is None:
+                raise ServiceError("message_not_found", "There is no such message in this chat.")
+            new_text = current.text or ""
+        try:
+            await self._client.edit_message(entity, message_id, new_text, link_preview=not no_preview)
+        except errors.MessageNotModifiedError:
+            raise ServiceError("not_modified", "The message already looks like this; nothing was changed.") from None
         return True
 
     async def forward_message(

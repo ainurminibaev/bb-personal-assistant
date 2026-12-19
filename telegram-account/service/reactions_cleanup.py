@@ -19,6 +19,7 @@ here (the account's FloodGuard stops every request of the account); the next sch
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime
 from typing import Any
 
@@ -31,6 +32,17 @@ MODES = ("audit", "auto", "clear-all")
 CTR = {"reactions": "unread_reactions_count", "mentions": "unread_mentions_count"}
 TRANSIENT = (errors.ServerError, errors.TimedOutError)  # RpcCallFailError and other 5xx
 RETRIES, RETRY_PAUSE = 3, 20
+# A whole-account pass makes many requests; a short FLOOD_WAIT is waited out in full (the account's guard has
+# logged it and lets nothing out meanwhile), then the same request goes once more. A long wait, or more waiting
+# than the budget per run, ends the run with FLOOD_WAIT as before.
+FLOOD_PAUSE_MAX, FLOOD_BUDGET = 60, 300
+_waited: contextvars.ContextVar[list[int]] = contextvars.ContextVar("flood_waited")
+
+
+def flood_seconds(exc: BaseException) -> int | None:
+    if isinstance(exc, errors.FloodWaitError) or type(exc).__name__ == "FloodWait":
+        return int(getattr(exc, "seconds", 0) or 0) or None
+    return None
 
 
 def now() -> datetime.datetime:
@@ -38,7 +50,8 @@ def now() -> datetime.datetime:
 
 
 async def retrying(fn):
-    """Up to RETRIES attempts on a temporary Telegram error; anything else (FLOOD_WAIT too) goes up at once."""
+    """Up to RETRIES attempts on a temporary Telegram error; a short FLOOD_WAIT within the run's budget is
+    waited out once per wait; anything else goes up at once."""
     attempt = 0
     while True:
         try:
@@ -48,6 +61,13 @@ async def retrying(fn):
             if attempt >= RETRIES:
                 raise
             await asyncio.sleep(RETRY_PAUSE * attempt)
+        except Exception as exc:
+            seconds = flood_seconds(exc)
+            waited = _waited.get(None)
+            if seconds is None or waited is None or seconds > FLOOD_PAUSE_MAX or sum(waited) + seconds > FLOOD_BUDGET:
+                raise
+            waited.append(seconds)
+            await asyncio.sleep(seconds + 1)
 
 
 async def call(c, req):
@@ -186,6 +206,8 @@ async def totals(c):
 async def cleanup(c, *, mode: str = "audit", kinds: list[str] | None = None, min_age_minutes: int = 60,
                   dry_run: bool = False, peer: int | None = None, verbose: bool = False) -> dict[str, Any]:
     kinds = [k for k in (kinds or list(KINDS)) if k in KINDS]
+    waited: list[int] = []
+    _waited.set(waited)
     report: dict[str, Any] = {"mode": mode, "kinds": kinds, "at": now().isoformat(timespec="seconds"),
                               "min_age_min": min_age_minutes, "dry_run": dry_run, "peer_filter": bool(peer)}
     report["before"] = await totals(c)
@@ -237,5 +259,6 @@ async def cleanup(c, *, mode: str = "audit", kinds: list[str] | None = None, min
     report["cleared_by_kind"] = {k: sum(i["counter"] for i in items if i["kind"] == k and i["action"] == "cleared")
                                  for k in kinds}
     report["status_violations"] = sum(i.get("message_status_preserved") is False for i in items)
+    report["flood_waits_s"] = waited
     report["items"] = items if verbose else None
     return report
