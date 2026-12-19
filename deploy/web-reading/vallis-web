@@ -7,6 +7,7 @@ import pwd
 import subprocess
 import sys
 import tempfile
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -15,6 +16,7 @@ from urllib.parse import urlsplit
 MEMORY = 1536 * 1024**2
 ENGINES = ("scrapling", "obscura", "obscura-stealth")
 MAX_OUTPUT = 48_000
+OBSCURA_SETTLE = 20
 
 
 def home():
@@ -70,6 +72,40 @@ def validate_url(value):
     return value
 
 
+def check_obscura_dns(url, env):
+    """Retry one bounded system lookup; do not retry an HTTP or browser failure."""
+    host = urlsplit(url).hostname
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return
+    for attempt in range(2):
+        try:
+            found = subprocess.run(["/usr/bin/getent", "ahosts", "--", host], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=4, check=False)
+        except subprocess.TimeoutExpired:
+            found = None
+        if found is not None and found.returncode == 0:
+            return
+        if found is not None and found.returncode != 2:
+            raise ValueError(f"DNS lookup failed: {host} (getent exit {found.returncode})")
+        if attempt == 0:
+            print(f"DNS lookup failed: {host}; retrying once", file=sys.stderr)
+            time.sleep(1)
+    raise ValueError(f"DNS lookup failed twice: {host}; browser not started")
+
+
+def obscura_command(runtime, engine, url):
+    args = [runtime / engine, *(["--stealth"] if engine == "obscura-stealth" else []),
+            "fetch", url, "--dump", "text", "--timeout", "45"]
+    if engine == "obscura":
+        args += ["--wait", str(OBSCURA_SETTLE)]
+    return args
+
+
 def worker(engine, url):
     # Fail closed if memory accounting was not delegated, or if someone calls the worker directly.
     cgroup = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
@@ -123,8 +159,8 @@ def worker(engine, url):
                        "ignore_tags=('script','style','noscript'), separator=' ', strip=True))[:48001])", url, str(out)]
             subprocess.run(command, env=env, cwd=tmp, check=True)
         else:
-            command = [runtime / engine, *(["--stealth"] if engine == "obscura-stealth" else []),
-                       "fetch", url, "--dump", "text", "--timeout", "45"]
+            check_obscura_dns(url, env)
+            command = obscura_command(runtime, engine, url)
             with out.open("wb") as stream:
                 subprocess.run(command, env=env, cwd=tmp, stdout=stream, check=True)
         with out.open("rb") as stream:

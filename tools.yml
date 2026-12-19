@@ -123,7 +123,7 @@ tools:
     what: Чтение публичных страниц — Scrapling и Obscura (обычная и stealth), команда vallis-web
     kind: cli
     path: deploy/web-reading/vallis-web
-    check: [--check, scrapling-0.5.4_obscura-0.2.9-r2]
+    check: [--check, scrapling-0.5.4_obscura-0.2.9-r3]
     check_note: сначала обычное чтение; запасные браузеры описаны в навыке web-reading
     installs: [assistant, employee]
     web_reading:

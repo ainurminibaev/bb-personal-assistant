@@ -55,6 +55,26 @@ class WebReadingTest(unittest.TestCase):
                 CLI["validate_url"](bad)
         self.assertEqual(CLI["validate_url"]("https://example.org/a"), "https://example.org/a")
 
+    def test_ordinary_obscura_waits_without_stealth(self):
+        command = CLI["obscura_command"](Path("/bundle"), "obscura", "https://example.net")
+        self.assertEqual(command[-2:], ["--wait", "20"])
+        self.assertNotIn("--stealth", command)
+
+    def test_dns_lookup_retries_once_on_name_failure(self):
+        with patch("subprocess.run", side_effect=[SimpleNamespace(returncode=2),
+                                                   SimpleNamespace(returncode=0)]) as run, \
+             patch("time.sleep"):
+            CLI["check_obscura_dns"]("https://example.net", {})
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/getent", "ahosts", "--", "example.net"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 4)
+
+    def test_dns_lookup_stops_after_two_timeouts(self):
+        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("getent", 4)) as run, \
+             patch("time.sleep"), self.assertRaisesRegex(ValueError, "browser not started"):
+            CLI["check_obscura_dns"]("https://example.net", {})
+        self.assertEqual(run.call_count, 2)
+
     def test_archive_uses_only_regular_engine(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

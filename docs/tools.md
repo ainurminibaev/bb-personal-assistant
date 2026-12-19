@@ -180,8 +180,10 @@ The companion `web-reading` skill is shared by Codex and Claude Code. The CLI
 wraps the official engines: `vallis-web scrapling URL`, `vallis-web obscura URL`,
 `vallis-web obscura-stealth URL`. It reads one public page and emits bounded text;
 no login, profiles, proxy configuration or server process. Scrapling leaves time
-for client-rendered content to appear. A challenge page or sign-in prompt is not
-a successful read.
+for client-rendered content to appear. Ordinary Obscura waits 20 seconds after
+navigation and repeats the initial system DNS lookup once if the name does not
+resolve. It does not retry the page or change DNS settings. A challenge page or
+sign-in prompt is not a successful read.
 
 - **BB:** Browser Automation is still the primary interactive browser, but its
   Chromium was denied by some of the public sites in the comparison.
