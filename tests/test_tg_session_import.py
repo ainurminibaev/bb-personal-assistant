@@ -137,6 +137,26 @@ class SessionImportTest(unittest.TestCase):
         self.assertEqual(err.exception.code, "original_exists")
         self.assertIsNotNone(self.store.load("personal", OWNER))
 
+    def test_the_command_line_names_no_path_an_old_layout_names_the_file_by_the_phone(self) -> None:
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        phone = self.sessions / "70000000000.session"
+        os.rename(self.real, phone)
+        real = importer.import_session
+        base = ["--state-dir", str(self.base / "state"), "--key", str(self.key), "--record", str(self.record)]
+        move = base + ["--session-file", str(phone), "--app-env", str(self.app), "--all-chats"]
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(importer, "import_session", lambda **kw: real(whoami=lambda s: OWNER, **kw)), \
+                redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(importer.main(move), 0)
+            self.assertEqual(importer.main(move), 1)  # already moved in
+            self.assertEqual(importer.main(base + ["--give-back"]), 0)
+        self.assertNotIn("70000000000", out.getvalue() + err.getvalue())
+        self.assertIn('"moved_in": true', out.getvalue())
+        self.assertIn('"given_back": true', out.getvalue())
+        self.assertIn("already_imported", err.getvalue())
+        self.assertTrue(phone.exists())
+
     def test_all_chats_opens_every_chat_but_a_closed_one_stays_closed(self) -> None:
         rec = ConnectionRecord(connection_id=f"personal-{OWNER}", mode="personal", owner_user_id=OWNER,
                                telegram_user_id=OWNER, session_string="s", all_chats=True, imported=True)

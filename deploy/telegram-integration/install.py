@@ -428,9 +428,13 @@ def install_locked(client, origin, config, instance, *, session=None, app_from=N
         # One client per session: the service is stopped while the session moves in, then starts on demand.
         systemctl("stop", service_id, socket_id)
         moved = config / "imported-session.json"
-        run(release / "venv/bin/python", "-EsB", "-m", "service.import_session", "--state-dir", state, "--key", key,
-            "--record", moved, "--session-file", session, "--app-env", app, "--chown", f"{account.pw_uid}:{account.pw_gid}",
-            *(("--all-chats",) if all_chats else ()), cwd=release)
+        try:
+            run(release / "venv/bin/python", "-EsB", "-m", "service.import_session", "--state-dir", state, "--key", key,
+                "--record", moved, "--session-file", session, "--app-env", app,
+                "--chown", f"{account.pw_uid}:{account.pw_gid}", *(("--all-chats",) if all_chats else ()), cwd=release)
+        except subprocess.CalledProcessError:
+            # The reason is printed above; the command line is not repeated: a session file name can be a phone number.
+            raise SetupError(f"The session was not moved in; the file is unchanged and {service_id} stays stopped.") from None
         restart_socket = True
     if restart_socket and subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", socket_id]).returncode == 0:
         systemctl("stop", service_id, socket_id)
@@ -456,8 +460,11 @@ def give_back_locked(client, config, instance):
     if not found:
         raise SetupError(f"The release of {service_id} is unknown; nothing was given back.")
     release = Path(found[0])
-    run(release / "venv/bin/python", "-EsB", "-m", "service.import_session", "--give-back",
-        "--state-dir", HOST / "var/lib" / state_rel, "--key", config / "telegram.key", "--record", moved, cwd=release)
+    try:
+        run(release / "venv/bin/python", "-EsB", "-m", "service.import_session", "--give-back",
+            "--state-dir", HOST / "var/lib" / state_rel, "--key", config / "telegram.key", "--record", moved, cwd=release)
+    except subprocess.CalledProcessError:
+        raise SetupError(f"The session was not given back (the reason is above); {socket_id} stays disabled.") from None
     binding = HOST / CLIENT_DIR / f"{client.pw_uid}.json"
     if regular(binding):
         binding.unlink()

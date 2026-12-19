@@ -89,7 +89,7 @@ def import_session(
     whoami: Any = None, now: float | None = None,
 ) -> dict[str, Any]:
     if record_path.exists():
-        raise ServiceError("already_imported", f"A session was already moved in; see {record_path}.")
+        raise ServiceError("already_imported", "A session was already moved in; give it back first.")
     original = Path(session_file).resolve(strict=True)
     if not original.is_file() or original.is_symlink():
         raise ServiceError("invalid_session_file", "The session path is not a regular file.")
@@ -131,9 +131,9 @@ def give_back(*, store: EncryptedConnectionStore, record_path: Path) -> dict[str
     record = json.loads(record_path.read_text())
     original, moved = Path(record["original"]), Path(record["moved_to"])
     if original.exists():
-        raise ServiceError("original_exists", f"{original} exists again; nothing was overwritten.")
+        raise ServiceError("original_exists", "The session file exists again at its old place; nothing was overwritten.")
     if not moved.is_file():
-        raise ServiceError("moved_file_missing", f"{moved} is missing; the session cannot be given back.")
+        raise ServiceError("moved_file_missing", "The moved-aside session file is missing; it cannot be given back.")
     rec = store.load_by_id(record["connection_id"])
     if rec is not None and not rec.imported:
         raise ServiceError("not_imported", "The stored connection was not moved in; it is left as it is.")
@@ -173,7 +173,10 @@ def main(argv: list[str] | None = None) -> int:
     except ServiceError as err:
         print(f"{err.code}: {err}", file=sys.stderr)
         return 1
-    print(json.dumps(result, sort_keys=True))
+    # Paths stay in the record file only: an old layout names the session file by the phone number.
+    shown = {k: result[k] for k in ("connection_id", "all_chats") if k in result}
+    shown["given_back" if args.give_back else "moved_in"] = True
+    print(json.dumps(shown, sort_keys=True))
     return 0
 
 

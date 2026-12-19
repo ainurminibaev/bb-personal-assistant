@@ -45,6 +45,7 @@ class TelegramSetupTest(unittest.TestCase):
         self.active_sockets = set()
         self.service_accounts = []
         self.imports = []
+        self.refuse_import = False
         self.service_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
         self.stdout = io.StringIO()
         self.stderr = io.StringIO()
@@ -81,6 +82,8 @@ class TelegramSetupTest(unittest.TestCase):
             self.assertEqual(cmd[3:], ("--", str(self.status)))
         elif "service.import_session" in cmd:
             self.imports.append(cmd)
+            if self.refuse_import:
+                raise subprocess.CalledProcessError(1, cmd)
             record = Path(cmd[cmd.index("--record") + 1])
             if "--give-back" in cmd:
                 record.unlink()
@@ -165,7 +168,7 @@ class TelegramSetupTest(unittest.TestCase):
         self.assertEqual(self.record(self.other_bb), beta)
 
     def test_a_moved_in_session_without_sign_in_page_under_root_bb_and_its_rollback(self):
-        session = self.host / "srv/assistant/personal.session"
+        session = self.host / "srv/assistant/70000000000.session"  # old layouts name the file by the phone number
         session.parent.mkdir(parents=True)
         session.write_bytes(b"sqlite")
         old_env = self.host / "srv/assistant/.env"
@@ -181,6 +184,14 @@ class TelegramSetupTest(unittest.TestCase):
                             "--public-origin", "https://telegram.example.org"])
         move_in = base + ["--allow-root-bb", "--import-session", str(session), "--app-credentials-from", str(old_env),
                           "--all-chats"]
+        # A refused move (the file is held, another account...) names no path: the file name can be a phone number.
+        self.refuse_import = True
+        self.assertEqual(installer.main(move_in), 1)
+        self.assertIn("not moved in", self.stderr.getvalue())
+        self.assertNotIn("70000000000", self.stderr.getvalue() + self.stdout.getvalue())
+        self.refuse_import = False
+        self.calls.clear()
+        self.imports.clear()
         self.assertEqual(installer.main(move_in), 0, self.stderr.getvalue())
         record = self.record(self.root_bb)
         self.assertIsNone(record["publicOrigin"])
