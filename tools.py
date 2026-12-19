@@ -5,6 +5,7 @@
     python3 tools.py install --kind agents --account <agent> ...             general tools for an agent (root)
 
 setup.py installs the tools of an assistant or an employee itself; `setup.py tools status` runs the status above.
+Use `setup.py tools install --only web-reading-browsers` for an existing installation.
 Every line of tools.yml and every MCP connection of the description gets one state: installed, excluded,
 needs_login, needs_setup or error, with the reason and what to do. Format: docs/tools.md.
 """
@@ -887,6 +888,10 @@ def install_tool(name, tool, account, plugins, bb, cache, source=None, admins=()
             return f"{tool['package']} setup: {(done.stderr or done.stdout).strip()[-200:]}"
         return None
     if kind == "cli":
+        if tool.get("web_reading"):
+            import web_reading
+            libraries = load()["browser"]["runtime"]["libraries"]
+            return web_reading.install(tool, account, PACKAGE, _cli_dir(account), lambda: _apt_packages(libraries), _download)
         return install_cli(tool, account, admins)
     if kind == "mcp":
         return prepare_mcp(tool, account)  # the settings files are written with the described MCP (write_mcp)
@@ -1348,7 +1353,7 @@ def describe_folder(root):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tools.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("status", "install"))
+    parser.add_argument("action", choices=("status", "install", "prepare-browser-user"))
     parser.add_argument("--json", action="store_true", help="machine-readable state (format: docs/tools.md)")
     parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="BB project folder of the installation")
     parser.add_argument("--kind", choices=KINDS, help="installation kind (default: from the folder and the bridge)")
@@ -1359,7 +1364,20 @@ def main(argv=None):
     parser.add_argument("--bb-env", action="append", default=[], help="agents: VAR=value for the bb command")
     parser.add_argument("--tool-source", action="append", default=[], metavar="ID=SOURCE",
                         help="install a plugin from another source, for example a copy brought by the administrator")
+    parser.add_argument("--only", metavar="TOOL", help="install just web-reading-browsers into an existing installation")
     args = parser.parse_args(argv)
+    if args.only and (args.action != "install" or args.only != "web-reading-browsers" or args.account
+                      or args.kind == "agents" or args.tool_source):
+        parser.error("--only web-reading-browsers requires install as the assistant's or employee's own account")
+    if args.action == "prepare-browser-user":
+        if not args.account:
+            parser.error("--account names the installation's BB Linux account")
+        import web_reading
+        try:
+            print(web_reading.prepare_user_manager(Account(args.account)))
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+            raise SystemExit(str(error)) from None
+        return 0
     registry = load()
     sources = dict(s.split("=", 1) for s in args.tool_source if "=" in s)
     global RERUN
@@ -1402,15 +1420,32 @@ def main(argv=None):
                 for n, t in registry.items() if t["kind"] == "plugin" and decisions[n][0]]
         data = report("agents", rows, problems, account.name, accesses=access_rows(account))
     else:
-        if args.action == "install":
-            raise SystemExit("An assistant or an employee is installed by setup.py.")
+        if args.action == "install" and not args.only:
+            raise SystemExit("An assistant or an employee is installed by setup.py. To update just the browsers, use tools install --only web-reading-browsers.")
         root = args.workspace.expanduser().resolve()
         bb = bb_command(["bb"])
         kind, name, description, employee, problems = describe_folder(root)
         if kind is None:
-            config = bb("plugin", "config", "telegram-projects")
-            kind = args.kind or (config.get("values", config).get("installKind") or "assistant")
+            if args.kind:
+                kind = args.kind
+            else:
+                config = bb("plugin", "config", "telegram-projects")
+                kind = config.get("values", config).get("installKind") or "assistant"
         decisions, more = select(registry, kind, description, employee)
+        if args.only:
+            selected, _, reason = decisions[args.only]
+            if problems or more:
+                raise SystemExit("; ".join(problems + more))
+            if not selected:
+                raise SystemExit(f"{args.only}: {reason}")
+            error = install_tool(args.only, registry[args.only], Account(), {}, bb, {})
+            if error:
+                raise SystemExit(error)
+            if args.json:
+                print(json.dumps({"name": args.only, "state": "installed"}))
+            else:
+                print(f"{args.only}: installed")
+            return 0
         servers, mcp_problems = mcp_servers(description, employee, name) if name else ({}, [])
         keys, _, secret_problems = described_secrets(description, employee, name) if name else ({}, [], [])
         account = Account()

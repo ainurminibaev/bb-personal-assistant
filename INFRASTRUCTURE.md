@@ -25,6 +25,11 @@ systemd `LoadCredential`. Keep the key and state together for recovery; see the 
 
 Vallis MCP uses the personal-assistant plugin's local-auth BB HTTP route and is contributed to native Codex and Claude Code on BB 0.52.0+. The per-installation signing secret is in the plugin database; never include request headers or the secret in logs. Recover with the normal plugin data backup. For native Codex guest sessions, the setup installer owns a per-tool policy block in the BB account’s effective `CODEX_HOME/config.toml`; back it up with the account settings, not the plugin source. See [the release stand gate](docs/live-tools-release-check.md).
 
+The optional public-page fallback installed by default for assistants and employees runs
+from the BB user's versioned bundle, in a transient systemd service. Non-root accounts
+need a user manager; the installer does not start or enable one. See
+[the browser install and rollback](docs/tools.md#reading-public-pages-that-need-a-browser).
+
 ## Updated
 
 2026-12-14

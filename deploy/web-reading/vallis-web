@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""One public page at a time, in a transient systemd service with a cgroup memory ceiling."""
+import argparse
+import ipaddress
+import os
+import pwd
+import subprocess
+import sys
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from urllib.parse import urlsplit
+
+MEMORY = 1536 * 1024**2
+ENGINES = ("scrapling", "obscura", "obscura-stealth")
+MAX_OUTPUT = 48_000
+
+
+def home():
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def root_dir():
+    return home() / ".local" / "share" / "vallis" / "web-reading"
+
+
+def manager():
+    env = os.environ.copy()
+    if os.getuid() == 0:
+        return ["systemd-run"], env
+    runtime = f"/run/user/{os.getuid()}"
+    env.update(XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS=f"unix:path={runtime}/bus")
+    if not Path(runtime, "bus").exists():
+        raise ValueError(f"no systemd user manager for {pwd.getpwuid(os.getuid()).pw_name}; ask the administrator")
+    return ["systemd-run", "--user"], env
+
+
+def scoped(runtime, engine, url=""):
+    cmd, env = manager()
+    uid = os.getuid()
+    cmd += ["--quiet", "--wait", "--pipe", "--collect", "--service-type=exec",
+            f"--unit=vallis-web-{uid}.service", f"--property=MemoryMax={MEMORY}",
+            f"--property=RuntimeDirectory=vallis-web-work-{uid}",
+            "--property=MemorySwapMax=0", "--property=RuntimeMaxSec=110s",
+            "--property=TimeoutStopSec=5s", "--property=KillMode=control-group",
+            "--property=Nice=15", "--property=NoNewPrivileges=yes"]
+    if uid == 0:
+        # Never execute an Internet-facing browser as root or expose the assistant's home to it.
+        cmd += ["--property=DynamicUser=yes", "--property=PrivateTmp=yes", "--property=ProtectHome=yes",
+                f"--property=BindReadOnlyPaths={runtime}:/run/vallis-web-bundle"]
+        runtime = Path("/run/vallis-web-bundle")
+    return subprocess.run([*cmd, "/usr/bin/python3", "-I", str(runtime / "worker.py"),
+                           "--worker", engine, url], env=env, stdin=subprocess.DEVNULL).returncode
+
+
+def validate_url(value):
+    u = urlsplit(value)
+    if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or len(value) > 4096:
+        raise ValueError("a public http(s) URL without credentials is required")
+    h = u.hostname.rstrip(".")
+    try:
+        addr = ipaddress.ip_address(h)
+    except ValueError:
+        if "." not in h or h.endswith((".localhost", ".local", ".internal")):
+            raise ValueError("a public hostname is required") from None
+    else:
+        if not addr.is_global:
+            raise ValueError("private and non-routable addresses are not supported")
+    return value
+
+
+def worker(engine, url):
+    # Fail closed if memory accounting was not delegated, or if someone calls the worker directly.
+    cgroup = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
+    maximum = Path("/sys/fs/cgroup", cgroup, "memory.max")
+    if not cgroup.split("/")[-1].startswith("vallis-web-") or maximum.read_text().strip() != str(MEMORY):
+        raise ValueError("the browser's systemd memory limit is unavailable")
+    runtime = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory(prefix="page-", dir=os.environ["RUNTIME_DIRECTORY"]) as temp:
+        tmp = Path(temp)
+        env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": temp, "TMPDIR": temp,
+               "XDG_CACHE_HOME": temp, "XDG_CONFIG_HOME": temp, "XDG_DATA_HOME": temp,
+               "PLAYWRIGHT_BROWSERS_PATH": str(runtime / "chromium"),
+               "LD_LIBRARY_PATH": str(runtime / "libs")}
+        python = runtime / "venv" / "bin" / "python"
+        if engine == "check":
+            class Fixture(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(b"<html><title>Vallis OK</title><body>Browser ready</body></html>")
+
+                def log_message(self, *_):
+                    pass
+
+            with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+                thread = Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    url = f"http://127.0.0.1:{server.server_port}/"
+                    command = [str(python), "-I", "-c", "from scrapling.fetchers import StealthyFetcher; import sys; "
+                               "r=StealthyFetcher.fetch(sys.argv[1], headless=True, timeout=10000); "
+                               "assert r.css('title::text').get() == 'Vallis OK'", url]
+                    subprocess.run(command, env=env, cwd=tmp, check=True, stdout=subprocess.DEVNULL)
+                finally:
+                    server.shutdown()
+                    thread.join()
+            for name in ENGINES[1:]:
+                done = subprocess.run([runtime / name, "--version"], env=env, cwd=tmp, check=True,
+                                      text=True, stdout=subprocess.PIPE)
+                if "0.2.9" not in done.stdout:
+                    raise ValueError(f"unexpected version: {done.stdout.strip()}")
+            return 0
+        validate_url(url)
+        out = tmp / "page.txt"
+        if engine == "scrapling":
+            command = [str(python), "-I", "-c", "from scrapling.fetchers import StealthyFetcher; "
+                       "import sys; p=StealthyFetcher.fetch(sys.argv[1], headless=True, timeout=45000, wait=12000); "
+                       "print('HTTP', p.status, file=sys.stderr); "
+                       "open(sys.argv[2], 'w', encoding='utf-8').write(str(p.get_all_text("
+                       "ignore_tags=('script','style','noscript'), separator=' ', strip=True))[:48001])", url, str(out)]
+            subprocess.run(command, env=env, cwd=tmp, check=True)
+        else:
+            command = [runtime / engine, *(["--stealth"] if engine == "obscura-stealth" else []),
+                       "fetch", url, "--dump", "text", "--timeout", "45"]
+            with out.open("wb") as stream:
+                subprocess.run(command, env=env, cwd=tmp, stdout=stream, check=True)
+        with out.open("rb") as stream:
+            text = stream.read(MAX_OUTPUT + 1)
+        if not text.strip():
+            raise ValueError("the browser returned no text")
+        print(text[:MAX_OUTPUT].decode("utf-8", errors="replace"))
+        if len(text) > MAX_OUTPUT:
+            print("[output truncated]", file=sys.stderr)
+        return 0
+
+
+def main(argv):
+    if len(argv) == 3 and argv[0] == "--worker" and argv[1] in (*ENGINES, "check"):
+        return worker(*argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", metavar="REVISION", help="check installed revision without browsing")
+    parser.add_argument("engine", nargs="?", choices=ENGINES)
+    parser.add_argument("url", nargs="?")
+    args = parser.parse_args(argv)
+    runtime = (root_dir() / "current").resolve(strict=True)
+    if args.check:
+        if (runtime / "revision").read_text().strip() != args.check:
+            raise ValueError("browser version does not match the platform release")
+        manager()
+        for file in ("venv/bin/python", "obscura", "obscura-stealth", "worker.py"):
+            if not (runtime / file).is_file():
+                raise ValueError(f"incomplete browser installation: {file}")
+        return 0
+    if not args.engine or not args.url:
+        parser.error("engine and public URL are required")
+    return scoped(runtime, args.engine, validate_url(args.url))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"vallis-web: {error}")

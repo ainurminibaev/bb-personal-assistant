@@ -68,6 +68,20 @@ its source can be installed from a copy: `--tool-source <id>=<path or git source
 An assistant gets the knowledge base plugin; an employee does not. An assistant's BB also tells every thread how to
 reach the owner through the active assistant conversation (`ownerContact` setting of the platform plugin).
 
+To add or update just the public-page readers without reconfiguring an existing
+installation, use [the targeted browser install](tools.md#reading-public-pages-that-need-a-browser). For a Linux
+service account without a user manager, first check its user units and run the
+explicit installer step from an administrator-owned copy of the release (it
+refuses to proceed if it finds user units):
+
+```sh
+sudo python3 setup.py tools prepare-browser-user --account <bb-user>
+```
+
+If this step newly enabled lingering, roll it back with
+`sudo loginctl disable-linger <bb-user>` after rolling back the browser tool.
+Do not disable a manager that was already enabled before this installation.
+
 ## Server services
 
 Speech, the quick decision service and PDF are one per server and are set up by their own installers in `deploy/`

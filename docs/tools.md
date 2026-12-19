@@ -164,3 +164,47 @@ Every line of `tools.yml` is listed, then every MCP connection of the descriptio
 
 `problems` are mistakes in the description (unknown names, values instead of variable names). The installer prints the
 same list as text at the end of every run.
+
+### Reading public pages that need a browser
+
+`web-reading-browsers` is a default tool for assistants and employees. It does not
+use Chrome's signed-in sessions or change BB's interactive browser. Existing
+installations can update only this tool as their BB Linux user:
+
+```sh
+python3 setup.py tools install --only web-reading-browsers --workspace /path/to/installation
+python3 setup.py tools status --json --workspace /path/to/installation
+```
+
+The companion `web-reading` skill is shared by Codex and Claude Code. The CLI
+wraps the official engines: `vallis-web scrapling URL`, `vallis-web obscura URL`,
+`vallis-web obscura-stealth URL`. It reads one public page and emits bounded text;
+no login, profiles, proxy configuration or server process. Scrapling leaves time
+for client-rendered content to appear. A challenge page or sign-in prompt is not
+a successful read.
+
+- **BB:** Browser Automation is still the primary interactive browser, but its
+  Chromium was denied by some of the public sites in the comparison.
+- **Agent:** ordinary search/reading tools remain the first step; they do not
+  reliably return pages whose content is client-rendered or unavailable to them.
+- **Open source:** reuse Scrapling/Patchright and both Obscura builds. A stateless
+  CLI works in both agents without introducing a persistent MCP process.
+- **Platform glue only:** provide versioned installation, the skill and a single
+  systemd unit name per account. A second page cannot start while that unit is
+  running. The cgroup limits the whole browser tree to 1536 MiB, with no swap and
+  a 110-second runtime limit. The wrapper will not launch without the limit.
+
+Linux x86-64, Python with `venv`, and systemd with cgroup v2 are required. A
+non-root service account needs a systemd user manager; if there is none, ask the
+administrator to approve and enable lingering for that account before running
+the installer. The installer does not change it. A root installation uses a
+transient DynamicUser with the bundle mounted read-only and the owner's home
+hidden. Chromium libraries missing from the host are downloaded from the OS
+package repositories and extracted into the bundle, not installed into the OS.
+
+The bundle is stored under `~/.local/share/vallis/web-reading/`; `current` points
+at a revision. The installer switches only after an offline Chromium startup and
+both Obscura version checks. For an update, back up the old `current` target, the
+launcher and the skill; restore them together if validation fails. Keep only the
+previous verified revision for rollback after acceptance. Update the version,
+lock file and checksums with a platform release, not with a floating package upgrade.
