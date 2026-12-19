@@ -390,6 +390,25 @@ class Command(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("release check: passed", done.stdout)
 
+    def test_summary_as_at_a_later_time(self):
+        """The stand checks «нет отчёта» without waiting 26 hours: the summary reads the mailbox as at a given time."""
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        store = mailbox.Store(folder / "m.db", clock=lambda: 1_800_000_000)
+        key = store.register("org", "one", "one", "main")
+        store.put(store.who(key), Mailbox.report(None, "one"))
+        run = lambda *extra: subprocess.run([sys.executable, "-m", "updates", "summary", "--db", str(folder / "m.db"),
+                                             "--organization", "org", *extra], cwd=ROOT, text=True, capture_output=True)
+        later = run("--now", str(1_800_000_000 + 27 * 3600), "--json")
+        self.assertEqual(later.returncode, 0, later.stderr)
+        row = json.loads(later.stdout)["installations"][0]
+        self.assertEqual((row["state"], row["reason"]), ("no-report", "27 ч без отчёта"))
+        now = json.loads(run("--now", str(1_800_000_000 + 3600), "--json").stdout)["installations"][0]
+        self.assertNotEqual(now["state"], "no-report")
+        refused = subprocess.run([sys.executable, "-m", "updates", "summary", "--url", "http://127.0.0.1:9", "--now", "1"],
+                                 cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(refused.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

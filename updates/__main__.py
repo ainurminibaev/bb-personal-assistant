@@ -11,8 +11,8 @@
     vallis-updates mailbox serve --db FILE [--listen HOST:PORT]
     vallis-updates mailbox key --db FILE --party P [--organization O] [--installation ID]
     vallis-updates mailbox register --url URL --key-file FILE --id ID --name N --ring R [--server S] [--out FILE]
-    vallis-updates summary (--url URL --key-file FILE | --db FILE) [--line | --json | --detail NAME]
-    vallis-updates daily (--url URL --key-file FILE | --db FILE) -- COMMAND …   the daily line to the administrator
+    vallis-updates summary (--url URL --key-file FILE | --db FILE [--now T]) [--line | --json | --detail NAME]
+    vallis-updates daily (--url URL --key-file FILE | --db FILE [--now T]) -- COMMAND …   the daily line to the administrator
     vallis-updates profile --name N --id ID --organization O --role R --ring R --account A [--workspace DIR] …
                                                            write /etc/vallis/updates/<name>.json (the installer; root)
     vallis-updates server --server ID --organization O --showcase URL --root-key FILE [--mailbox URL --key-file F]
@@ -88,7 +88,7 @@ def _fleet(args):
     if args.db:
         from .mailbox import Store
         installs, reports, servers = Store(args.db).fleet(args.organization)
-        return installs, reports, servers, time.time()
+        return installs, reports, servers, time.time() if args.now is None else args.now
     from .mailbox import request
     key = Path(args.key_file).read_text().strip()
     data = request(args.url, key, "/v1/fleet")
@@ -201,6 +201,7 @@ def main(argv=None):
         cmd.add_argument("--key-file", type=Path)
         cmd.add_argument("--db", type=Path)
         cmd.add_argument("--organization")
+        cmd.add_argument("--now", type=float, help="tests and the stand: read the mailbox (--db) as at this time")
         if name == "summary":
             cmd.add_argument("--line", action="store_true")
             cmd.add_argument("--json", action="store_true")
@@ -286,6 +287,9 @@ def main(argv=None):
         return 0
     if args.command in ("profile", "server"):
         return write_config(args)
+    if args.now is not None and not args.db:
+        print("--now works only with --db: the mailbox's own clock is the time of the summary", file=sys.stderr)
+        return 2
     installs, reports, servers, now = _fleet(args)
     data = summary.build(installs, reports, servers, now)
     if args.command == "daily":
