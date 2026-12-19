@@ -184,7 +184,37 @@ class TelegramClientProtocol(Protocol):
 
 ClientFactory = Callable[[str], TelegramClientProtocol]
 ENTITY_TTL = 3600.0  # seconds a chat's entity is reused before Telegram is asked again
-DIALOGS_WARM = 600.0  # an unknown chat loads the dialog list at most this often
+DIALOGS_FRESH = 600.0  # one full dialog list per account serves search, unknown chats and the reactions pass
+SHORT_WAIT = 60  # a FLOOD_WAIT up to this long is waited out and the request goes once more (Telethon's own default)
+
+
+@dataclass
+class DialogList:
+    """The account's whole dialog list: Telegram limits GetDialogs hard, so it is loaded once and shared."""
+
+    at: float
+    dialogs: list[TgDialog]
+    entities: dict[int, Any]
+    raw: list[Any]
+
+
+class _Account:
+    """What outlives one connection of an account: its FLOOD_WAITs and its dialog list."""
+
+    def __init__(self) -> None:
+        self.guard = FloodGuard()
+        self.dialogs: DialogList | None = None
+        self.loading: Any = None  # asyncio.Lock, made inside the running loop
+
+
+_ACCOUNTS: dict[str, _Account] = {}
+
+
+def _account(session_string: str) -> _Account:
+    import hashlib
+
+    key = hashlib.sha256(session_string.encode()).hexdigest()[:24]
+    return _ACCOUNTS.setdefault(key, _Account())
 
 
 class TelethonAdapter:
@@ -193,7 +223,10 @@ class TelethonAdapter:
     def __init__(self, api_id: int, api_hash: str, session_string: str = "", *, on_flood: Callable[[int], None] | None = None):
         from telethon.sessions import StringSession  # type: ignore[import-not-found]
 
-        self.flood_guard = FloodGuard(on_wait=on_flood)
+        self._account = _account(session_string)
+        self.flood_guard = self._account.guard
+        if on_flood is not None:
+            self.flood_guard.on_wait = on_flood
         self._client = _guarded_client_class()(
             StringSession(session_string),
             api_id,
@@ -203,7 +236,6 @@ class TelethonAdapter:
         )
         self._client.flood_guard = self.flood_guard
         self._entities: dict[int, tuple[float, Any]] = {}
-        self._dialogs_warmed = -DIALOGS_WARM
 
     def raw_client(self) -> Any:
         """The Telethon client itself, for account-wide maintenance kept inside the service (reactions_cleanup)."""
@@ -218,15 +250,42 @@ class TelethonAdapter:
             entity = await self._client.get_entity(chat_id)
         except ValueError:
             # A session without its entity cache (a fresh start, a moved-in session) knows a chat only by id;
-            # Telegram needs its access hash. Loading the dialogs once fills the cache; not more often than DIALOGS_WARM.
-            if time.monotonic() - self._dialogs_warmed < DIALOGS_WARM:
+            # Telegram needs its access hash. The account's shared dialog list has it (loaded at most every
+            # DIALOGS_FRESH; an older list is used while Telegram asks to wait).
+            listed = await self.dialog_list()
+            entity = listed.entities.get(int(chat_id))
+            if entity is None:
                 raise
-            self._dialogs_warmed = time.monotonic()
-            async for _ in self._client.iter_dialogs(limit=None):
-                pass
-            entity = await self._client.get_entity(chat_id)
         self._entities[chat_id] = (time.monotonic(), entity)
         return entity
+
+    async def dialog_list(self, max_age: float = DIALOGS_FRESH) -> DialogList:
+        """The account's whole dialog list, shared by every caller; on FLOOD_WAIT the previous one is returned."""
+        import asyncio
+
+        acc = self._account
+        cached = acc.dialogs
+        if cached is not None and time.monotonic() - cached.at < max_age:
+            return cached
+        if acc.loading is None:
+            acc.loading = asyncio.Lock()
+        async with acc.loading:
+            cached = acc.dialogs
+            if cached is not None and time.monotonic() - cached.at < max_age:
+                return cached
+            token = _NO_WAIT.set(cached is not None)  # with an older list in hand, no waiting for a new one
+            try:
+                raw = [d async for d in self._client.iter_dialogs(limit=None)]
+            except FloodWait:
+                if cached is not None:
+                    return cached
+                raise
+            finally:
+                _NO_WAIT.reset(token)
+            listed = DialogList(at=time.monotonic(), dialogs=[_dialog_of(d) for d in raw],
+                                entities={int(d.id): d.entity for d in raw}, raw=raw)
+            acc.dialogs = listed
+            return listed
 
     def on_new_message(self, callback: Callable[[TgMessage], None]) -> None:
         """New messages of every chat, incoming and outgoing, as Telegram pushes them over this one connection."""
@@ -300,34 +359,8 @@ class TelethonAdapter:
         )
 
     async def list_dialogs(self, limit: int | None = 200) -> list[TgDialog]:
-        result: list[TgDialog] = []
-        async for dialog in self._client.iter_dialogs(limit=limit):
-            entity = dialog.entity
-            if getattr(entity, "forum", False):
-                ctype = "forum"
-            elif getattr(entity, "broadcast", False):
-                ctype = "channel"
-            elif getattr(entity, "megagroup", False):
-                ctype = "supergroup"
-            elif dialog.is_group:
-                ctype = "group"
-            elif getattr(entity, "bot", False):
-                ctype = "bot"
-            else:
-                ctype = "private"
-            msg_date = getattr(dialog, "date", None)
-            if msg_date is None:
-                msg = getattr(dialog, "message", None)
-                msg_date = getattr(msg, "date", None) if msg is not None else None
-            last_iso = msg_date.isoformat() if msg_date is not None else ""
-            result.append(TgDialog(
-                id=int(dialog.id),
-                title=str(dialog.name or dialog.id),
-                chat_type=ctype,
-                username=getattr(entity, "username", "") or "",
-                last_message_at=last_iso,
-            ))
-        return result
+        dialogs = (await self.dialog_list()).dialogs
+        return dialogs if limit is None else dialogs[:limit]
 
     async def resolve_username(self, username: str) -> TgDialog | None:
         """A public @username that is not among the dialogs yet (a bot written to for the first time)."""
@@ -600,6 +633,33 @@ def _reply_of(msg: Any, topic_id: int | None) -> int | None:
     return int(target)
 
 
+def _dialog_of(dialog: Any) -> TgDialog:
+    entity = dialog.entity
+    if getattr(entity, "forum", False):
+        ctype = "forum"
+    elif getattr(entity, "broadcast", False):
+        ctype = "channel"
+    elif getattr(entity, "megagroup", False):
+        ctype = "supergroup"
+    elif getattr(dialog, "is_group", False):
+        ctype = "group"
+    elif getattr(entity, "bot", False):
+        ctype = "bot"
+    else:
+        ctype = "private"
+    msg_date = getattr(dialog, "date", None)
+    if msg_date is None:
+        msg = getattr(dialog, "message", None)
+        msg_date = getattr(msg, "date", None) if msg is not None else None
+    return TgDialog(id=int(dialog.id), title=str(dialog.name or dialog.id), chat_type=ctype,
+                    username=getattr(entity, "username", "") or "",
+                    last_message_at=msg_date.isoformat() if msg_date is not None else "")
+
+
+import contextvars  # noqa: E402
+
+_NO_WAIT: contextvars.ContextVar[bool] = contextvars.ContextVar("vallis_tg_no_wait", default=False)
+
 _GUARDED_CLIENT: Any = None
 
 
@@ -613,11 +673,25 @@ def _guarded_client_class() -> Any:
             flood_guard: FloodGuard
 
             async def _call(self, sender: Any, request: Any, ordered: bool = False, flood_sleep_threshold: Any = None) -> Any:
-                self.flood_guard.check(type(request).__name__)
-                try:
-                    return await super()._call(sender, request, ordered=ordered, flood_sleep_threshold=0)
-                except (errors.FloodWaitError, errors.FloodPremiumWaitError) as exc:
-                    raise self.flood_guard.hit(int(getattr(exc, "seconds", 60) or 60), type(request).__name__) from exc
+                import asyncio
+
+                what = type(request).__name__
+                waited = False
+                while True:
+                    left = self.flood_guard.remaining(what)
+                    if left > 0:
+                        # A short wait is waited out once, as Telethon itself did; a long one fails at once.
+                        if waited or left > SHORT_WAIT or _NO_WAIT.get():
+                            raise FloodWait(left)
+                        waited = True
+                        await asyncio.sleep(left)
+                        continue
+                    try:
+                        return await super()._call(sender, request, ordered=ordered, flood_sleep_threshold=0)
+                    except (errors.FloodWaitError, errors.FloodPremiumWaitError) as exc:
+                        err = self.flood_guard.hit(int(getattr(exc, "seconds", 60) or 60), what)
+                        if waited or err.seconds > SHORT_WAIT or _NO_WAIT.get():
+                            raise err from exc
 
         _GUARDED_CLIENT = GuardedTelegramClient
     return _GUARDED_CLIENT

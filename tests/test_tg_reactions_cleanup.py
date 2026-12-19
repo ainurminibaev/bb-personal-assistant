@@ -204,10 +204,11 @@ class FakeClient:
         raise AssertionError("unexpected request " + name)
 
 
-def run(mode, dry_run, verbose=True):
+def run(mode, dry_run, verbose=True, **kw):
     client = FakeClient()
+    kw.setdefault("pace", 0)
     report = asyncio.run(reactions.cleanup(client, mode=mode, kinds=["reactions", "mentions"], min_age_minutes=60,
-                                           dry_run=dry_run, verbose=verbose))
+                                           dry_run=dry_run, verbose=verbose, **kw))
     out = json.dumps(report, ensure_ascii=False)
     return (1 if report["status_violations"] else 0), client, out
 
@@ -309,7 +310,7 @@ class RetryTests(unittest.TestCase):
 
 
 class RunTests(unittest.TestCase):
-    def test_the_dialog_list_is_loaded_once_and_again_only_after_a_clearing(self):
+    def test_the_dialog_list_is_loaded_once_even_after_a_clearing(self):
         async def state(*_):
             return {"unread_count": 0, "read_inbox_max_id": 0, "unread_mark": False, "reactions": 1, "mentions": 0}
 
@@ -317,9 +318,30 @@ class RunTests(unittest.TestCase):
             return 1
         with patch.object(reactions, "dialog_state", state), patch.object(reactions, "topic_state", state), \
                 patch.object(reactions, "read_scope", read):
-            for mode, dry, loads in (("audit", False, 1), ("auto", True, 1), ("clear-all", False, 2)):
-                _, client, _ = run(mode, dry_run=dry)
-                self.assertEqual(client.requests.count("GetDialogs"), loads, mode)
+            for mode, dry in (("audit", False), ("auto", True), ("clear-all", False)):
+                _, client, out = run(mode, dry_run=dry)
+                self.assertEqual(client.requests.count("GetDialogs"), 1, mode)
+            report = json.loads(out)  # clear-all: what was cleared is subtracted, no second list
+            self.assertTrue(report["after_estimated"])
+            self.assertLess(report["after"]["reactions"], report["before"]["reactions"])
+
+    def test_a_list_from_the_service_is_used_as_is_and_requests_are_paced(self):
+        sleeps = []
+
+        async def sleep(sec):
+            sleeps.append(sec)
+        listed = FakeClient().dialogs
+        with patch.object(reactions.asyncio, "sleep", sleep):
+            _, client, out = run("audit", dry_run=False, dialogs=listed, pace=0.3)
+        self.assertNotIn("GetDialogs", client.requests)
+        self.assertTrue(sleeps and all(x == 0.3 for x in sleeps))
+        self.assertEqual(len(sleeps), len(client.requests))
+
+    def test_the_pass_stops_at_its_time_cap_and_says_so(self):
+        _, client, out = run("audit", dry_run=False, time_cap=-1)
+        report = json.loads(out)
+        self.assertTrue(report["stopped_early"])
+        self.assertEqual(report["scopes"], 0)
 
     def test_audit_only_reads(self):
         code, client, out = run("audit", dry_run=False)

@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from fake_tg_client import FakeTelegramBackend  # noqa: E402
 from service import import_session as importer  # noqa: E402
 from service.audit import AuditLogger  # noqa: E402
-from service.client_adapter import TelethonAdapter, TgDialog, TgMessage, TgUser  # noqa: E402
+from service.client_adapter import TelethonAdapter, TgDialog, TgMessage, TgUser, _Account  # noqa: E402
 from service.crypto_store import EncryptedConnectionStore, generate_key_file  # noqa: E402
 from service.models import ChatPermissions, ConnectionRecord, ServiceError  # noqa: E402
 from service.operations_read import ReadOperations  # noqa: E402
@@ -325,7 +325,7 @@ class UnknownChatAfterRestartTest(unittest.TestCase):
     def test_a_chat_known_only_by_id_loads_the_dialogs_once(self) -> None:
         adapter = TelethonAdapter.__new__(TelethonAdapter)
         adapter._entities = {}
-        adapter._dialogs_warmed = -1e9
+        adapter._account = _Account()
         seen = set()
         calls = {"dialogs": 0, "lookups": 0}
 
@@ -338,9 +338,8 @@ class UnknownChatAfterRestartTest(unittest.TestCase):
 
             async def iter_dialogs(self, limit=None):
                 calls["dialogs"] += 1
-                seen.update({FRIEND_CHAT})
-                for _ in ():
-                    yield _
+                yield type("Dialog", (), {"id": FRIEND_CHAT, "entity": f"entity:{FRIEND_CHAT}", "name": "Friend",
+                                          "is_group": False, "date": None, "message": None})()
 
         adapter._client = Client()
         self.assertEqual(asyncio.run(adapter._entity(FRIEND_CHAT)), f"entity:{FRIEND_CHAT}")
@@ -352,7 +351,7 @@ class UnknownChatAfterRestartTest(unittest.TestCase):
         # Telethon 1.46 has the topic requests in messages.* only; channels.* raised AttributeError on the stand.
         adapter = TelethonAdapter.__new__(TelethonAdapter)
         adapter._entities = {GROUP_CHAT: (time.monotonic(), "forum-entity")}
-        adapter._dialogs_warmed = 0
+        adapter._account = _Account()
         sent = []
 
         class Topic:
@@ -377,7 +376,7 @@ class UnknownChatAfterRestartTest(unittest.TestCase):
         from telethon import errors
         adapter = TelethonAdapter.__new__(TelethonAdapter)
         adapter._entities = {FRIEND_CHAT: (time.monotonic(), "friend-entity")}
-        adapter._dialogs_warmed = 0
+        adapter._account = _Account()
         edits = []
 
         class Client:

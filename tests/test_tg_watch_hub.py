@@ -195,9 +195,12 @@ class FloodGuardTests(unittest.TestCase):
 
         from service.client_adapter import TelethonAdapter
 
+        from service import client_adapter
+
+        self.addCleanup(client_adapter._ACCOUNTS.clear)
         adapter = TelethonAdapter(1, "0" * 32, "")
         self.assertEqual(adapter._client.flood_sleep_threshold, 0)
-        adapter.flood_guard.hit(30)
+        adapter.flood_guard.hit(120)  # longer than a short wait: refused at once, nothing sent
 
         async def call() -> None:
             await adapter._client._call(None, functions.help.GetConfigRequest())

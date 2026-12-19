@@ -35,6 +35,10 @@ RETRIES, RETRY_PAUSE = 3, 20
 # A whole-account pass makes many requests; a short FLOOD_WAIT is waited out in full (the account's guard has
 # logged it and lets nothing out meanwhile), then the same request goes once more. A long wait, or more waiting
 # than the budget per run, ends the run with FLOOD_WAIT as before.
+# Gentle on the account: a pause before every request, and the pass stops after TIME_CAP and reports it;
+# the next hourly run goes on. The dialog list comes from the account's shared list when the service has one.
+PACE, TIME_CAP = 0.3, 600.0
+_pace: contextvars.ContextVar[float] = contextvars.ContextVar("cleanup_pace", default=0.0)
 FLOOD_PAUSE_MAX, FLOOD_BUDGET = 60, 600  # the owner's hourly pass already spends ~4 min in such waits
 _waited: contextvars.ContextVar[list[int]] = contextvars.ContextVar("flood_waited")
 
@@ -71,6 +75,9 @@ async def retrying(fn):
 
 
 async def call(c, req):
+    pause = _pace.get()
+    if pause:
+        await asyncio.sleep(pause)
     return await retrying(lambda: c(req))
 
 
@@ -206,17 +213,26 @@ async def totals(c, dialogs=None):
 
 
 async def cleanup(c, *, mode: str = "audit", kinds: list[str] | None = None, min_age_minutes: int = 60,
-                  dry_run: bool = False, peer: int | None = None, verbose: bool = False) -> dict[str, Any]:
+                  dry_run: bool = False, peer: int | None = None, verbose: bool = False,
+                  dialogs: list[Any] | None = None, pace: float = PACE, time_cap: float = TIME_CAP) -> dict[str, Any]:
     kinds = [k for k in (kinds or list(KINDS)) if k in KINDS]
     waited: list[int] = []
     _waited.set(waited)
+    _pace.set(pace)
+    import time as _time
+    deadline = _time.monotonic() + time_cap
+    stopped = False
     report: dict[str, Any] = {"mode": mode, "kinds": kinds, "at": now().isoformat(timespec="seconds"),
                               "min_age_min": min_age_minutes, "dry_run": dry_run, "peer_filter": bool(peer)}
-    dialogs = await all_dialogs(c)
+    if dialogs is None:
+        dialogs = await all_dialogs(c)
     report["before"] = await totals(c, dialogs)
     min_age = datetime.timedelta(minutes=min_age_minutes)
     items = []
     for d in dialogs:
+        if _time.monotonic() > deadline:
+            stopped = True
+            break
         ent = d.entity
         if peer and ent.id != peer:
             continue
@@ -255,8 +271,13 @@ async def cleanup(c, *, mode: str = "audit", kinds: list[str] | None = None, min
                 elif do:
                     item["action"] = "would-clear"
                 items.append(item)
-    cleared = any(i["action"] == "cleared" for i in items)
-    report["after"] = await totals(c) if cleared else report["before"]
+    # Not a second full dialog list: what was cleared is subtracted from the counters seen before.
+    report["after"] = after = dict(report["before"])
+    for i in items:
+        if i["action"] == "cleared":
+            after[i["kind"]] = max(0, after[i["kind"]] - i["counter"])
+    report["after_estimated"] = any(i["action"] == "cleared" for i in items)
+    report["stopped_early"] = stopped
     report["scopes"] = len(items)
     report["eligible_scopes"] = sum(i["eligible"] for i in items)
     report["cleared_scopes"] = sum(i["action"] == "cleared" for i in items)

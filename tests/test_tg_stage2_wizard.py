@@ -663,8 +663,11 @@ class Stage2WizardTests(unittest.TestCase):
                 for item in (fake_dialogs if limit is None else fake_dialogs[:limit]):
                     yield item
 
+        from service.client_adapter import _Account
+
         adapter = object.__new__(TelethonAdapter)
         adapter._client = _StubClient()
+        adapter._account = _Account()
         result = asyncio.run(adapter.list_dialogs(limit=10))
         self.assertEqual([(d.id, d.chat_type, d.last_message_at) for d in result], [
             (30001, "bot", dt_bot.isoformat()),

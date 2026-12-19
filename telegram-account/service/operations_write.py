@@ -171,8 +171,11 @@ class WriteOperations:
         client = self.client_factory(rec.session_string)
         try:
             await client.connect()
+            # The account's shared dialog list (search and unknown chats use it too): no extra full load per run.
+            listing = getattr(client, "dialog_list", None)
+            dialogs = (await listing()).raw if listing is not None else None
             report = await reactions_cleanup.cleanup(
-                client.raw_client(), mode=run, kinds=kinds, min_age_minutes=min_age,
+                client.raw_client(), mode=run, kinds=kinds, min_age_minutes=min_age, dialogs=dialogs,
                 dry_run=bool(params.get("dry_run")), peer=peer, verbose=bool(params.get("verbose")))
         except SessionRevokedError as exc:
             raise ServiceError("session_revoked", "Telegram session is revoked.",
