@@ -56,11 +56,11 @@ class TimedOutError(Exception):
 
 
 functions = types.SimpleNamespace(
+    # The pinned Telethon (1.46): forum topic requests live in messages.* and take "peer".
     messages=types.SimpleNamespace(**{n: _req(n) for n in (
         "GetPeerDialogsRequest", "GetUnreadReactionsRequest", "GetUnreadMentionsRequest",
-        "ReadReactionsRequest", "ReadMentionsRequest")}),
-    channels=types.SimpleNamespace(**{n: _req(n) for n in (
-        "GetForumTopicsRequest", "GetForumTopicsByIDRequest")}),
+        "ReadReactionsRequest", "ReadMentionsRequest", "GetForumTopicsRequest", "GetForumTopicsByIDRequest")}),
+    channels=types.SimpleNamespace(),
 )
 ttypes = types.SimpleNamespace(User=User, Chat=Chat, Channel=Channel, ForumTopic=ForumTopic,
                                InputDialogPeer=_req("InputDialogPeer"))
@@ -96,6 +96,17 @@ def mention_msg(id, date=OLD, media_unread=True, media=None):
 def doc_media(**attr):
     return types.SimpleNamespace(document=types.SimpleNamespace(
         attributes=[types.SimpleNamespace(**attr)]))
+
+
+class TopicRequestTests(unittest.TestCase):
+    def test_topic_requests_follow_the_installed_telethon(self):
+        req = reactions.topics_request("GetForumTopicsByIDRequest", "forum", topics=[7])
+        self.assertIs(type(req), functions.messages.GetForumTopicsByIDRequest)
+        self.assertEqual((req.peer, req.topics), ("forum", [7]))
+        old = types.SimpleNamespace(GetForumTopicsRequest=_req("GetForumTopicsRequest"))
+        with patch.object(reactions.F, "messages", types.SimpleNamespace()), patch.object(reactions.F, "channels", old):
+            req = reactions.topics_request("GetForumTopicsRequest", "forum", limit=100)
+        self.assertEqual((req.channel, req.limit), ("forum", 100))
 
 
 class JudgeTests(unittest.TestCase):

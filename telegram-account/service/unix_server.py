@@ -7,6 +7,7 @@ import os
 import socket
 import struct
 import sys
+import traceback
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -139,6 +140,10 @@ class TelegramIntegrationDispatcher:
             return {"ok": False, "error": {"code": "flood_wait", "message": str(wait), "retry_after": wait.seconds}}
         except Exception as exc:
             self.audit.record(actor_user_id=None, action=action, outcome="error", reason=type(exc).__name__)
+            # Where it broke, without the message: an exception text can carry chat data.
+            frames = traceback.extract_tb(exc.__traceback__)
+            place = ", ".join(f"{Path(f.filename).name}:{f.lineno}" for f in frames[-3:])
+            print(f"internal error in {action}: {type(exc).__name__} at {place}", file=sys.stderr, flush=True)
             return {"ok": False, "error": {"code": "internal_error", "message": "Internal service error."}}
 
     def _installation_owner(self) -> dict[str, Any]:

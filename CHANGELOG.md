@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- «Мой Telegram»: forum topics (list_topics, the reactions clean-up) work on the pinned Telethon 1.46, where the requests moved from channels.* to messages.*; an internal error names its place in the service journal.
 - My Telegram for an installation that already has a Telegram session: `setup.py telegram-integration --no-sign-in --import-session <file> [--all-chats] [--allow-root-bb]` moves the session in on the same server (the file is renamed aside with mode 000; refused while any process holds it open) and `--give-back-session` returns it without logging out. The installation's own scripts call the service as the owner with `/usr/local/bin/vallis-tg-call` (`installation_owner` tells them whose session it is). An all-chats connection lists the account's dialogs, resolves a public @username not in the dialogs, and runs `reactions_cleanup` (unread reactions and mentions, moved from the assistant's script). Reading takes `after_id`, `before_id` and `from_me`; messages carry reply ids, buttons, reactions, album ids and attachment kind/duration; writing adds photo albums (`attachments`), `no_preview` for text, preview-only edits and `delete_messages` of the account's own messages. A chat known only by id loads the dialog list once (at most every 10 minutes) after a restart. An idle connection stays open 120 s (`VALLIS_TG_LINGER`) so call after call shares it.
 
 ## 0.4.33

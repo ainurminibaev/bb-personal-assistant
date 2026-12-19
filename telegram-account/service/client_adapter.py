@@ -334,11 +334,11 @@ class TelethonAdapter:
         return TgDialog(id=chat_id, title=str(title), chat_type=ctype, username=getattr(entity, "username", "") or "")
 
     async def list_topics(self, chat_id: int, limit: int = 100) -> list[TgTopic]:
-        from telethon import functions  # type: ignore[import-not-found]
+        from .reactions_cleanup import topics_request
 
         entity = await self._entity(chat_id)
-        resp = await self._client(functions.channels.GetForumTopicsRequest(
-            channel=entity, offset_date=0, offset_id=0, offset_topic=0, limit=limit,
+        resp = await self._client(topics_request(
+            "GetForumTopicsRequest", entity, offset_date=0, offset_id=0, offset_topic=0, limit=limit,
         ))
         return [TgTopic(id=int(t.id), title=str(t.title)) for t in getattr(resp, "topics", [])]
 

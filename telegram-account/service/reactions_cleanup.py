@@ -78,8 +78,15 @@ async def dialog_state(c, input_peer):
             "mentions": d.unread_mentions_count}
 
 
+def topics_request(name, channel, **kw):
+    """Forum topic requests moved from channels.* (peer "channel") to messages.* (peer "peer") in newer layers."""
+    if hasattr(F.messages, name):
+        return getattr(F.messages, name)(peer=channel, **kw)
+    return getattr(F.channels, name)(channel=channel, **kw)
+
+
 async def topic_state(c, channel, topic_id):
-    r = await call(c, F.channels.GetForumTopicsByIDRequest(channel=channel, topics=[topic_id]))
+    r = await call(c, topics_request("GetForumTopicsByIDRequest", channel, topics=[topic_id]))
     t = r.topics[0]
     return {"unread_count": t.unread_count, "read_inbox_max_id": t.read_inbox_max_id,
             "unread_mark": False, "reactions": t.unread_reactions_count,
@@ -89,8 +96,8 @@ async def topic_state(c, channel, topic_id):
 async def topics_of(c, channel):
     out, off_date, off_id, off_topic = [], None, 0, 0
     while True:
-        r = await call(c, F.channels.GetForumTopicsRequest(
-            channel=channel, offset_date=off_date, offset_id=off_id, offset_topic=off_topic, limit=100))
+        r = await call(c, topics_request(
+            "GetForumTopicsRequest", channel, offset_date=off_date, offset_id=off_id, offset_topic=off_topic, limit=100))
         out += [t for t in r.topics if isinstance(t, T.ForumTopic)]
         if not r.topics or len(out) >= r.count:
             return out

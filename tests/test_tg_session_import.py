@@ -293,6 +293,21 @@ class InstallationScriptsThroughTheServiceTest(unittest.TestCase):
         self.assertEqual(self.backend.logged_out_sessions, [])
         self.assertIsNotNone(self.store.load("personal", OWNER))
 
+    def test_an_internal_error_names_the_place_in_the_journal_but_no_data(self) -> None:
+        import io
+        from contextlib import redirect_stderr
+
+        async def broken(caller, params):
+            raise AttributeError("secret chat text")
+
+        self.dispatcher._handlers["list_topics"] = broken
+        err = io.StringIO()
+        with redirect_stderr(err):
+            out = self.run_with_socket(lambda call: call("list_topics", {"chat_id": GROUP_CHAT}))
+        self.assertEqual(out["error"]["code"], "internal_error")
+        self.assertRegex(err.getvalue(), r"internal error in list_topics: AttributeError at unix_server.py:\d+, test_tg_session_import.py:\d+")
+        self.assertNotIn("secret", err.getvalue())
+
     def test_status_says_every_chat_is_open_except_the_closed_ones(self) -> None:
         rec = self.store.load("personal", OWNER)
         rec.permissions[str(GROUP_CHAT)] = ChatPermissions(title="Team Group")
@@ -332,6 +347,30 @@ class UnknownChatAfterRestartTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             asyncio.run(adapter._entity(GROUP_CHAT))  # not in the dialogs either, and no second load within 10 min
         self.assertEqual(calls["dialogs"], 1)
+
+    def test_forum_topics_are_asked_the_way_the_installed_telethon_knows(self) -> None:
+        # Telethon 1.46 has the topic requests in messages.* only; channels.* raised AttributeError on the stand.
+        adapter = TelethonAdapter.__new__(TelethonAdapter)
+        adapter._entities = {GROUP_CHAT: (time.monotonic(), "forum-entity")}
+        adapter._dialogs_warmed = 0
+        sent = []
+
+        class Topic:
+            id, title = 3, "Тема"
+
+        class Client:
+            async def __call__(self, request):
+                sent.append(request)
+                return type("Resp", (), {"topics": [Topic()]})()
+
+            async def get_entity(self, chat_id):
+                return "forum-entity"
+
+        adapter._client = Client()
+        topics = asyncio.run(adapter.list_topics(GROUP_CHAT, limit=5))
+        self.assertEqual([(t.id, t.title) for t in topics], [(3, "Тема")])
+        self.assertEqual(type(sent[0]).__name__, "GetForumTopicsRequest")
+        self.assertEqual((sent[0].peer, sent[0].limit), ("forum-entity", 5))
 
 
 if __name__ == "__main__":
