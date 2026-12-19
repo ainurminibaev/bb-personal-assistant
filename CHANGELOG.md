@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.28
+
+- Install pinned public-page browsers for assistants and employees: Scrapling as the main fallback and Obscura (plain and stealth) as the second one, run through the `vallis-web` command with one page at a time, a memory ceiling and a time limit.
+- Add the `web-reading` skill: try normal page reading first, then Scrapling, then Obscura, and say plainly when no reader got the page.
+- Add an explicit installer step that prepares a user manager for a Linux service account, refuses to run when the account has its own user units, and documents the rollback.
+
 ## 0.4.27
 
 - Keep BB voice transcription Codex-first. With both local profiles and automatic language, identify bot audio first and use the multilingual model for Tatar and related matches.
