@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.29
+
+- Give every assistant and employee its own browser that keeps sign-ins, the `vallis-browser` command with the `persistent-browser` skill. A sign-in made once stays in the installation's profile on disk across conversations, BB restarts and platform updates; browser-session cookies are kept too.
+- The browser starts for a task and stops after 120 seconds without commands, under the same memory ceiling as `vallis-web` and one browser per installation, so it uses no memory between tasks. Each conversation gets its own tab.
+- Passwords go from the credentials store into the page without passing through the agent, only on the exact site, and are removed from the output. When a site signs the agent out, it signs in again from the store by itself; for a captcha or a second factor it asks a person.
+- Guest conversations do not use the browser. Install into an existing installation with `setup.py tools install --only persistent-browser` after `web-reading-browsers`.
+
 ## 0.4.28
 
 - Install pinned public-page browsers for assistants and employees: Scrapling as the main fallback and Obscura (plain and stealth) as the second one, run through the `vallis-web` command with one page at a time, a memory ceiling and a time limit.
