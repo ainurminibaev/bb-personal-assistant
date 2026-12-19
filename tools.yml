@@ -243,6 +243,13 @@ tools:
   persistent-browser:
     what: Свой браузер агента со входами — профиль на диске, запуск на задачу, сам закрывается в простое (С133)
     kind: cli
+    scope: account
+    where: ~/.local/bin/vallis-browser
+    latest: platform
+    probe: platform-file:deploy/persistent-browser/vallis-browser
+    update: installer
+    rollback: snapshot
+    approval: auto
     path: deploy/persistent-browser/vallis-browser   # навык persistent-browser приходит с плагином платформы
     check: [--check]
     check_note: браузер не запускается; нужна сборка web-reading-browsers и vallis-secret для паролей
