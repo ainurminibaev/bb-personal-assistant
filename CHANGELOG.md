@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.33
 
 - Network exit by country (С132), off by default: an installation may name its country and a fallback exit with an address of another country (`tools.py egress`, or `egress:` in organization.yml / employee.yml). `vallis-web` and `vallis-browser` open a site directly; when the site does not let the server in — a refusing HTTP status, a short block, captcha or VPN page, a dropped connection — they retry through the exit and say so on the page. Without an exit they say plainly that the site did not let them in. Other sites stay direct; `vallis-browser` sends only the refusing site through the exit (a small local proxy in front of its Chromium; the headless browser ignores proxy auto-config) and remembers it for a week. Without the setting nothing changes. How to reach an exit: docs/egress.md.
 
