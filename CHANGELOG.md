@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.30
 
 - Add Design Studio to the general list: every assistant, employee and agent installation gets the `design-studio` plugin (one `design-studio` skill that routes design tasks over 15 pinned third-party design skills), tracking its own `design-studio/vX.Y.Z` tags in its public repository from `^0.1.0`. An installation that already has the plugin keeps it as is.
 
