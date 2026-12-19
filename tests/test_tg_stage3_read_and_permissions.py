@@ -305,6 +305,38 @@ class Stage3ReadAndPermissionsTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_history_marks_messages_written_from_the_connected_account(self) -> None:
+        # С29: a subscription to a person's answer must not wake the thread on the owner's own messages.
+        self.backend.add_message(TgMessage(
+            id=3, chat_id=self.CHAT_X, date_iso="2026-12-01T10:05:00+00:00",
+            sender_id=self.ALICE, sender_name="AliceDemo", text="Thanks, looking", topic_id=42,
+        ))
+
+        async def scenario() -> None:
+            alice_dm = caller_env(self.ALICE)
+            applied = await self.dispatcher.dispatch_raw({
+                "action": "set_permissions", "caller": alice_dm,
+                "params": {"mode": "personal", "chat_id": self.CHAT_X, "read": True},
+            })
+            self.assertTrue(applied["ok"])
+            hist = await self.dispatcher.dispatch_raw({
+                "action": "read_history", "caller": alice_dm,
+                "params": {"mode": "personal", "chat_id": self.CHAT_X, "topic_id": 42},
+            })
+            self.assertTrue(hist["ok"])
+            own = {m["id"]: m["own"] for m in hist["result"]["messages"]}
+            self.assertEqual(own, {1: False, 3: True})
+
+            shared = await self.dispatcher.dispatch_raw({
+                "action": "read_history", "caller": alice_dm,
+                "params": {"mode": "shared", "chat_id": self.SHARED_OPEN},
+            })
+            self.assertTrue(shared["ok"])
+            # The shared account is the company's: Alice's message there is a person's, not the account's own.
+            self.assertEqual([m["own"] for m in shared["result"]["messages"]], [False])
+
+        asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Messages to people from any thread (С109): the `people-messages` skill for every conversation; the owner-contact line names the assistant's Telegram and how to use it; the assistant gives a style card without samples of the chat and remarks on another thread's draft instead of rewriting it. `tg_account_*` and `telegram-integration` carry the same basics.
+- Subscriptions to an answer (С29): `bb personal-assistant watch add|list|cancel|read` and the background service `people-watch` — one message to the thread per batch of a person's answers, read with the creator's rights, a required deadline, no model turn per check. `read_history` of «Мой Telegram» marks messages written from the connected account (`own`). An installation that reads the owner's Telegram with its own tools sets `watchReader` ([docs/people-messages.md](docs/people-messages.md)).
+
 ## 0.4.31
 
 - `deploy/agents/install-agent.sh update` brings a server's shared agents parts to the package version — the wrapper programs, the login units and the firewall — without touching agent accounts or their tools.

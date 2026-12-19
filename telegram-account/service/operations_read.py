@@ -20,7 +20,7 @@ def _safe_filename(name: str, fallback: str) -> str:
     return (cleaned or fallback)[:120]
 
 
-def _serialize_message(m: TgMessage) -> dict[str, Any]:
+def _serialize_message(m: TgMessage, own_id: int | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": m.id,
         "chat_id": m.chat_id,
@@ -30,6 +30,9 @@ def _serialize_message(m: TgMessage) -> dict[str, Any]:
         "text": m.text,
         "url": m.url,
     }
+    if own_id is not None:
+        # Written from the connected account itself: a subscription to a person's answer (С29) skips these.
+        out["own"] = m.sender_id is not None and m.sender_id == own_id
     if m.topic_id is not None:
         out["topic_id"] = m.topic_id
     if m.attachment is not None:
@@ -214,7 +217,7 @@ class ReadOperations:
             "mode": mode,
             "chat_id": chat_id,
             "chat_title": rec.get_chat_permissions(chat_id).title,
-            "messages": [_serialize_message(m) for m in msgs],
+            "messages": [_serialize_message(m, rec.telegram_user_id) for m in msgs],
         }
 
     async def search_messages(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:

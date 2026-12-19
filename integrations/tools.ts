@@ -180,7 +180,8 @@ export function registerTelegramIntegrationTools(
     name: "tg_account_read",
     mcpAnnotations: { readOnlyHint: false, openWorldHint: true },
     description:
-      "Read permitted Telegram chats: list_chats, list_topics, read_history, search_messages, dump_messages, reactions_check (dry-run), or prepare_digest. Returns needs_setup=true when Telegram is not connected or the chat lacks read permission.",
+      "Read permitted Telegram chats: list_chats, list_topics, read_history, search_messages, dump_messages, reactions_check (dry-run), or prepare_digest. Returns needs_setup=true when Telegram is not connected or the chat lacks read permission. " +
+      "Waiting for a person's answer: do not re-read on a schedule — subscribe with `bb personal-assistant watch add --chat <id> --until <when>`; one message per batch of answers comes to the thread, read it with `watch read` (skill people-messages).",
     parameters: z.object({
       operation: z.enum([
         "list_chats",
@@ -230,7 +231,8 @@ export function registerTelegramIntegrationTools(
     name: "tg_account_send",
     mcpAnnotations: { readOnlyHint: false, openWorldHint: true },
     description:
-      "Execute an agreed Telegram write action (send_message, edit_message, forward_message, click_button, mark_reactions_read). In personal mode allowed only from the connection owner's DM; always requires write permission on target chat. Returns needs_setup=true if not connected or write permission is missing.",
+      "Execute an agreed Telegram write action (send_message, edit_message, forward_message, click_button, mark_reactions_read). In personal mode allowed only from the connection owner's DM; always requires write permission on target chat. Returns needs_setup=true if not connected or write permission is missing. " +
+      "A message to a person: write it in the style of that chat (as the account owner writes there: address, length, greetings), short, without lists or officialese, never revealing an AI unless the owner asked; then, if an answer is awaited, subscribe to it (`bb personal-assistant watch add`, skill people-messages).",
     parameters: z.object({
       mode: modeSchema.optional(),
       action_kind: z.enum(["send_message", "edit_message", "forward_message", "click_button", "mark_reactions_read"]).default("send_message"),

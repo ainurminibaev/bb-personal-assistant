@@ -68,9 +68,9 @@ test("coordinator rules apply only to the configured thread in its own project",
   const { instructions } = await load(owner);
   const config = (projectId, threadId) => instructions({project: {id: projectId}, thread: {id: threadId}});
   assert.match(config(owner.projectId, owner.threadId).instructions, /projects\.md/);
-  assert.deepEqual(config(owner.projectId, owner.threadId).skills, ["dispatch", "integrations", "task-tracking", "tell-person", "agent-mail", "voice-breakdown"]);
+  assert.deepEqual(config(owner.projectId, owner.threadId).skills, ["dispatch", "integrations", "task-tracking", "tell-person", "people-messages", "agent-mail", "voice-breakdown"]);
   for (const guest of [config(owner.projectId, "group"), config("other", owner.threadId)]) {
-    assert.deepEqual(guest.skills, ["task-tracking", "tell-person", "agent-mail", "voice-breakdown"]);
+    assert.deepEqual(guest.skills, ["task-tracking", "tell-person", "people-messages", "agent-mail", "voice-breakdown"]);
     assert.equal(guest.instructions, undefined);
   }
 });
@@ -129,7 +129,7 @@ test("the credentials store skill comes only where vallis-secret is on the PATH"
     const { instructions, contact } = await load(owner);
     const config = (projectId, threadId) => instructions({project: {id: projectId}, thread: {id: threadId}});
     assert.ok(config(owner.projectId, owner.threadId).skills.includes("secrets-store"));
-    assert.deepEqual(config("other", "group").skills, ["task-tracking", "tell-person", "agent-mail", "voice-breakdown", "secrets-store"]);
+    assert.deepEqual(config("other", "group").skills, ["task-tracking", "tell-person", "people-messages", "agent-mail", "voice-breakdown", "secrets-store"]);
     assert.match(contact("any-thread") ?? "", /vallis-secret list/);
   } finally {
     process.env.PATH = path;
