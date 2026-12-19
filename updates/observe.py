@@ -498,6 +498,8 @@ def server_report(server, registry, now, local=None):
         fact, note = facts.probe(name, tool)
         wanted = tool.get("version") or release_value(name, tool)
         state, _ = compare(fact, wanted, {}, tool)
+        if state == "absent" and tool.get("default") is False:
+            state = "excluded"                     # optional for a server: not having it is no discrepancy
         rows.append({"id": name, "kind": tool["kind"], "state": state, "fact": fact, "release": wanted,
                      **({"note": note} if note else {})})
     usage = shutil.disk_usage("/")

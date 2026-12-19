@@ -190,7 +190,7 @@ def detail(report, server=False):
     rows = report.get("components", [])
     width = max((len(r["id"]) for r in rows), default=10)
     for row in rows:
-        mark = "" if row["state"] in ("match", "unpinned", "not-in-release") else "  ←"
+        mark = "" if row["state"] in ("match", "unpinned", "not-in-release", "excluded") else "  ←"
         out.append(f"  {row['id']:<{width}}  {str(row.get('fact') or '—'):<22} {str(row.get('release') or '—'):<22} "
                    f"{ROW_WORDS.get(row['state'], row['state'])}{mark}")
     for found in report.get("outside", []):
