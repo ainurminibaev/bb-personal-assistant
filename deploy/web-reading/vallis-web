@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""One public page at a time, in a transient systemd service with a cgroup memory ceiling."""
+"""One public page at a time, in a transient systemd service with a cgroup memory ceiling.
+
+With the installation's network exit setting (~/.config/vallis/egress.json, С132) a page that the site did not let
+this server see — an HTTP refusal, a block or captcha page, a dropped connection — is opened again through the
+fallback exit, and the output says so on its first line. --direct and --exit choose the way by hand."""
 import argparse
 import ipaddress
+import json
 import os
 import pwd
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +23,56 @@ MEMORY = 1536 * 1024**2
 ENGINES = ("scrapling", "obscura", "obscura-stealth")
 MAX_OUTPUT = 48_000
 OBSCURA_SETTLE = 20
+REFUSED = "\x1evallis-web-refused "  # a separator no page text ends with
+# a dropped connection, or an HTTP error answered without a page (Chromium: ERR_HTTP_RESPONSE_CODE_FAILURE)
+NET_REFUSAL = re.compile(r"ERR_(?:CONNECTION_(?:RESET|CLOSED|REFUSED)|EMPTY_RESPONSE|SSL_PROTOCOL_ERROR|"
+                         r"HTTP2_PROTOCOL_ERROR|HTTP_RESPONSE_CODE_FAILURE)|[Cc]onnection (?:reset|closed) by peer")
+
+# --- С132: network exit by country. The same signs in vallis-browser; tests keep them equal. -----------------
+# General signs that a site did not let this server in, never one site's own page: a refusing HTTP status, or a
+# short page that speaks of a captcha, a block, a VPN or the visitor's address.
+BLOCK_STATUS = (403, 429, 451)
+BLOCK_PAGE = 2500
+BLOCK_TEXT = re.compile(
+    r"captcha|are you (?:a )?(?:human|robot)|not a robot|не робот|access (?:is )?denied|доступ\w* (?:\w+ )?"
+    r"(?:запрещ|огранич)|unusual traffic|подозрительн\w* (?:трафик|активност)|\bvpn\b|\bвпн\b|your ip\b|"
+    r"ваш\w* ip\b|ip[- ]?адрес|\bblocked\b|заблокирован|not available in your (?:country|region)|"
+    r"недоступ\w* в вашем (?:регионе|стране)|attention required|just a moment|checking your browser|"
+    r"no connection to the site|нет (?:соединения|подключения) с сайтом", re.I)
+
+
+def refused(status, text):
+    """Why the page looks like the site did not let this server in, or None."""
+    if status in BLOCK_STATUS or (status and 452 <= status < 500):
+        return f"HTTP {status}"
+    body = (text or "").strip()
+    if body and len(body) <= BLOCK_PAGE:
+        found = BLOCK_TEXT.search(body)
+        if found:
+            return f"a block page (“{found.group(0).strip()}”)"
+    return None
+
+
+PROXY = re.compile(r"^(?:socks5|http)://[A-Za-z0-9.-]+:[0-9]{1,5}/?$")
+
+
+def egress_setting():
+    """The installation's network exit setting, or None: without it everything works as before."""
+    try:
+        data = json.loads((home() / ".config" / "vallis" / "egress.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        raise ValueError(f"the network exit setting cannot be read ({error}); see tools.py egress") from None
+    exit_ = data.get("exit") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or (exit_ is not None and not (
+            isinstance(exit_, dict) and isinstance(exit_.get("proxy"), str) and PROXY.match(exit_["proxy"]))):
+        raise ValueError("the network exit setting is broken; see tools.py egress")
+    return data
+
+
+def exit_label(exit_):
+    return f"{exit_.get('name') or 'exit'} ({exit_.get('country') or '?'})"
 
 
 def home():
@@ -38,7 +94,8 @@ def manager():
     return ["systemd-run", "--user"], env
 
 
-def scoped(runtime, engine, url=""):
+def scoped(runtime, engine, url="", proxy="", detect=False, capture=False):
+    """Run the worker in its service. capture: (exit code, page text, refusal reason) instead of printing."""
     cmd, env = manager()
     uid = os.getuid()
     cmd += ["--quiet", "--wait", "--pipe", "--collect", "--service-type=exec",
@@ -52,8 +109,64 @@ def scoped(runtime, engine, url=""):
         cmd += ["--property=DynamicUser=yes", "--property=PrivateTmp=yes", "--property=ProtectHome=yes",
                 f"--property=BindReadOnlyPaths={runtime}:/run/vallis-web-bundle"]
         runtime = Path("/run/vallis-web-bundle")
-    return subprocess.run([*cmd, "/usr/bin/python3", "-I", str(runtime / "worker.py"),
-                           "--worker", engine, url], env=env, stdin=subprocess.DEVNULL).returncode
+    command = [*cmd, "/usr/bin/python3", "-I", str(runtime / "worker.py"), "--worker", engine, url]
+    if proxy or detect:
+        command += [proxy, "detect" if detect else ""]
+    if not capture:
+        return subprocess.run(command, env=env, stdin=subprocess.DEVNULL).returncode
+    done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    lines = done.stdout.decode("utf-8", errors="replace").rstrip("\n").split("\n")
+    reason = lines.pop()[len(REFUSED):] if lines and lines[-1].startswith(REFUSED) else None
+    return done.returncode, "\n".join(lines), reason
+
+
+def read(runtime, engine, url, way="auto"):
+    """Open the page directly; a refused page once more through the installation's fallback exit (С132)."""
+    setting = egress_setting()
+    if setting is None and way != "exit":
+        return scoped(runtime, engine, url)  # no setting: exactly as before
+    exit_ = (setting or {}).get("exit")
+    if way == "exit":
+        if not exit_:
+            raise ValueError("no fallback exit is configured for this installation (tools.py egress)")
+        code, text, reason = scoped(runtime, engine, url, exit_["proxy"], True, True)
+        if code:
+            print(f"[the fallback exit {exit_label(exit_)} did not open the page: tell the person the site could "
+                  "not be opened]")
+            return code
+        if reason:
+            print(f"[the site did not let the browser in through the fallback exit {exit_label(exit_)}: {reason} — "
+                  "tell the person so]")
+        else:
+            print(f"[opened through the fallback exit {exit_label(exit_)}, as asked]")
+        if text.strip():
+            print(text)
+        return 0
+    code, text, reason = scoped(runtime, engine, url, "", True, True)
+    if way == "direct" or not exit_ or not reason:
+        if text.strip():
+            print(text)
+        if reason:
+            tail = "opened directly, as asked" if way == "direct" and exit_ else "no fallback exit is configured"
+            print(f"[the site did not let this server in: {reason}; {tail} — tell the person so]")
+        return code
+    why = reason
+    print(f"vallis-web: the site did not let this server in directly ({why}); "
+          f"retrying through the fallback exit {exit_label(exit_)}", file=sys.stderr, flush=True)
+    code, text, again = scoped(runtime, engine, url, exit_["proxy"], True, True)
+    if code:
+        print(f"[the site did not let this server in ({why}), and the fallback exit {exit_label(exit_)} did not "
+              "work either — tell the person the site could not be opened]")
+        return code
+    if again:
+        print(f"[the site did not let the browser in, neither directly ({why}) nor through the fallback exit "
+              f"{exit_label(exit_)} ({again}) — tell the person so]")
+    else:
+        print(f"[opened through the fallback exit {exit_label(exit_)}: the site did not let this server in directly — "
+              f"{why}]")
+    if text.strip():
+        print(text)
+    return 0
 
 
 def validate_url(value):
@@ -98,15 +211,29 @@ def check_obscura_dns(url, env):
     raise ValueError(f"DNS lookup failed twice: {host}; browser not started")
 
 
-def obscura_command(runtime, engine, url):
+def obscura_command(runtime, engine, url, proxy=""):
     args = [runtime / engine, *(["--stealth"] if engine == "obscura-stealth" else []),
-            "fetch", url, "--dump", "text", "--timeout", "45"]
+            *(["--proxy", proxy] if proxy else []), "fetch", url, "--dump", "text", "--timeout", "45"]
     if engine == "obscura":
         args += ["--wait", str(OBSCURA_SETTLE)]
     return args
 
 
-def worker(engine, url):
+def failed(done, detect):
+    """Pass the engine's errors on; a dropped connection is marked as a refusal (С132), other failures raise."""
+    errors = (done.stderr or b"").decode("utf-8", errors="replace")  # captured only with the setting
+    sys.stderr.write(errors)
+    if not done.returncode:
+        return False
+    found = NET_REFUSAL.search(errors)
+    if detect and found:
+        what = "an HTTP error without a page" if "RESPONSE_CODE" in found.group(0) else "a dropped connection"
+        print(REFUSED + f"{what} ({found.group(0)})")
+        return True
+    raise subprocess.CalledProcessError(done.returncode, done.args)
+
+
+def worker(engine, url, proxy="", detect=""):
     # Fail closed if memory accounting was not delegated, or if someone calls the worker directly.
     cgroup = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
     maximum = Path("/sys/fs/cgroup", cgroup, "memory.max")
@@ -150,34 +277,55 @@ def worker(engine, url):
                     raise ValueError(f"unexpected version: {done.stdout.strip()}")
             return 0
         validate_url(url)
-        out = tmp / "page.txt"
+        out, status_file = tmp / "page.txt", tmp / "status"
         if engine == "scrapling":
             command = [str(python), "-I", "-c", "from scrapling.fetchers import StealthyFetcher; "
-                       "import sys; p=StealthyFetcher.fetch(sys.argv[1], headless=True, timeout=45000, wait=12000); "
-                       "print('HTTP', p.status, file=sys.stderr); "
+                       "import sys; p=StealthyFetcher.fetch(sys.argv[1], headless=True, timeout=45000, wait=12000, "
+                       "**({'proxy': sys.argv[4]} if sys.argv[4] else {})); "
+                       "print('HTTP', p.status, file=sys.stderr); open(sys.argv[3], 'w').write(str(p.status)); "
                        "open(sys.argv[2], 'w', encoding='utf-8').write(str(p.get_all_text("
-                       "ignore_tags=('script','style','noscript'), separator=' ', strip=True))[:48001])", url, str(out)]
-            subprocess.run(command, env=env, cwd=tmp, check=True)
+                       "ignore_tags=('script','style','noscript'), separator=' ', strip=True))[:48001])",
+                       url, str(out), str(status_file), proxy]
+            if failed(subprocess.run(command, env=env, cwd=tmp, stderr=subprocess.PIPE if detect else None), detect):
+                return 0
         else:
-            check_obscura_dns(url, env)
-            command = obscura_command(runtime, engine, url)
+            if not proxy:  # through the exit the name is resolved on the exit's side
+                check_obscura_dns(url, env)
+            command = obscura_command(runtime, engine, url, proxy)
             with out.open("wb") as stream:
-                subprocess.run(command, env=env, cwd=tmp, stdout=stream, check=True)
+                done = subprocess.run(command, env=env, cwd=tmp, stdout=stream,
+                                      stderr=subprocess.PIPE if detect else None)
+            if failed(done, detect):
+                return 0
         with out.open("rb") as stream:
             text = stream.read(MAX_OUTPUT + 1)
         if not text.strip():
             raise ValueError("the browser returned no text")
-        print(text[:MAX_OUTPUT].decode("utf-8", errors="replace"))
+        page = text[:MAX_OUTPUT].decode("utf-8", errors="replace")
+        print(page)
         if len(text) > MAX_OUTPUT:
             print("[output truncated]", file=sys.stderr)
+        if detect:
+            try:
+                status = int(status_file.read_text().strip())
+            except (OSError, ValueError):
+                status = None
+            reason = refused(status, page)
+            if reason:
+                print(REFUSED + reason)
         return 0
 
 
 def main(argv):
-    if len(argv) == 3 and argv[0] == "--worker" and argv[1] in (*ENGINES, "check"):
+    if len(argv) in (3, 5) and argv[0] == "--worker" and argv[1] in (*ENGINES, "check"):
         return worker(*argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", metavar="REVISION", help="check installed revision without browsing")
+    way = parser.add_mutually_exclusive_group()
+    way.add_argument("--direct", action="store_const", const="direct", dest="way", default="auto",
+                     help="only from this server's address, no retry through the fallback exit")
+    way.add_argument("--exit", action="store_const", const="exit", dest="way",
+                     help="straight through the installation's fallback exit (tools.py egress)")
     parser.add_argument("engine", nargs="?", choices=ENGINES)
     parser.add_argument("url", nargs="?")
     args = parser.parse_args(argv)
@@ -192,7 +340,7 @@ def main(argv):
         return 0
     if not args.engine or not args.url:
         parser.error("engine and public URL are required")
-    return scoped(runtime, args.engine, validate_url(args.url))
+    return read(runtime, args.engine, validate_url(args.url), args.way)
 
 
 if __name__ == "__main__":

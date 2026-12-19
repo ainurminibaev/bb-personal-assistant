@@ -108,6 +108,8 @@ def install(tool, account, package, bin_dir, packages, download):
                 stage.rename(release)
         if (release / "revision").read_text().strip() != revision:
             raise ValueError(f"unexpected existing release at {release}")
+        if (release / "worker.py").read_bytes() != launcher.read_bytes():  # a new launcher, the same browsers
+            _atomic_copy(launcher, release / "worker.py", 0o644)
         _atomic_copy(source / "SKILL.md", codex / "SKILL.md", 0o644)
         (codex / MARKER).write_text("Vallis platform: deploy/web-reading/SKILL.md\n", encoding="utf-8")
         claude.parent.mkdir(parents=True, exist_ok=True)

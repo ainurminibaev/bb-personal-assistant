@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 EMPLOYEE_FIELDS = {"kind", "machine", "bot", "bot_id", "provider", "model", "timezone", "groups",
-                   "quiet_hours", "reminders", "description", "tools", "mcp", "secrets", "spaces"}
+                   "quiet_hours", "reminders", "description", "tools", "mcp", "secrets", "spaces", "egress"}
 # С94: the passport — who does what, who gives tasks, who curates, who owns, the state. In employee.yml or in
 # employees/<name>/passport.yml (the passport file wins); `bb personal-assistant team` prints the registry from them.
 # `avatar` names the bot's picture in the employee's folder (setup.py avatar_file).

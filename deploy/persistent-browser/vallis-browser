@@ -21,6 +21,11 @@ store (vallis-secret run) straight into the page; the agent and its model never 
                                      — log out: drop the site's (or all) cookies; --recipe also forgets the sign-in
   vallis-browser reset --yes         — erase the whole profile (only when a person asks)
   vallis-browser close | status | --check
+
+Network exit by country (С132): with the installation's setting (~/.config/vallis/egress.json) a site that did not
+let this server in — an HTTP refusal, a block or captcha page, a dropped connection — is opened again through the
+fallback exit; the browser remembers such a site for a week and says on every page of it that it went through the
+exit. `open URL --direct` forgets it, `open URL --exit` goes through the exit at once. Other sites stay direct.
 """
 import argparse
 import asyncio
@@ -51,6 +56,217 @@ TIMEOUT = 45000
 START_WAIT = 40
 SECRET_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 CAPTCHA = re.compile(r"recaptcha|hcaptcha|turnstile|captcha|challenges\.cloudflare", re.I)
+EXIT_DAYS = 7                # a site that refused this server goes through the exit for a week, then direct again
+NET_REFUSAL = re.compile(r"net::ERR_(?:CONNECTION_(?:RESET|CLOSED|REFUSED|TIMED_OUT)|EMPTY_RESPONSE|TIMED_OUT|"
+                         r"SSL_PROTOCOL_ERROR|HTTP2_PROTOCOL_ERROR|HTTP_RESPONSE_CODE_FAILURE)")
+EXIT_DOWN = re.compile(r"net::ERR_(?:PROXY_\w+|SOCKS_\w+|TUNNEL_CONNECTION_FAILED|MANDATORY_PROXY_CONFIGURATION_FAILED)")
+SECOND_LEVEL = {"co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go", "msk", "spb"}
+# Hosting names shared by many unrelated sites (from the public suffix list): a site there is one more label.
+SHARED = {"github.io", "gitlab.io", "herokuapp.com", "vercel.app", "netlify.app", "pages.dev", "workers.dev",
+          "web.app", "firebaseapp.com", "appspot.com", "blogspot.com", "azurewebsites.net", "cloudfront.net",
+          "onrender.com", "fly.dev", "glitch.me", "wixsite.com", "tilda.ws", "narod.ru", "ucoz.ru"}
+
+
+# --- С132: network exit by country. The same signs in vallis-web; tests keep them equal. -----------------
+# General signs that a site did not let this server in, never one site's own page: a refusing HTTP status, or a
+# short page that speaks of a captcha, a block, a VPN or the visitor's address.
+BLOCK_STATUS = (403, 429, 451)
+BLOCK_PAGE = 2500
+BLOCK_TEXT = re.compile(
+    r"captcha|are you (?:a )?(?:human|robot)|not a robot|не робот|access (?:is )?denied|доступ\w* (?:\w+ )?"
+    r"(?:запрещ|огранич)|unusual traffic|подозрительн\w* (?:трафик|активност)|\bvpn\b|\bвпн\b|your ip\b|"
+    r"ваш\w* ip\b|ip[- ]?адрес|\bblocked\b|заблокирован|not available in your (?:country|region)|"
+    r"недоступ\w* в вашем (?:регионе|стране)|attention required|just a moment|checking your browser|"
+    r"no connection to the site|нет (?:соединения|подключения) с сайтом", re.I)
+
+
+def refused(status, text):
+    """Why the page looks like the site did not let this server in, or None."""
+    if status in BLOCK_STATUS or (status and 452 <= status < 500):
+        return f"HTTP {status}"
+    body = (text or "").strip()
+    if body and len(body) <= BLOCK_PAGE:
+        found = BLOCK_TEXT.search(body)
+        if found:
+            return f"a block page (“{found.group(0).strip()}”)"
+    return None
+
+
+PROXY = re.compile(r"^(?:socks5|http)://[A-Za-z0-9.-]+:[0-9]{1,5}/?$")
+
+
+def egress_setting():
+    """The installation's network exit setting, or None: without it everything works as before."""
+    try:
+        data = json.loads((home() / ".config" / "vallis" / "egress.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        raise Fail(f"the network exit setting cannot be read ({error}); see tools.py egress") from None
+    exit_ = data.get("exit") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or (exit_ is not None and not (
+            isinstance(exit_, dict) and isinstance(exit_.get("proxy"), str) and PROXY.match(exit_["proxy"]))):
+        raise Fail("the network exit setting is broken; see tools.py egress")
+    return data
+
+
+def exit_label(exit_):
+    return f"{exit_.get('name') or 'exit'} ({exit_.get('country') or '?'})"
+
+
+def site_of(host):
+    """The site a host belongs to: its last two labels, three under a generic second level (co.uk, com.ru)."""
+    host = host.rstrip(".").lower()
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return host  # an address is its own site
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if len(labels) >= 3 and (labels[-2] in SECOND_LEVEL or ".".join(labels[-2:]) in SHARED):
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+async def through_proxy(proxy, host, port, timeout=20):
+    """A connection to host:port through the exit: SOCKS5 without a password (the name resolved there) or HTTP CONNECT."""
+    u = urlsplit(proxy)
+    reader, writer = await asyncio.wait_for(asyncio.open_connection(u.hostname, u.port), timeout)
+    try:
+        if u.scheme == "http":
+            writer.write(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
+            await writer.drain()
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
+            if head.split(b" ", 2)[1:2] != [b"200"]:
+                raise OSError("the exit refused the connection")
+            return reader, writer
+        writer.write(b"\x05\x01\x00")
+        await writer.drain()
+        if await asyncio.wait_for(reader.readexactly(2), timeout) != b"\x05\x00":
+            raise OSError("the exit is not a SOCKS5 proxy without a password")
+        name = host.encode("idna")
+        writer.write(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
+        await writer.drain()
+        reply = await asyncio.wait_for(reader.readexactly(4), timeout)
+        if reply[1] != 0:
+            raise OSError(f"the exit could not connect (SOCKS5 reply {reply[1]})")
+        size = {1: 4, 4: 16}.get(reply[3]) or (await reader.readexactly(1))[0]
+        await reader.readexactly(size + 2)
+        return reader, writer
+    except BaseException:
+        writer.close()
+        raise
+
+
+async def pipe(reader, writer):
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except (OSError, RuntimeError):
+        pass
+
+
+async def first_done(*coroutines):
+    """Run the copies until one direction ends; the caller then closes both sides."""
+    tasks = [asyncio.ensure_future(c) for c in coroutines]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+HOP_HEADERS = (b"proxy-connection:", b"connection:", b"keep-alive:")
+
+
+def closing(head):
+    """A header block with the connection closed after this message."""
+    lines = [h for h in head.split(b"\r\n") if h and not h.lower().startswith(HOP_HEADERS)]
+    return b"\r\n".join(lines + [b"Connection: close"]) + b"\r\n\r\n"
+
+
+class Router:
+    """A local proxy in front of the browser (С132): a remembered site goes through the exit, the rest direct.
+    Chromium's own proxy auto-config is not used: the headless browser ignores it (checked on the stand 19.12).
+    Why a connection failed is kept per host (`failures`), so `open` can tell a name that does not resolve from a
+    site that refuses this server and from an exit that is down."""
+
+    def __init__(self, browser):
+        self.browser, self.server, self.port, self.tunnels, self.failures = browser, None, None, {}, {}
+
+    async def start(self):
+        if not self.server:
+            self.server = await asyncio.start_server(self.client, "127.0.0.1", 0)
+            self.port = self.server.sockets[0].getsockname()[1]
+
+    def drop(self, site):
+        """Close the site's open connections, both sides: the next ones take the new way. A connection still being
+        made sees that it is no longer listed and closes itself."""
+        for entry in self.tunnels.pop(site, []):
+            for writer in entry:
+                if writer:
+                    writer.close()
+
+    def through(self, host):
+        b = self.browser
+        return bool(b.exit) and site_of(host) in b.routes
+
+    async def upstream(self, host, port, through):
+        if through:
+            return await through_proxy(self.browser.exit["proxy"], host, port)
+        return await asyncio.wait_for(asyncio.open_connection(host, port), 20)
+
+    async def client(self, reader, writer):
+        entry, site, up = [writer, None], None, None
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 30)
+            line, _, rest = head.partition(b"\r\n")
+            method, target, version = line.decode("latin-1").split(" ", 2)
+            if method == "CONNECT":
+                host, _, port = target.rpartition(":")
+                host, port, first = host.strip("[]").rstrip(".").lower(), int(port), b""
+            else:  # plain http: exactly one request per connection, so each one is routed by its own host
+                u = urlsplit(target)
+                host, port = (u.hostname or "").rstrip(".").lower(), u.port or 80
+                first = closing(f"{method} {u.path or '/'}{'?' + u.query if u.query else ''} {version}".encode() +
+                                b"\r\n" + rest)
+            site = site_of(host)
+            self.tunnels.setdefault(site, []).append(entry)  # registered before connecting: drop() sees it
+            through = self.through(host)
+            try:
+                up_reader, up = await self.upstream(host, port, through)
+            except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError) as error:
+                dns = isinstance(error, socket.gaierror)
+                self.failures[host] = ("exit" if through else "direct", "dns" if dns else type(error).__name__)
+                writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                return
+            entry[1] = up
+            if self.through(host) != through or entry not in self.tunnels.get(site, []):
+                return  # the site changed its way while connecting: the browser connects again
+            if method == "CONNECT":
+                writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                await first_done(pipe(reader, up), pipe(up_reader, writer))
+            else:
+                up.write(first)
+                await up.drain()
+
+                async def answer():
+                    writer.write(closing(await asyncio.wait_for(up_reader.readuntil(b"\r\n\r\n"), 60)))
+                    await pipe(up_reader, writer)
+
+                # the request body streams on (any length or chunked); the closing answer ends the connection
+                await first_done(answer(), pipe(reader, up))
+        except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+            pass
+        finally:
+            if entry in self.tunnels.get(site, []):
+                self.tunnels[site].remove(entry)
+            for w in (writer, up):
+                if w:
+                    w.close()
 
 
 class Fail(Exception):
@@ -128,6 +344,9 @@ def start_command(runtime, launcher):
         python = Path("/usr/bin/python3")
     else:
         cmd += [f"--setenv=VALLIS_BROWSER_STATE={state_dir()}"]
+    setting = egress_setting()
+    if setting is not None:
+        cmd += ["--setenv=VALLIS_EGRESS=" + json.dumps(setting, separators=(",", ":"))]
     cmd += [f"--setenv=VALLIS_BROWSER_BUNDLE={runtime}", str(python), "-I", str(launcher), "--daemon"]
     return cmd, env
 
@@ -166,6 +385,8 @@ def host_of(url):
 
 
 def call(request, start=True):
+    if request.get("op") not in ("status", "close"):
+        request = {**request, "egress": egress_setting()}
     path = socket_path()
     for attempt in range(2):
         try:
@@ -304,6 +525,11 @@ def client(argv):
         return s
 
     s = p("open"); s.add_argument("url"); s.add_argument("--no-relogin", action="store_true")
+    way = s.add_mutually_exclusive_group()
+    way.add_argument("--direct", action="store_const", const="direct", dest="way", default="auto",
+                     help="only from this server's address; forgets that the site goes through the exit")
+    way.add_argument("--exit", action="store_const", const="exit", dest="way",
+                     help="through the installation's fallback exit at once (tools.py egress)")
     p("snapshot"); p("text"); p("back")
     s = p("click"); s.add_argument("ref")
     s = p("type"); s.add_argument("ref"); s.add_argument("text"); s.add_argument("--submit", action="store_true")
@@ -337,7 +563,7 @@ def client(argv):
         return 2
     tab = tab_name(a)
     if a.cmd == "open":
-        reply = call({"op": "open", "tab": tab, "url": validate_url(a.url)})
+        reply = call({"op": "open", "tab": tab, "url": validate_url(a.url), "way": a.way})
         site = reply.get("login_form")
         recipe = recipes().get(site or "")
         if site and recipe and not a.no_relogin:
@@ -548,14 +774,119 @@ class Browser:
         self.last = time.monotonic()
         self.lock = asyncio.Lock()
         self.done = asyncio.Event()
+        # the installation's setting (С132): given at start and sent by the client with every command
+        self.egress = json.loads(os.environ.get("VALLIS_EGRESS") or "null")
+        self.routes_file = state / "exit-sites.json"
+        self.routes = self.load_routes()
+        self.router = Router(self)
+        self.proxied = False         # the browser runs behind the router
+
+    # ---- С132: sites that did not let this server in go through the fallback exit
+    @property
+    def exit(self):
+        return (self.egress or {}).get("exit")
+
+    def load_routes(self):
+        try:
+            data = json.loads(self.routes_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        today = datetime.date.today()
+        routes = {}
+        for site, day in (data if isinstance(data, dict) else {}).items():
+            try:
+                if (today - datetime.date.fromisoformat(day)).days < EXIT_DAYS:
+                    routes[site] = day
+            except (TypeError, ValueError):
+                pass
+        return routes
+
+    def save_routes(self):
+        tmp = self.routes_file.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(self.routes, out)
+        os.replace(tmp, self.routes_file)
+
+    def through_exit(self, url):
+        return bool(self.exit and self.proxied) and site_of(host_of(url)) in self.routes
+
+    async def route(self, site, through):
+        """Send a site through the exit (or back direct); the router takes the new way at once, no restart."""
+        if through:
+            self.routes[site] = datetime.date.today().isoformat()
+        else:
+            self.routes.pop(site, None)
+        self.save_routes()
+        if self.router:
+            self.router.drop(site)
+
+    async def exit_alive(self):
+        """Whether the exit answers at all: a page that did not come through it says nothing about the site."""
+        u = urlsplit(self.exit["proxy"])
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(u.hostname, u.port), 5)
+        except (OSError, asyncio.TimeoutError):
+            return False
+        try:
+            if u.scheme.startswith("socks"):
+                writer.write(b"\x05\x01\x00")
+                await writer.drain()
+                return await asyncio.wait_for(reader.readexactly(2), 5) == b"\x05\x00"
+            return True
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+            return False
+        finally:
+            writer.close()
+
+    async def set_egress(self, egress):
+        """The browser goes behind the router when an exit appears, and back to plain when it is removed."""
+        if egress != self.egress:
+            self.egress = egress
+            if bool(self.exit) != self.proxied:
+                await self.restart()
+
+    async def restart(self):
+        """The same profile again with the current proxy rules; the conversations' tabs come back at their pages."""
+        urls = {t: p.url for t, p in self.tabs.items() if not p.is_closed()}
+        await self.save_session()
+        await self.ctx.close()
+        self.tabs, self.frames = {}, {}
+        try:
+            await self.launch()
+        except Exception as error:
+            await self.launch(plain=True)
+            raise Fail(f"the browser did not start with the fallback exit rules ({type(error).__name__}); it runs "
+                       "direct now") from None
+        for tab, url in urls.items():
+            if url.startswith(("http://", "https://")):
+                try:
+                    await (await self.page(tab)).goto(url, wait_until="domcontentloaded", timeout=20000)
+                except Exception:
+                    pass
 
     async def start(self):
         from patchright.async_api import async_playwright
         self.profile.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.pw = await async_playwright().start()
+        try:
+            await self.launch()
+        except Exception as error:
+            if not self.proxied:
+                raise
+            print(f"the browser did not start with the fallback exit rules ({type(error).__name__}): direct",
+                  file=sys.stderr)
+            await self.launch(plain=True)
+
+    async def launch(self, plain=False):
+        args = ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"]
+        self.proxied = bool(self.exit) and not plain
+        if self.proxied:
+            await self.router.start()
+            args += [f"--proxy-server=http://127.0.0.1:{self.router.port}",
+                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]  # no direct address by WebRTC
         self.ctx = await self.pw.chromium.launch_persistent_context(
-            str(self.profile), headless=True, viewport={"width": 1280, "height": 900},
-            args=["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"])
+            str(self.profile), headless=True, viewport={"width": 1280, "height": 900}, args=args)
         self.ctx.set_default_timeout(TIMEOUT)
         try:
             saved = json.loads(self.session_file.read_text(encoding="utf-8"))
@@ -660,6 +991,10 @@ class Browser:
         notes = []
         if any(CAPTCHA.search(f.url or "") for f in page.frames):
             notes.append("a captcha is on the page: a person has to solve it")
+        if self.through_exit(page.url):
+            site = site_of(host_of(page.url))
+            notes.append(f"opened through the fallback exit {exit_label(self.exit)}: {site} did not let this server "
+                         f"in directly (noticed {self.routes[site]}) — say so in the answer")
         reply = {"url": page.url, "title": await page.title(), "elements": elements,
                  "text": "\n".join(texts)[:text_limit], "login_form": password_host, "notes": notes}
         return self.redact(reply)
@@ -736,11 +1071,93 @@ class Browser:
                 return frame, got
         return None
 
+    async def goto(self, tab, url):
+        """(page, HTTP status of the page, a network failure or None). Behind the router the failure is its own
+        verdict for the host: a name that does not resolve is an ordinary error, not a refusal."""
+        page = await self.page(tab)
+        if self.proxied:
+            self.router.failures.clear()
+        try:
+            response = await page.goto(url, wait_until="domcontentloaded")
+        except Exception as error:
+            text = str(error)
+            found = EXIT_DOWN.search(text) or NET_REFUSAL.search(text)
+            if not found or self.egress is None:  # without the setting: exactly as before
+                raise
+            return page, None, self.router_failure(url, page.url) or found.group(0)
+        await self.settle(page)
+        status = response.status if response else None
+        return page, status, (self.router_failure(url, page.url) if status == 502 else None)
+
+    def router_failure(self, url, final=None):
+        """The router's verdict for this navigation: the asked host, the host it was redirected to, or the only
+        failure of the navigation."""
+        failures = self.router.failures if self.proxied else {}
+        found = failures.get(host_of(url)) or (final and failures.get(host_of(final))) or (
+            next(iter(failures.values())) if len(failures) == 1 else None)
+        if not found:
+            return None
+        way, kind = found
+        if way == "direct" and kind == "dns":
+            raise Fail(f"net::ERR_NAME_NOT_RESOLVED while opening {url}")
+        return f"{'the fallback exit' if way == 'exit' else 'a direct connection'} failed ({kind})"
+
+    async def open(self, tab, url, way):
+        site = site_of(host_of(url))
+        if way == "exit" and not self.exit:
+            raise Fail("no fallback exit is configured for this installation (tools.py egress)")
+        if way in ("exit", "direct") and (site in self.routes) != (way == "exit"):
+            await self.route(site, way == "exit")
+        via = self.through_exit(url)
+        page, status, failure = await self.goto(tab, url)
+        if via and (failure or status == 502) and not await self.exit_alive():
+            raise Fail(f"the fallback exit {exit_label(self.exit)} does not answer ({failure or 'HTTP 502'}): {site} did not let this "
+                       "server in directly and cannot be opened now — tell the person so")
+        if failure and not (self.egress and self.exit and not via and way == "auto"):
+            raise Fail(f"{failure} while opening {url}" + ("" if self.egress is None else
+                       " — the site may not let this server in; tell the person so"))
+        reply = None if failure else await self.snapshot(tab, page)
+        reason = failure or (refused(status, reply["text"]) if self.egress is not None else None)
+        if not reason:
+            return reply
+        if via:
+            reply["notes"].append(f"the site did not let the browser in even through the fallback exit: {reason}")
+            return reply
+        if not self.exit or way == "direct":
+            reply["notes"].append(f"the site did not let this server in: {reason}; " +
+                                  ("opened directly, as asked" if self.exit else "no fallback exit is configured") +
+                                  " — tell the person so")
+            return reply
+        print(f"{site} did not let this server in ({reason}): through the fallback exit from now on", file=sys.stderr)
+        await self.route(site, True)
+        page, status, failure = await self.goto(tab, url)
+        if failure or (status == 502 and not await self.exit_alive()):
+            failure = failure or "the exit does not answer"
+            await self.route(site, False)  # the exit did not help: the site is not remembered
+            raise Fail(f"{site} did not let this server in directly ({reason}), and through the fallback exit "
+                       f"{exit_label(self.exit)} it failed too ({failure}) — tell the person the site could not be opened")
+        reply = await self.snapshot(tab, page)
+        again = refused(status, reply["text"])
+        if again:
+            await self.route(site, False)
+            reply = await self.snapshot(tab, await self.page(tab))
+            reply["notes"].append(f"the site did not let the browser in, neither directly ({reason}) nor through the "
+                                  f"fallback exit {exit_label(self.exit)} ({again}) — tell the person so")
+            return reply
+        if not any("fallback exit" in note for note in reply["notes"]):  # redirected to another site
+            reply["notes"].append(f"opened through the fallback exit {exit_label(self.exit)}")
+        reply["notes"].append(f"directly the site answered: {reason}")
+        return reply
+
     async def handle(self, req):
         op, tab = req.get("op"), req.get("tab") or "main"
+        if "egress" in req and op not in ("status", "close", "forget"):
+            await self.set_egress(req["egress"])
         if op == "status":
             return {"running": True, "pid": os.getpid(), "tabs": {k: p.url for k, p in self.tabs.items() if not p.is_closed()},
-                    "idle_stop_seconds": IDLE, "memory": memory(), "profile": str(self.profile)}
+                    "idle_stop_seconds": IDLE, "memory": memory(), "profile": str(self.profile),
+                    "fallback_exit": exit_label(self.exit) if self.exit else None,
+                    "sites_through_exit": self.routes if self.exit else {}}
         if op == "close":
             asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(self.stop()))
             return {"closing": True}
@@ -754,10 +1171,7 @@ class Browser:
             await self.save_session()
             return {"forgotten": site or "all"}
         if op == "open":
-            page = await self.page(tab)
-            await page.goto(validate_url(req["url"]), wait_until="domcontentloaded")
-            await self.settle(page)
-            return await self.snapshot(tab, page)
+            return await self.open(tab, validate_url(req["url"]), req.get("way") or "auto")
         if op == "login":
             return await self.login(tab, req["site"], req.get("url"), req["user"], req["password"])
         page = await self.page(tab, create=False)

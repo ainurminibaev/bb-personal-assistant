@@ -1357,10 +1357,49 @@ def describe_folder(root):
     return None, None, {}, {}, []
 
 
+def egress_command(args):
+    """Show, set or remove the installation's network exit by country (С132)."""
+    import egress
+    account = Account(args.account)
+    given = [args.country, args.exit_proxy, args.exit_country, args.exit_name]
+    if args.off:
+        if any(given):
+            raise SystemExit("--off takes no other egress options")
+        print("Network exit by country: " + ("removed." if egress.remove(account.home) else "was already off."))
+        print("The agent's browser picks it up with its next `vallis-browser open`.")
+        return 0
+    try:
+        current = egress.read(account.home) or {}
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    if not isinstance(current, dict):
+        raise SystemExit(f"{egress.path(account.home)} is broken: set it again after --off")
+    if any(given):
+        setting = {"country": args.country or current.get("country")}
+        if args.exit_proxy or args.exit_country or args.exit_name:
+            old = current.get("exit") or {}
+            setting["exit"] = {"proxy": args.exit_proxy or old.get("proxy"),
+                               "country": args.exit_country or old.get("country"),
+                               "name": args.exit_name or old.get("name")}
+        elif current.get("exit"):
+            setting["exit"] = current["exit"]
+        try:
+            egress.write(account.home, setting, give=account.give if args.account else None)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
+    setting = egress.read(account.home)
+    lines = egress.describe(setting)
+    if args.json:
+        print(json.dumps({"setting": setting, "lines": lines}, ensure_ascii=False))
+    else:
+        print("\n".join(lines))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tools.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("status", "install", "prepare-browser-user"))
+    parser.add_argument("action", choices=("status", "install", "prepare-browser-user", "egress"))
     parser.add_argument("--json", action="store_true", help="machine-readable state (format: docs/tools.md)")
     parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="BB project folder of the installation")
     parser.add_argument("--kind", choices=KINDS, help="installation kind (default: from the folder and the bridge)")
@@ -1373,7 +1412,15 @@ def main(argv=None):
                         help="install a plugin from another source, for example a copy brought by the administrator")
     parser.add_argument("--only", metavar="TOOL", choices=ONLY,
                         help="install just one of " + ", ".join(ONLY) + " into an existing installation")
+    exit_ = parser.add_argument_group("egress: network exit by country (С132, egress.py)")
+    exit_.add_argument("--country", help="the installation's country, two letters (RU, DE)")
+    exit_.add_argument("--exit-proxy", metavar="URL", help="fallback exit: socks5://HOST:PORT or http://HOST:PORT")
+    exit_.add_argument("--exit-country", help="the country of the fallback exit's address")
+    exit_.add_argument("--exit-name", help="a short name of the exit people know, for example the server's name")
+    exit_.add_argument("--off", action="store_true", help="remove the setting: everything as before")
     args = parser.parse_args(argv)
+    if args.action == "egress":
+        return egress_command(args)
     if args.only and (args.action != "install" or args.account or args.kind == "agents" or args.tool_source):
         parser.error(f"--only {args.only} requires install as the assistant's or employee's own account")
     if args.action == "prepare-browser-user":

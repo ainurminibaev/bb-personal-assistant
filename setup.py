@@ -1,5 +1,6 @@
 """Register this assistant workspace and install the release-tracking BB plugins."""
 import argparse
+import egress
 import hashlib
 import os
 import json
@@ -526,6 +527,23 @@ def telegram_host_setup(*args, elevate=False):
                          "See docs/install.md for the separate root command.") from error
 
 
+def apply_egress(setting, home=None):
+    """С132: organization.yml / employee.yml `egress` into the account's setting; false removes it, absent keeps it."""
+    home = home or Path.home()
+    if setting is None:
+        return []
+    if setting is False:
+        if egress.remove(home):
+            print("Network exit by country: off (egress: false in the organization's description).")
+        return []
+    try:
+        clean = egress.write(home, setting)
+    except ValueError as error:
+        return [f"egress: {error}; the setting was not changed"]
+    print("Network exit by country: " + " ".join(egress.describe(clean, check=lambda _: (None, "set"))))
+    return []
+
+
 def main():
     if sys.argv[1:2] == ["codex-vallis-policy"]:
         parser = argparse.ArgumentParser(description="Install or remove the native Codex guest Vallis policy for this BB account.")
@@ -702,6 +720,7 @@ def main():
         links, notes = organization.link_skills(clone, args.employee)
         organization.exclude_installation_files(clone, args.employee, links)
         layout += notes
+        layout += apply_egress(egress.described(description, employee))
     folders, rules, allow = conversation_folders(args.kind, root, clone)
     own_folders = args.own_conversation_folders and configure_conversation_folders(folders, rules)
     install_guest_guard(package, root, bb("status")["dataDir"], (root, allow) if own_folders else None,
