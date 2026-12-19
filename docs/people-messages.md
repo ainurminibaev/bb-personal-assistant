@@ -35,6 +35,10 @@ So the «Мой Telegram» service (`telegram-account/service`) works like this:
   until it passes no request of that account goes to Telegram — operations answer `flood_wait` with
   `retry_after`, the hub answers from memory and does not reconnect, subscriptions keep waiting without counting
   it as a failure.
+- **What it costs** (stand, 19.12, real account, two subscriptions for an hour): one connection for the whole
+  hour, about 80 requests — a reconcile is one or two history requests in Telethon plus the chat's entity, and a
+  few update requests Telethon makes itself. The chat's entity is now kept for an hour (`ENTITY_TTL`): after that,
+  20 minutes with the same two subscriptions took 30 requests including the start, about 55 an hour.
 
 `read_history` and `watch_poll` mark each message `own` when it was written from the connected account.
 
