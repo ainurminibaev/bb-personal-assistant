@@ -105,11 +105,12 @@ class FloodGuard:
         if left > 0:
             raise FloodWait(left)
 
-    def hit(self, seconds: int) -> FloodWait:
+    def hit(self, seconds: int, what: str | None = None) -> FloodWait:
+        """what: the request Telegram limited (its type name), so the journal says which one to spare."""
         seconds = max(1, int(seconds))
         self.until = max(self.until, self.clock() + seconds)
         if self.on_wait is not None:
-            self.on_wait(seconds)
+            self.on_wait(seconds) if what is None else self.on_wait(seconds, what)
         return FloodWait(seconds)
 
 
@@ -605,7 +606,7 @@ def _guarded_client_class() -> Any:
                 try:
                     return await super()._call(sender, request, ordered=ordered, flood_sleep_threshold=0)
                 except (errors.FloodWaitError, errors.FloodPremiumWaitError) as exc:
-                    raise self.flood_guard.hit(int(getattr(exc, "seconds", 60) or 60)) from exc
+                    raise self.flood_guard.hit(int(getattr(exc, "seconds", 60) or 60), type(request).__name__) from exc
 
         _GUARDED_CLIENT = GuardedTelegramClient
     return _GUARDED_CLIENT

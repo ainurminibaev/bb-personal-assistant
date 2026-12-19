@@ -188,6 +188,7 @@ class FakeClient:
         return ent
 
     async def get_dialogs(self, limit=None):
+        self.requests.append("GetDialogs")
         return list(self.dialogs)
 
     async def __call__(self, req):
@@ -308,6 +309,18 @@ class RetryTests(unittest.TestCase):
 
 
 class RunTests(unittest.TestCase):
+    def test_the_dialog_list_is_loaded_once_and_again_only_after_a_clearing(self):
+        async def state(*_):
+            return {"unread_count": 0, "read_inbox_max_id": 0, "unread_mark": False, "reactions": 1, "mentions": 0}
+
+        async def read(*_):
+            return 1
+        with patch.object(reactions, "dialog_state", state), patch.object(reactions, "topic_state", state), \
+                patch.object(reactions, "read_scope", read):
+            for mode, dry, loads in (("audit", False, 1), ("auto", True, 1), ("clear-all", False, 2)):
+                _, client, _ = run(mode, dry_run=dry)
+                self.assertEqual(client.requests.count("GetDialogs"), loads, mode)
+
     def test_audit_only_reads(self):
         code, client, out = run("audit", dry_run=False)
         self.assertEqual(code, 0)

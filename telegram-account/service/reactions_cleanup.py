@@ -191,10 +191,12 @@ def kind_of(ent):
     return "forum" if getattr(ent, "forum", False) else ("channel" if ent.broadcast else "supergroup")
 
 
-async def totals(c):
+async def totals(c, dialogs=None):
+    """Unread counters over the account; from an already loaded dialog list when given (the list is the costly
+    request: Telegram answered repeated full loads with FLOOD_WAIT on the stand)."""
     t = {k: 0 for k in KINDS}
     t.update({k + "_dialogs": 0 for k in KINDS})
-    for d in await all_dialogs(c):
+    for d in dialogs if dialogs is not None else await all_dialogs(c):
         for k in KINDS:
             v = getattr(d.dialog, CTR[k])
             if v:
@@ -210,10 +212,11 @@ async def cleanup(c, *, mode: str = "audit", kinds: list[str] | None = None, min
     _waited.set(waited)
     report: dict[str, Any] = {"mode": mode, "kinds": kinds, "at": now().isoformat(timespec="seconds"),
                               "min_age_min": min_age_minutes, "dry_run": dry_run, "peer_filter": bool(peer)}
-    report["before"] = await totals(c)
+    dialogs = await all_dialogs(c)
+    report["before"] = await totals(c, dialogs)
     min_age = datetime.timedelta(minutes=min_age_minutes)
     items = []
-    for d in await all_dialogs(c):
+    for d in dialogs:
         ent = d.entity
         if peer and ent.id != peer:
             continue
@@ -252,7 +255,8 @@ async def cleanup(c, *, mode: str = "audit", kinds: list[str] | None = None, min
                 elif do:
                     item["action"] = "would-clear"
                 items.append(item)
-    report["after"] = await totals(c)
+    cleared = any(i["action"] == "cleared" for i in items)
+    report["after"] = await totals(c) if cleared else report["before"]
     report["scopes"] = len(items)
     report["eligible_scopes"] = sum(i["eligible"] for i in items)
     report["cleared_scopes"] = sum(i["action"] == "cleared" for i in items)

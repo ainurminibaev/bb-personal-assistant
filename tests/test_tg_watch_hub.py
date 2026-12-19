@@ -177,6 +177,9 @@ class FloodGuardTests(unittest.TestCase):
         self.assertEqual(ctx.exception.seconds, 1)
         clock.now += 1
         guard.check()
+        named = []
+        FloodGuard(clock=clock, on_wait=lambda s, what=None: named.append((s, what))).hit(28, "GetUnreadReactionsRequest")
+        self.assertEqual(named, [(28, "GetUnreadReactionsRequest")])
 
     @unittest.skipUnless(__import__("importlib").util.find_spec("telethon"), "telethon is not installed")
     def test_the_real_client_sends_nothing_while_waiting(self) -> None:

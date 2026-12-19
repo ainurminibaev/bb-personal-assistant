@@ -55,8 +55,8 @@ async def run_service() -> None:
 
     def new_client(session_string: str) -> TelethonAdapter:
         # Every FLOOD_WAIT goes to the audit log once; the account's requests stop until it passes.
-        return TelethonAdapter(creds.api_id, creds.api_hash, session_string, on_flood=lambda seconds: audit.record(
-            actor_user_id=None, action="telegram", outcome="flood_wait", reason=f"{seconds}s"))
+        return TelethonAdapter(creds.api_id, creds.api_hash, session_string, on_flood=lambda seconds, what=None: audit.record(
+            actor_user_id=None, action="telegram", outcome="flood_wait", reason=f"{seconds}s" + (f" {what}" if what else "")))
 
     # One connection per account for every operation and for the subscriptions (С29); new logins stay separate.
     clients = SharedClients(new_client, linger=float(os.environ.get("VALLIS_TG_LINGER", "120")))
