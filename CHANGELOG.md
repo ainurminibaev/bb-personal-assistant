@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add Design Studio to the general list: every assistant, employee and agent installation gets the `design-studio` plugin (one `design-studio` skill that routes design tasks over 15 pinned third-party design skills), pinned to the `v1.69.0` release of its public repository. An installation that already has the plugin keeps it as is.
+
 ## 0.4.29
 
 - Give every assistant and employee its own browser that keeps sign-ins, the `vallis-browser` command with the `persistent-browser` skill. A sign-in made once stays in the installation's profile on disk across conversations, BB restarts and platform updates; browser-session cookies are kept too.

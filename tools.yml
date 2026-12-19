@@ -63,6 +63,16 @@ tools:
     login: вход Codex учётки, под которой работает BB (один на сервер)
     login_check: ~/.codex/auth.json
 
+  design-studio:
+    what: Навык design-studio — одна точка входа для дизайн-задач (сайт, интерфейс, презентация, картинки, моушн) с 15 закреплёнными сторонними навыками внутри
+    kind: plugin
+    # Закреплено на один выпуск репозитория (метка v1.69.0, коммит c1922d0): у плагина пока нет своих меток
+    # design-studio/vX.Y.Z. Обновление — новая метка в этой строке после проверки; откат — прежняя метка.
+    # Проверка: python3 skills/design-studio/scripts/vendor.py --check в папке плагина → «ok: 15 pinned skills».
+    source: git:https://github.com/ainurminibaev/mission-control-kit.git@semver:1.69.0
+    subdirectory: plugins/design-studio
+    installs: [assistant, employee, agents]
+
   context-mode:
     what: Большие выводы команд остаются вне контекста агента; Codex и Claude Code
     kind: npm
