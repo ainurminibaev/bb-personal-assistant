@@ -68,8 +68,9 @@ class PersistentBrowserTest(unittest.TestCase):
             for prop in ("DynamicUser=yes", "ProtectHome=yes", "StateDirectory=vallis-browser", "StateDirectoryMode=0700",
                          "BindReadOnlyPaths=/root/b:/run/vallis-browser-bundle"):
                 self.assertIn(f"--property={prop}", cmd)
-            self.assertEqual(cmd[-3], "-I")
-            self.assertEqual(cmd[-2], "/run/vallis-browser-launcher")
+            # systemd checks the program before it mounts the bundle: the system Python starts the service
+            self.assertEqual(cmd[-4:], ["/usr/bin/python3", "-I", "/run/vallis-browser-launcher", "--daemon"])
+            self.assertIn("--setenv=VALLIS_BROWSER_BUNDLE=/run/vallis-browser-bundle", cmd)
             self.assertEqual(CLI["state_dir"](), Path("/var/lib/vallis-browser"))
             self.assertEqual(CLI["socket_path"](), Path("/run/vallis-browser-0/sock"))
 

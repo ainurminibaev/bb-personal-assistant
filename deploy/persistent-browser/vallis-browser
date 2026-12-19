@@ -123,7 +123,9 @@ def start_command(runtime, launcher):
                 f"--property=BindReadOnlyPaths={runtime}:/run/vallis-browser-bundle",
                 f"--property=BindReadOnlyPaths={launcher}:/run/vallis-browser-launcher"]
         runtime, launcher = Path("/run/vallis-browser-bundle"), Path("/run/vallis-browser-launcher")
-        python = runtime / "venv" / "bin" / "python"
+        # systemd looks up the program before it mounts the bundle: start with the system Python,
+        # the service then switches to the bundle's Python itself (daemon()).
+        python = Path("/usr/bin/python3")
     else:
         cmd += [f"--setenv=VALLIS_BROWSER_STATE={state_dir()}"]
     cmd += [f"--setenv=VALLIS_BROWSER_BUNDLE={runtime}", str(python), "-I", str(launcher), "--daemon"]
@@ -862,6 +864,11 @@ def daemon():
     os.environ.update(HOME=str(state), TMPDIR=str(tmp), XDG_CACHE_HOME=str(tmp), XDG_CONFIG_HOME=str(tmp),
                       PLAYWRIGHT_BROWSERS_PATH=str(bundle_dir / "chromium"),
                       LD_LIBRARY_PATH=str(bundle_dir / "libs"), LANG="C.UTF-8")
+    venv = bundle_dir / "venv"
+    if Path(sys.prefix).resolve() != venv.resolve() and not os.environ.get("VALLIS_BROWSER_IN_BUNDLE"):
+        os.environ["VALLIS_BROWSER_IN_BUNDLE"] = "1"  # switch once, never in a loop
+        python = str(venv / "bin" / "python")
+        os.execv(python, [python, "-I", os.path.abspath(__file__), "--daemon"])
     browser = Browser(state)
 
     async def main():
