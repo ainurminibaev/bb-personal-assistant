@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.31
 
 - `deploy/agents/install-agent.sh update` brings a server's shared agents parts to the package version — the wrapper programs, the login units and the firewall — without touching agent accounts or their tools.
 - The login units are written from `login.env` on every run. The file watch unit is written only when a login file is named; an earlier unit without `PathChanged` (systemd's `bad-setting`) is rewritten or removed. Without `LOGIN_REFRESH` the mode of the service already in place is kept.
