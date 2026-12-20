@@ -1,0 +1,455 @@
+"""Completeness of an installation (С134, update-architecture §13): what it must have, what is still to be asked,
+what is missing before installing and what did not come up after.
+
+    setup.py completeness [--workspace FOLDER] [--json]          what is expected and what stands (read only)
+    setup.py questions [--workspace FOLDER] [--json]             the choice lines nobody answered yet
+    setup.py answer NAME yes|no|later [--until YYYY-MM-DD --why TEXT] [--workspace FOLDER]
+
+The expected set of an installation is its required lines, the chosen ones and their dependencies, minus the lines
+that wait «later». The installer checks the preconditions of that set before any change and, at the end, every line of
+it: a line that did not come up is a loud refusal with the reason and who fixes it, never a silent skip.
+"""
+import datetime
+import json
+import os
+import pwd
+import re
+import subprocess
+from pathlib import Path
+
+import tools
+
+PACKAGE = Path(__file__).resolve().parent
+CATALOG = PACKAGE / "preconditions.yml"
+ANSWERS = Path("local") / "modules.yml"   # an assistant has no description: its answers live in the workspace
+INCOMPLETE = 3                            # exit code of the installer when the installation is not complete
+# Preconditions a person or the server must meet before the installer may start; the others (a login, a key the
+# agent asks for) are states the installer reports at the end, after putting everything else.
+BEFORE = ("root", "node-version", "user-manager", "cgroup2", "egress", "catalog-key", "tg-app-keys", "openai-key",
+          "python-pdf", "https-address")
+EGRESS_HOSTS = ("https://api.telegram.org", "https://api.openai.com", "https://github.com", "https://registry.npmjs.org")
+WHO = {"installer": "установщик", "platform": "платформа", "server-admin": "администратор сервера",
+       "organization-admin": "администратор организации", "owner": "владелец установки"}
+
+
+def catalog(path=CATALOG):
+    return (tools.load_yaml(path).get("preconditions") or {}) if Path(path).is_file() else {}
+
+
+def full_list():
+    return tools.load(tools.REGISTRY, described=True)
+
+
+def local_answers(root):
+    """Answers kept in the workspace (an assistant): {"modules": {...}} or {}."""
+    path = Path(root) / ANSWERS
+    if not path.is_file():
+        return {}
+    data = tools.load_yaml(path)
+    return {"modules": data.get("modules") or {}} if isinstance(data, dict) else {}
+
+
+def expected(registry, kind, organization=None, employee=None, today=None):
+    """{name: (state, note)} for every line of this kind: expected, later, no, unanswered (expected by default, its
+    question still open), or off (a choice the default leaves out and nobody answered) — and the problems."""
+    decisions, problems = tools.select(registry, kind, organization, employee, today)
+    answers, _ = tools.module_answers(registry, organization, employee, today)
+    result = {}
+    for name, tool in registry.items():
+        if kind not in (tool.get("installs") or []):
+            continue
+        on, level, reason = decisions[name]
+        answered = name in answers or level != "platform"
+        if on:
+            state = "expected"
+        elif reason.startswith("later until"):
+            state = "later"
+        elif level != "platform":
+            state = "no"
+        elif tool.get("class") == "dependency":
+            state = "not-needed"
+        else:
+            state = "off"
+        if tool.get("class") == "choice" and not answered:
+            state = "unanswered" if on else "unanswered-off"
+        result[name] = (state, reason)
+    return result, problems
+
+
+def questions(registry, states):
+    """The open questions, in the order of the list: [{name, question, recommended}]."""
+    return [{"name": name, "question": registry[name].get("question", ""),
+             "recommended": "yes" if registry[name].get("recommended") else "no"}
+            for name, (state, _) in states.items() if state in ("unanswered", "unanswered-off")]
+
+
+def write_answer(path, name, answer, until=None, why=None, today=None):
+    """Put one answer into the modules: section of a YAML file (employee.yml or local/modules.yml), keeping the rest
+    of the file as written: a new line under modules:, or the section at the end."""
+    today = today or datetime.date.today()
+    if answer not in ("yes", "no", "later"):
+        raise ValueError("answer is yes, no or later")
+    if answer == "later" and not (until and why):
+        raise ValueError("later needs --until and --why")
+    entry = {"answer": answer, "at": today.isoformat()}
+    if answer == "later":
+        entry.update(until=str(until), why=str(why))
+    elif why:
+        entry["why"] = str(why)
+    value = "{" + ", ".join(f"{k}: {json.dumps(v, ensure_ascii=False) if k in ('why', 'answer') else v}"
+                           for k, v in entry.items()) + "}"
+    path = Path(path)
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(r"modules:\s*(#.*)?$", line)), None)
+    if start is None:
+        lines += ([""] if lines and lines[-1].strip() else []) + ["modules:", f"  {name}: {value}"]
+    else:
+        end = start + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end].startswith((" ", "\t", "#"))):
+            end += 1
+        mine = [i for i in range(start + 1, end) if re.match(rf"\s+{re.escape(name)}:", lines[i])]
+        if mine:
+            lines[mine[0]] = f"  {name}: {value}"
+        else:
+            last = max([i for i in range(start + 1, end) if lines[i].strip()] or [start])
+            lines.insert(last + 1, f"  {name}: {value}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+# --- what stands: one probe per line, the same the update executor uses ------------------------------------------
+
+def profile(root, data_dir, account=None):
+    """The installation as the update executor sees it, for the account running the installer."""
+    account = account or pwd.getpwuid(os.getuid()).pw_name
+    home = Path(pwd.getpwnam(account).pw_dir)
+    # the proxy of the installer's shell reaches the probes too (a server where Telegram and OpenAI are closed)
+    proxies = {k: v for k, v in os.environ.items() if k.upper() in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")}
+    return {"account": account, "dataDir": str(data_dir or ""), "workspace": str(root),
+            "runtimeDir": str(home / "runtime"), "bbCommand": ["bb"], "bbEnv": proxies}
+
+
+def facts_of(profile_, registry):
+    from updates import observe
+    runner = observe.Runner(profile_)
+    return observe.Facts(profile_, runner, registry), runner
+
+
+UNCHECKED = "unchecked"   # a line this account cannot see (a container without access to docker): not counted absent
+
+
+def _sees_docker():
+    return os.geteuid() == 0 or os.access("/var/run/docker.sock", os.R_OK | os.W_OK)
+
+
+def standing(registry, states, facts):
+    """{name: fact, None (absent) or UNCHECKED} for the expected lines."""
+    found = {}
+    for name, (state, _) in states.items():
+        if state not in ("expected", "unanswered"):
+            continue
+        probe = str(registry[name].get("probe", ""))
+        if probe.startswith("container:") and not _sees_docker():
+            found[name] = UNCHECKED
+            continue
+        try:
+            found[name] = facts.probe(name, registry[name])[0]
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+            found[name] = None
+    return found
+
+
+# --- preconditions --------------------------------------------------------------------------------------------
+
+def _run(runner, *args, timeout=20):
+    return runner.run(*args, timeout=timeout)
+
+
+def _version(text):
+    return tuple(int(x) for x in re.findall(r"\d+", str(text))[:3])
+
+
+def check_precondition(name, rows, registry, runner, context):
+    """One precondition for the lines that need it and are not standing yet: None (met) or what is wrong."""
+    if name == "root":
+        server = [r for r in rows if registry[r].get("scope") == "server"]
+        if not server:
+            return None
+        return ("служба сервера не стоит: " + ", ".join(server) + " — ставит администратор сервера от root: "
+                "sudo deploy/server-setup.sh <учётка> <порт> (см. docs/install.md, «Server services»)")
+    if name == "node-version":
+        need = max((str(registry[r].get("node_min")) for r in rows if registry[r].get("node_min")),
+                   key=_version, default=None)
+        if not need:
+            return None
+        done = _run(runner, "node", "--version")
+        have = done.stdout.strip().lstrip("v") if done.returncode == 0 else ""
+        if have and _version(have) >= _version(need):
+            return None
+        return (f"Node {have or 'не найден'}, нужен не ниже {need} — поставьте закреплённый Node платформы "
+                "(deploy/server-setup.sh от root)")
+    if name == "user-manager":
+        done = subprocess.run(["loginctl", "show-user", context["account"], "-p", "Linger", "--value"], text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if done.stdout.strip() == "yes":
+            return None
+        return ("нет пользовательского systemd у учётки: sudo python3 setup.py tools prepare-browser-user "
+                f"--account {context['account']}")
+    if name == "cgroup2":
+        done = subprocess.run(["stat", "-fc", "%T", "/sys/fs/cgroup"], text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL)
+        return None if done.stdout.strip() == "cgroup2fs" else "на сервере нет cgroup v2"
+    if name == "egress":
+        closed = []
+        for url in EGRESS_HOSTS:
+            done = _run(runner, "curl", "-sS", "-o", "/dev/null", "-m", "10", "-w", "%{http_code}", url, timeout=15)
+            if done.returncode != 0 or not done.stdout.strip() or done.stdout.strip() == "000":
+                closed.append(url.split("//", 1)[1])
+        return None if not closed else ("нет выхода к " + ", ".join(closed) +
+                                        " — прокси сервера (/etc/vallis-proxy/<имя>.env, docs/egress.md)")
+    if name == "catalog-key":
+        for row in rows:
+            source = str(registry[row].get("source", ""))
+            url = source.removeprefix("git:").rsplit("@", 1)[0] if source.startswith("git:ssh://") else ""
+            if url:
+                done = _run(runner, "git", "ls-remote", "--heads", url, timeout=30)
+                if done.returncode != 0:
+                    return (f"нет доступа на чтение к {url} — ключ на чтение (deploy key) у учётки")
+        return None
+    if name in ("tg-app-keys", "openai-key", "https-address", "python-pdf"):
+        # needed by lines of the server or of «My Telegram»: they are put by root with the keys; a line that does not
+        # stand is already listed under root, the key is named here so the administrator brings both at once
+        return None if not rows else f"нужно для {', '.join(rows)}: " + context["catalog"].get(name, {}).get("what", name)
+    return None
+
+
+def preflight(registry, states, standing_, runner, context, stage=BEFORE):
+    """[(line, precondition, problem, who)] for the expected lines that are not standing yet."""
+    cat = context["catalog"]
+    waiting = {}
+    for name, (state, _) in states.items():
+        if state not in ("expected", "unanswered") or standing_.get(name):
+            continue
+        for item in registry[name].get("preconditions") or []:
+            if item in stage:
+                waiting.setdefault(item, []).append(name)
+    problems = []
+    for item in stage:
+        rows = waiting.get(item)
+        if not rows:
+            continue
+        wrong = check_precondition(item, rows, registry, runner, context)
+        if wrong:
+            problems.append((", ".join(rows), item, wrong, WHO.get(cat.get(item, {}).get("who"), "")))
+    return problems
+
+
+# --- the result -----------------------------------------------------------------------------------------------
+
+def result(registry, states, standing_, tool_rows=None):
+    """{complete, expected, missing: [{name, state, why}], later: [...], no: [...], questions: [...]}."""
+    tool_rows = {r["id"]: r for r in (tool_rows or []) if "id" in r}
+    missing, later, no, unchecked = [], [], [], []
+    count = 0
+    for name, (state, note) in states.items():
+        if state in ("expected", "unanswered"):
+            count += 1
+            row = tool_rows.get(name)
+            if standing_.get(name) == UNCHECKED:
+                unchecked.append(name)
+            elif row and row.get("state") not in (None, "installed"):
+                missing.append({"name": name, "state": row["state"], "why": row.get("action") or row.get("reason") or ""})
+            elif not standing_.get(name):
+                missing.append({"name": name, "state": "absent", "why": "не стоит"})
+        elif state == "later":
+            later.append({"name": name, "why": note})
+        elif state == "no":
+            no.append({"name": name, "why": note})
+    asked = questions(registry, states)
+    return {"complete": not missing and not asked, "expected": count, "missing": missing, "later": later, "no": no,
+            "questions": asked, "unchecked": unchecked}
+
+
+def render(report):
+    lines = []
+    total, missing = report["expected"], report["missing"]
+    if missing:
+        lines.append(f"УСТАНОВКА НЕПОЛНАЯ: стоит {total - len(missing)} из {total}")
+        for row in missing:
+            lines.append(f"  {row['name']:<24} {row['state']:<12} {row['why']}")
+    else:
+        lines.append(f"Установка полная: {total} из {total}")
+    if report.get("unchecked"):
+        lines.append("  не проверено этой учёткой (видно от root, setup.py completeness): " + ", ".join(report["unchecked"]))
+    for row in report["later"]:
+        lines.append(f"  позже: {row['name']} — {row['why'].removeprefix('later until ')}")
+    if report["questions"]:
+        lines.append("Нет ответа (setup.py questions; ответ — setup.py answer или modules: в описании): "
+                     + ", ".join(q["name"] for q in report["questions"]))
+    return "\n".join(lines)
+
+
+def render_refusal(problems):
+    lines = [f"УСТАНОВКА НЕ НАЧАТА: не выполнены предусловия ({len(problems)})"]
+    for rows, item, wrong, who in problems:
+        lines.append(f"  {rows}: {item} — {wrong}" + (f" [{who}]" if who else ""))
+    lines.append("Выполните или запишите в modules: «later» с until и why (обязательная строка — не дольше 7 дней).")
+    return "\n".join(lines)
+
+
+# --- the server's part (root): the services one server shares, put in one pass ----------------------------------
+
+def _ok(*args):
+    try:
+        return subprocess.run(list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              timeout=120).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _decide_consumers():
+    try:
+        text = Path("/etc/bb-decide/decide.env").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(r"^DECIDE_OPENAI_CONSUMERS=(.*)$", text, re.M)
+    return [c for c in (found.group(1) if found else "").split(",") if c]
+
+
+def server_steps(account, openai_key=None, telegram_app=None):
+    """[(line, standing, command or None, what is missing)] in the order they are put. A command runs only for a line
+    that does not stand; a line without the key it needs gets no command and says which key."""
+    deploy = PACKAGE / "deploy"
+    steps = []
+    steps.append(("user-manager", _ok("loginctl", "show-user", account, "-p", "Linger", "--value")
+                  and subprocess.run(["loginctl", "show-user", account, "-p", "Linger", "--value"], text=True,
+                                     stdout=subprocess.PIPE).stdout.strip() == "yes",
+                  ["python3", str(PACKAGE / "setup.py"), "tools", "prepare-browser-user", "--account", account], ""))
+    steps.append(("pdf", _ok("/usr/local/bin/vallis-pdf", "--check"), ["bash", str(deploy / "pdf" / "install.sh")], ""))
+    steps.append(("speech", Path("/usr/local/bin/voice-to-text").exists(),
+                  ["bash", str(deploy / "speech" / "install.sh")], ""))
+    consumers = _decide_consumers()
+    if consumers is None:
+        command = (["bash", str(deploy / "decide" / "install.sh"), "--openai-key-from", str(openai_key),
+                    "--openai-consumers", account] if openai_key else None)
+        steps.append(("decide", False, command, "" if openai_key else
+                      "нет ключа OpenAI: --openai-key-from <файл|-> (ключ службы decide другого сервера организации)"))
+    else:
+        steps.append(("decide", account in consumers,
+                      ["bash", str(deploy / "decide" / "install.sh"), "add-consumer", account], ""))
+    running = _ok("docker", "inspect", "-f", "{{.State.Running}}", "vallis-telegram-api") and subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.Running}}", "vallis-telegram-api"], text=True,
+        stdout=subprocess.PIPE).stdout.strip() == "true"
+    steps.append(("telegram-bot-api", running,
+                  ["bash", str(deploy / "telegram-local.sh"), "install", "--credentials", str(telegram_app)]
+                  if telegram_app else None,
+                  "" if telegram_app else "нет ключей приложения Telegram: --telegram-app <файл с TELEGRAM_API_ID и "
+                                          "TELEGRAM_API_HASH> (приложение организации)"))
+    return steps
+
+
+def server_modules(argv):
+    """setup.py server-modules --account USER [--openai-key-from FILE|-] [--telegram-app FILE] [--dry-run]: as root,
+    put the shared services every installation of this server must have (С134); a loud refusal lists what is left."""
+    import argparse
+    parser = argparse.ArgumentParser(prog="setup.py server-modules")
+    parser.add_argument("--account", required=True)
+    parser.add_argument("--openai-key-from")
+    parser.add_argument("--telegram-app", type=Path)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0 and not args.dry_run:
+        raise SystemExit("Run as root: the services of the server are shared by its installations.")
+    pwd.getpwnam(args.account)
+    left = []
+    for line, stands, command, missing in server_steps(args.account, args.openai_key_from, args.telegram_app):
+        if stands:
+            print(f"{line}: стоит")
+            continue
+        if command is None:
+            left.append((line, missing))
+            continue
+        if args.dry_run:
+            print(f"{line}: поставлю: {' '.join(command)}")
+            continue
+        print(f"{line}: ставлю", flush=True)
+        done = subprocess.run(command)
+        if done.returncode:
+            left.append((line, f"установщик строки вышел с кодом {done.returncode}"))
+    if left:
+        print(f"СЛУЖБЫ СЕРВЕРА НЕ ПОЛНЫЕ ({len(left)}):")
+        for line, why in left:
+            print(f"  {line}: {why}")
+        print("Выполните и повторите, или запишите строке в modules: описания «later» с until и why (до 7 дней).")
+        return INCOMPLETE
+    print("Службы сервера для " + args.account + ": все стоят.")
+    return 0
+
+
+# --- commands -------------------------------------------------------------------------------------------------
+
+def describe(root):
+    """(kind, organization, employee, answers file) of an installation folder."""
+    root = Path(root).expanduser().resolve()
+    kind, name, organization_, employee, _ = tools.describe_folder(root)
+    if kind is None:
+        kind, organization_, employee = "assistant", {}, local_answers(root)
+        return kind, organization_, employee, root / ANSWERS
+    return kind, organization_, employee, root / "employee.yml"
+
+
+def main(argv):
+    import argparse
+    parser = argparse.ArgumentParser(prog="setup.py completeness|questions|answer")
+    parser.add_argument("command", choices=("completeness", "questions", "answer"))
+    parser.add_argument("name", nargs="?")
+    parser.add_argument("answer", nargs="?", choices=("yes", "no", "later"))
+    parser.add_argument("--until")
+    parser.add_argument("--why")
+    parser.add_argument("--workspace", type=Path, default=Path.cwd())
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    registry = full_list()
+    kind, organization_, employee, answers_file = describe(args.workspace)
+    if args.command == "answer":
+        if not args.name or not args.answer:
+            raise SystemExit("setup.py answer NAME yes|no|later [--until YYYY-MM-DD --why TEXT]")
+        if args.name not in registry:
+            raise SystemExit(f"{args.name} is not in the platform list (tools.yml)")
+        try:
+            path = write_answer(answers_file, args.name, args.answer, args.until, args.why)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
+        _, problems = tools.module_answers(registry, organization_, describe(args.workspace)[2])
+        blocking = [p for p in problems if not isinstance(p, tools.Notice)]
+        print(f"{args.name}: {args.answer} — записано в {path}" + ("; в репозиторий организации — коммитом"
+                                                                  if path.name == "employee.yml" else ""))
+        if blocking:
+            raise SystemExit("; ".join(blocking))
+        return 0
+    states, problems = expected(registry, kind, organization_, employee)
+    if args.command == "questions":
+        asked = questions(registry, states)
+        if args.json:
+            print(json.dumps({"kind": kind, "questions": asked}, ensure_ascii=False))
+        else:
+            for q in asked:
+                print(f"{q['name']}: {q['question']} (рекомендуется: {'да' if q['recommended'] == 'yes' else 'нет'})")
+            if not asked:
+                print("Все вопросы отвечены.")
+        return 0
+    data_dir = None
+    try:
+        data_dir = tools.bb_data_dir(tools.bb_command(["bb"]))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, SystemExit):
+        pass
+    facts, _ = facts_of(profile(args.workspace.expanduser().resolve(), data_dir), registry)
+    report = result(registry, states, standing(registry, states, facts))
+    report["problems"] = [str(p) for p in problems]
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        print(render(report))
+    return 0 if report["complete"] else INCOMPLETE

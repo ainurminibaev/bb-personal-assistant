@@ -457,6 +457,7 @@ class TelegramStatusTest(unittest.TestCase):
                         "--machine", "host_example", "--kind", kind,
                         "--telegram-public-origin", "https://telegram.example.org", *install_args]), patch.object(setup, "bb", fake_bb),
                         patch.object(setup.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="example-bb")),
+                        patch.object(setup.completeness, "full_list", dict),
                         patch.object(setup, "telegram_host_setup", side_effect=HostStepReached) as host_step):
                     with self.assertRaises(HostStepReached):
                         setup.main()

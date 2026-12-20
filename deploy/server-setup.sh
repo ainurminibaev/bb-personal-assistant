@@ -5,6 +5,7 @@
 #
 #   deploy/server-setup.sh <user> <port> [bb-version] [agent-package]
 #   deploy/server-setup.sh helper 38886 0.50.1 @openai/codex
+#   OPENAI_KEY_FROM=<file|-> TELEGRAM_APP=<file> deploy/server-setup.sh ...   with the keys of the shared services (С134)
 # A second employee on the same server: its own user and a free port pair (<port> for the server, <port>+1 for BB's
 # host daemon — the default 38887 belongs to the first BB). System packages are installed only when missing.
 #
@@ -85,4 +86,11 @@ install -o root -g root -m 0644 -- "$DEPLOY_DIR/bb-service-shell.conf" "$BB_UNIT
 systemctl daemon-reload
 systemctl enable --now "$USER_NAME-bb.service"
 echo "BB of $USER_NAME runs on 127.0.0.1:$PORT. Data: $DATA. Received files: $HOME_DIR/telegram-inbox."
+# С134: the services every installation of the server must have (PDF, speech, quick decisions, the local Bot API, the
+# user manager for the browsers), put now; a missing key is a loud list at the end, not a silent skip. The keys come
+# from the organization's server where they already are: OPENAI_KEY_FROM=<file|->, TELEGRAM_APP=<file> (never printed).
+modules=0
+python3 "$DEPLOY_DIR/../setup.py" server-modules --account "$USER_NAME" \
+  ${OPENAI_KEY_FROM:+--openai-key-from "$OPENAI_KEY_FROM"} ${TELEGRAM_APP:+--telegram-app "$TELEGRAM_APP"} || modules=$?
 echo "Next, as $USER_NAME: log the agent in, then run setup.py --kind employee --workspace $HOME_DIR/workspace/<name> --inbox $HOME_DIR/telegram-inbox"
+exit "$modules"

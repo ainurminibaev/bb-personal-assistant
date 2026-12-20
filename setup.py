@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from migrate_bridge import LEGACY, TRACKING
+import completeness
 import organization
 import tools
 
@@ -557,6 +558,12 @@ def main():
         return
     if sys.argv[1:2] == ["acceptance"]:
         sys.exit(acceptance_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["server-modules"]:
+        # С134, root: the shared services of the server for one installation's account, or a loud list of what is left.
+        sys.exit(completeness.server_modules(sys.argv[2:]))
+    if sys.argv[1:2] in (["completeness"], ["questions"], ["answer"]):
+        # С134: what this installation must have and what stands; the open questions; one answer into modules:.
+        sys.exit(completeness.main(sys.argv[1:]))
     if sys.argv[1:2] == ["tools"]:
         # setup.py tools status [--json] [--workspace <folder>]: the state of every tool of this installation.
         sys.exit(tools.main(sys.argv[2:]))
@@ -593,6 +600,9 @@ def main():
                         help="Folder for received Telegram files (default: telegram-inbox next to the workspace)")
     parser.add_argument("--telegram-public-origin", metavar="HTTPS_ORIGIN",
                         help="Install My Telegram for the current BB user (requires sudo; see docs/install.md for split setup)")
+    parser.add_argument("--ask", action="store_true",
+                        help="Ask the open questions of the modules here (yes / no / later) and write the answers "
+                             "into the installation's description before installing (С134)")
     parser.add_argument("--telegram-instance", metavar="NAME",
                         help="Name of this My Telegram instance when using --telegram-public-origin")
     args = parser.parse_args()
@@ -617,7 +627,7 @@ def main():
     if args.workspace_repo:
         clone_workspace(args.workspace_repo, root)
     cloned = (bool(args.workspace_repo) and (root / ".git").exists()) or clone is not None
-    if root.exists() and (not root.is_dir() or (any(root.iterdir()) and not (root / "projects.md").is_file() and not cloned)):
+    if root.exists() and (not root.is_dir() or (only_answers(root) and not (root / "projects.md").is_file() and not cloned)):
         raise SystemExit("Choose an empty directory or an existing assistant workspace containing projects.md.")
     machines = bb("machine", "list")
     if not any(m["id"] == args.machine and m["status"] == "connected" for m in machines):
@@ -647,6 +657,42 @@ def main():
     )]
     if len(projects) > 1:
         raise SystemExit("Multiple BB projects use this folder. Check their workspace bindings.")
+    if clone is None:
+        employee = completeness.local_answers(root)   # an assistant's answers live in its workspace (С134)
+    if args.telegram_public_origin and "telegram-integration" not in (employee.get("modules") or {}):
+        employee = dict(employee, modules={**(employee.get("modules") or {}), "telegram-integration": "yes"})
+    full = completeness.full_list()
+    states, _ = completeness.expected(full, args.kind, description, employee)
+    new = not projects
+    asked = completeness.questions(full, states)
+    if asked and args.ask:
+        answers_file = root / "employee.yml" if clone is not None else root / completeness.ANSWERS
+        for question in asked:
+            completeness.write_answer(answers_file, question["name"], *ask_module(question))
+        if clone is not None:
+            description, employee, layout = organization.read_organization(clone, args.employee)
+            print("Ответы записаны в employee.yml копии организации: внесите их в репозиторий организации коммитом.")
+        else:
+            employee = dict(employee, modules=completeness.local_answers(root).get("modules") or {})
+        states, _ = completeness.expected(full, args.kind, description, employee)
+        asked = completeness.questions(full, states)
+    if asked:
+        lines = "\n".join(f"  {q['name']}: {q['question']}" for q in asked)
+        if new:
+            raise SystemExit("УСТАНОВКА НЕ НАЧАТА: нет ответа на вопросы модулей (делаем / не делаем / позже):\n"
+                             f"{lines}\nОтветьте в modules: описания, командой setup.py answer NAME yes|no|later "
+                             f"--workspace {root} или запустите установщик с --ask.")
+        print(f"Нет ответа на вопросы модулей — пока по умолчанию:\n{lines}", flush=True)
+    before = []
+    if states:
+        facts, runner = completeness.facts_of(completeness.profile(root, bb("status").get("dataDir")), full)
+        before = completeness.preflight(full, states, completeness.standing(full, states, facts), runner,
+                                        {"account": runner.profile["account"], "catalog": completeness.catalog()})
+    if before:
+        refusal = completeness.render_refusal(before)
+        if new:
+            raise SystemExit(refusal)
+        print(refusal.replace("УСТАНОВКА НЕ НАЧАТА", "ВНИМАНИЕ: установка уже есть, идёт дальше, но"), flush=True)
     decisions, tool_problems = tools.select(REGISTRY, args.kind, description, employee)
     if args.telegram_public_origin:
         if not decisions["telegram-integration"][0]:
@@ -806,6 +852,14 @@ def main():
     tools.save_report(root, report)
     tools.print_report(report)
     print("The same list later: python3 setup.py tools status [--json] --workspace " + str(root))
+    # С134: every expected line, the described ones too (services of the server, the local Bot API, the backup).
+    standing = {}
+    if states:
+        facts, _ = completeness.facts_of(completeness.profile(root, data_dir), full)
+        standing = completeness.standing(full, states, facts)
+    final = completeness.result(full, states, standing, rows)
+    print(completeness.render(final), flush=True)
+    print("Полнота позже: python3 setup.py completeness --workspace " + str(root), flush=True)
     status = bb("plugin", "rpc", "call", "telegram-projects", "status")
     preferences = bb("plugin", "rpc", "call", "telegram-projects", "preferences")
     print(f"Workspace registered as BB project {project['id']}.")
@@ -838,11 +892,38 @@ def main():
               "use a separate BB instance. The existing chat binding was preserved.")
     else:
         print("Follow the owner pairing steps in README.md to connect your first bot.")
+    if not final["complete"]:
+        return completeness.INCOMPLETE   # a loud refusal at the end: the list above says what and who (С134)
+
+
+def only_answers(root):
+    """Something in the folder besides the answers written before the first installation (local/modules.yml)."""
+    for path in root.iterdir():
+        if path.name != "local" or not path.is_dir() or {p.name for p in path.iterdir()} - {"modules.yml"}:
+            return True
+    return False
+
+
+def ask_module(question):
+    """(answer, until, why) asked in the terminal for one choice line."""
+    hint = "да" if question["recommended"] == "yes" else "нет"
+    while True:
+        reply = input(f"{question['question']} [да / нет / позже; рекомендуется {hint}]: ").strip().lower() or hint
+        if reply in ("да", "yes", "y", "д"):
+            return "yes", None, None
+        if reply in ("нет", "no", "n", "н"):
+            return "no", None, None
+        if reply in ("позже", "later", "п"):
+            until = input("До какой даты (ГГГГ-ММ-ДД): ").strip()
+            why = input("Почему позже: ").strip()
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", until) and why:
+                return "later", until, why
+            print("Нужны дата и причина.")
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except FileNotFoundError:
         sys.exit("The bb command is unavailable. Start BB and use a terminal with the BB CLI on PATH.")
     except subprocess.CalledProcessError as error:

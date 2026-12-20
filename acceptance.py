@@ -248,6 +248,35 @@ def check_avatar(folder, employee, data_dir):
     return _row("avatar", OK, "аватар из паспорта")
 
 
+def check_composition(report):
+    """С134: every line the installation must have stands; «later» is the owner's decision with a date."""
+    if report is None:
+        return _row("composition", UNCHECKED, "состав установки не проверен")
+    if report["missing"] or report["questions"]:
+        parts = [f"{m['name']} ({m['why'] or m['state']})" for m in report["missing"]]
+        parts += [f"{q['name']} (нет ответа)" for q in report["questions"]]
+        return _row("composition", FAIL, f"состав неполный: стоит {report['expected'] - len(report['missing'])} из "
+                    f"{report['expected']}; не хватает: " + ", ".join(parts),
+                    "поставить недостающее или записать «позже» с датой и причиной (setup.py completeness)")
+    if report["later"]:
+        return _row("composition", OWNER, f"состав полный, кроме отложенного: " + ", ".join(
+            f"{r['name']} — {r['why'].removeprefix('later until ')}" for r in report["later"]))
+    return _row("composition", OK, f"состав полный: {report['expected']} из {report['expected']}")
+
+
+def composition(root, data_dir):
+    """The completeness report of the installation folder (None when it cannot be read here)."""
+    import completeness
+    try:
+        registry = completeness.full_list()
+        kind, organization_, employee, _ = completeness.describe(root)
+        states, _ = completeness.expected(registry, kind, organization_, employee)
+        facts, _ = completeness.facts_of(completeness.profile(root, data_dir), registry)
+        return completeness.result(registry, states, completeness.standing(registry, states, facts))
+    except (OSError, ValueError, KeyError, RuntimeError, SystemExit):
+        return None
+
+
 def summary(rows):
     failed = [r for r in rows if r["state"] == FAIL]
     return ("Приёмка: всё прошло." if not failed
@@ -287,6 +316,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_configured(listing),
         check_group_rights(run),
         check_avatar(root, employee, data_dir),
+        check_composition(composition(root, data_dir)),
     ]
     return [r for r in rows if r]
 

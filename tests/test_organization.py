@@ -218,7 +218,7 @@ class Organization(unittest.TestCase):
         out = io.StringIO()
         core = {n: t for n, t in setup.REGISTRY.items() if t.get("core")}
         with patch.object(sys, "argv", argv), patch.object(setup, "bb", cli), contextlib.redirect_stdout(out), \
-                patch.object(setup, "REGISTRY", core):
+                patch.object(setup, "REGISTRY", core), patch.object(setup.completeness, "full_list", dict):
             setup.main()
         root = work / "org" / "employees" / "alpha"
         self.assertIn(str(root), created[0])
@@ -231,6 +231,7 @@ class Organization(unittest.TestCase):
                                 stdout=subprocess.PIPE).stdout
         self.assertEqual(status, "")
         with patch.object(sys, "argv", argv[:-1]), patch.object(setup, "bb", cli), patch.object(setup, "REGISTRY", core), \
+                patch.object(setup.completeness, "full_list", dict), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             setup.main()  # without the flag a mirror source is refused, as before
 

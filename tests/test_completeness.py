@@ -1,0 +1,233 @@
+"""Completeness of an installation (С134, update-architecture §13): expected set, questions, answers, preconditions
+before installing and the loud result after."""
+import datetime
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import acceptance  # noqa: E402
+import completeness  # noqa: E402
+import setup  # noqa: E402
+import tools  # noqa: E402
+
+FULL = completeness.full_list()
+TODAY = datetime.date(2026, 12, 20)
+
+
+class FakeRunner:
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+        self.profile = {"account": "tester"}
+
+    def run(self, *args, timeout=None):
+        self.calls.append(args)
+        out, code = self.answers.get(args[0], ("", 1))
+        return subprocess.CompletedProcess(args, code, out, "")
+
+
+def states_of(modules=None, kind="employee"):
+    return completeness.expected(FULL, kind, {}, {"modules": modules or {}}, TODAY)[0]
+
+
+class Expected(unittest.TestCase):
+    def test_required_lines_are_expected_and_choices_are_asked(self):
+        states = states_of()
+        self.assertEqual(states["telegram-bot-api"][0], "expected")
+        self.assertEqual(states["decide"][0], "expected")
+        self.assertEqual(states["agent-mail"][0], "unanswered")        # on by default, still asked
+        self.assertEqual(states["google-connect"][0], "unanswered-off")
+        self.assertEqual(states["google-sheets"][0], "not-needed")
+        self.assertNotIn("knowledge-base", states)                       # not for an employee
+        asked = [q["name"] for q in completeness.questions(FULL, states)]
+        self.assertEqual(sorted(asked), ["agent-mail", "employee-gh", "google-connect", "google-workspace",
+                                         "telegram-integration"])
+
+    def test_answers_close_the_questions(self):
+        modules = {"agent-mail": "no", "employee-gh": "no", "google-connect": "yes", "google-workspace": "no",
+                   "telegram-integration": {"answer": "later", "until": datetime.date(2027, 1, 10), "why": "нет адреса"},
+                   "telegram-bot-api": {"answer": "later", "at": TODAY, "until": datetime.date(2026, 12, 24),
+                                        "why": "ждём ключи приложения"}}
+        states = states_of(modules)
+        self.assertEqual(completeness.questions(FULL, states), [])
+        self.assertEqual(states["agent-mail"][0], "no")
+        self.assertEqual(states["google-sheets"][0], "expected")         # follows google-connect
+        self.assertEqual(states["telegram-bot-api"][0], "later")
+        self.assertEqual(states["telegram-integration"][0], "later")
+
+
+class Answers(unittest.TestCase):
+    def test_an_answer_goes_into_modules_and_keeps_the_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "employee.yml"
+            path.write_text("kind: employee\nmodules:\n  agent-mail: no\n\nprovider: codex\n", encoding="utf-8")
+            completeness.write_answer(path, "google-connect", "yes", today=TODAY)
+            completeness.write_answer(path, "agent-mail", "later", "2027-01-05", "ключ после праздников", today=TODAY)
+            data = tools.load_yaml(path)
+            self.assertEqual(data["provider"], "codex")
+            self.assertEqual(data["modules"]["google-connect"]["answer"], "yes")
+            self.assertEqual(data["modules"]["agent-mail"],
+                             {"answer": "later", "at": TODAY, "until": datetime.date(2027, 1, 5),
+                              "why": "ключ после праздников"})
+            states = completeness.expected(FULL, "employee", {}, data, TODAY)[0]
+            self.assertEqual(states["agent-mail"][0], "later")
+            with self.assertRaises(ValueError):
+                completeness.write_answer(path, "agent-mail", "later", today=TODAY)
+
+    def test_a_file_without_modules_gets_the_section(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "local" / "modules.yml"
+            completeness.write_answer(path, "claude-code", "no", today=TODAY)
+            self.assertEqual(tools.load_yaml(path)["modules"]["claude-code"]["answer"], "no")
+
+
+class Preconditions(unittest.TestCase):
+    def context(self):
+        return {"account": "tester", "catalog": completeness.catalog()}
+
+    def test_the_case_of_20_12_is_refused_before_any_change(self):
+        # A new employee: Node 24.11.1, the server services absent, no user manager.
+        states = states_of()
+        standing = {name: None for name in states}
+        standing.update({"bb-app": "0.52.0", "codex-cli": "0.179.0", "node": "24.11.1", "base-packages": "git"})
+        runner = FakeRunner({"node": ("v24.11.1\n", 0), "curl": ("200", 0), "git": ("", 0)})
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "no\n", "")):
+            problems = completeness.preflight(FULL, states, standing, runner, self.context())
+        found = {item: (rows, wrong) for rows, item, wrong, _ in problems}
+        self.assertIn("decide", found["root"][0])
+        self.assertIn("telegram-bot-api", found["root"][0])
+        self.assertIn("pdf", found["root"][0])
+        self.assertIn("Node 24.11.1, нужен не ниже 24.15.0", found["node-version"][1])
+        self.assertIn("web-reading-browsers", found["user-manager"][0])
+        self.assertTrue(completeness.render_refusal(problems).startswith("УСТАНОВКА НЕ НАЧАТА"))
+
+    def test_standing_lines_need_nothing(self):
+        states = states_of()
+        standing = {name: "1" for name in states}
+        self.assertEqual(completeness.preflight(FULL, states, standing, FakeRunner({}), self.context()), [])
+
+    def test_closed_network_is_named(self):
+        runner = FakeRunner({"curl": ("000", 7)})
+        wrong = completeness.check_precondition("egress", ["decide"], FULL, runner, self.context())
+        self.assertIn("api.telegram.org", wrong)
+
+
+class Result(unittest.TestCase):
+    def test_missing_later_and_questions_make_it_incomplete(self):
+        states = states_of({"telegram-bot-api": {"answer": "later", "at": TODAY, "until": datetime.date(2026, 12, 24),
+                                                 "why": "ждём ключи"}})
+        standing = {name: "1" for name in states}
+        standing["pdf"] = None
+        rows = [{"id": "image-gen", "state": "needs_login", "reason": "", "action": "войти в Codex"}]
+        report = completeness.result(FULL, states, standing, rows)
+        self.assertFalse(report["complete"])
+        self.assertEqual({m["name"] for m in report["missing"]}, {"pdf", "image-gen"})
+        self.assertEqual([r["name"] for r in report["later"]], ["telegram-bot-api"])
+        text = completeness.render(report)
+        self.assertIn("УСТАНОВКА НЕПОЛНАЯ", text)
+        self.assertIn("позже: telegram-bot-api — 2026-12-24: ждём ключи", text)
+        self.assertEqual(acceptance.check_composition(report)["state"], acceptance.FAIL)
+
+    def test_complete_with_later_is_the_owners_decision(self):
+        modules = {n: "no" for n in ("agent-mail", "employee-gh", "google-connect", "google-workspace",
+                                     "telegram-integration")}
+        modules["backup"] = {"answer": "later", "at": TODAY, "until": datetime.date(2026, 12, 26), "why": "нет цели"}
+        states = states_of(modules)
+        standing = {name: "1" for name in states}
+        standing["telegram-bot-api"] = completeness.UNCHECKED
+        report = completeness.result(FULL, states, standing)
+        self.assertTrue(report["complete"])
+        self.assertEqual(report["unchecked"], ["telegram-bot-api"])
+        self.assertTrue(completeness.render(report).startswith("Установка полная"))
+        self.assertEqual(acceptance.check_composition(report)["state"], acceptance.OWNER)
+        self.assertEqual(acceptance.check_composition(None)["state"], acceptance.UNCHECKED)
+
+
+class Installer(unittest.TestCase):
+    def test_a_folder_with_only_answers_counts_as_empty(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            completeness.write_answer(root / completeness.ANSWERS, "claude-code", "no", today=TODAY)
+            self.assertFalse(setup.only_answers(root))
+            (root / "notes.txt").write_text("x")
+            self.assertTrue(setup.only_answers(root))
+
+    def run_setup(self, folder, calls, extra=()):
+        def fake_bb(*args):
+            calls.append(args)
+            if args == ("machine", "list"):
+                return [{"id": "host", "status": "connected"}]
+            if args == ("plugin", "list"):
+                return {"plugins": []}
+            if args == ("project", "list"):
+                return []
+            if args == ("status",):
+                return {"dataDir": str(Path(folder) / "data")}
+            raise AssertionError(f"no change before the gate: {args}")
+        argv = ["setup.py", "--workspace", str(Path(folder) / "ws"), "--machine", "host", *extra]
+        with patch.object(sys, "argv", argv), patch.object(setup, "bb", fake_bb), \
+                self.assertRaises(SystemExit) as stop:
+            setup.main()
+        return str(stop.exception)
+
+    def test_a_new_installation_with_open_questions_does_not_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            calls = []
+            text = self.run_setup(folder, calls)
+        self.assertTrue(text.startswith("УСТАНОВКА НЕ НАЧАТА: нет ответа на вопросы модулей"), text)
+        self.assertIn("claude-code", text)
+        self.assertFalse([c for c in calls if c[:2] == ("plugin", "install")])
+
+    def test_answered_but_a_service_missing_is_refused_before_any_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("claude-code", "agent-mail", "google-workspace", "telegram-integration", "private-history"):
+                completeness.write_answer(Path(folder) / "ws" / completeness.ANSWERS, name, "no", today=TODAY)
+            fake = type("F", (), {"probe": lambda self, name, tool: (None if name == "pdf" else "1", "")})()
+            runner = FakeRunner({})
+            with patch.object(completeness, "facts_of", return_value=(fake, runner)):
+                text = self.run_setup(folder, [])
+        self.assertTrue(text.startswith("УСТАНОВКА НЕ НАЧАТА: не выполнены предусловия"), text)
+        self.assertIn("pdf: root — служба сервера не стоит: pdf", text)
+
+    def test_questions_command_lists_open_questions(self):
+        with tempfile.TemporaryDirectory() as folder, patch("builtins.print") as printed:
+            self.assertEqual(completeness.main(["questions", "--workspace", folder, "--json"]), 0)
+        out = printed.call_args[0][0]
+        self.assertIn('"kind": "assistant"', out)
+        self.assertIn("claude-code", out)
+
+
+class ServerModules(unittest.TestCase):
+    def test_a_missing_key_is_a_loud_list_and_nothing_runs(self):
+        with patch.object(completeness, "_ok", return_value=False), \
+                patch.object(completeness, "_decide_consumers", return_value=None), \
+                patch.object(completeness.Path, "exists", return_value=True), \
+                patch.object(completeness.pwd, "getpwnam"), \
+                patch.object(completeness.os, "geteuid", return_value=0), \
+                patch.object(completeness.subprocess, "run",
+                             return_value=subprocess.CompletedProcess([], 0, "", "")) as run, \
+                patch("builtins.print") as printed:
+            code = completeness.server_modules(["--account", "tester"])
+        self.assertEqual(code, completeness.INCOMPLETE)
+        text = "\n".join(str(c.args[0]) for c in printed.call_args_list)
+        self.assertIn("СЛУЖБЫ СЕРВЕРА НЕ ПОЛНЫЕ (2)", text)
+        self.assertIn("decide: нет ключа OpenAI", text)
+        self.assertIn("telegram-bot-api: нет ключей приложения Telegram", text)
+        ran = [c.args[0] for c in run.call_args_list if c.args and isinstance(c.args[0], list) and c.args[0][:1] == ["bash"]]
+        self.assertEqual([r[1].rsplit("/", 2)[-2:] for r in ran], [["pdf", "install.sh"]])
+
+    def test_a_known_key_adds_the_account_once(self):
+        with patch.object(completeness, "_ok", return_value=True), \
+                patch.object(completeness, "_decide_consumers", return_value=["worker"]), \
+                patch.object(completeness.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")):
+            steps = {s[0]: s for s in completeness.server_steps("tester")}
+        self.assertFalse(steps["decide"][1])
+        self.assertEqual(steps["decide"][2][-2:], ["add-consumer", "tester"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -116,6 +116,22 @@ asked again. A required line cannot be `no`; it may wait `later` at most 7 days 
 dependency needs no answer. An old `tools.exclude` of a required line is still honoured, with a note to write it as
 `later`. Unknown names refuse, as in `tools.add`.
 
+**Completeness (С134).** The expected set of an installation is its required lines, the chosen ones and their
+dependencies, minus those that wait «later». `setup.py questions [--workspace DIR] [--json]` lists the choice lines
+nobody answered (an agent asks them with BB's question options); `setup.py answer NAME yes|no|later [--until DATE
+--why TEXT] --workspace DIR` writes one answer into `modules:` (employee.yml of the organization copy — commit it to
+the organization's repository; an assistant keeps them in `local/modules.yml`, which may be written before the first
+installation). `setup.py --ask …` asks them in the terminal. A new installation does not start with open questions or
+with a precondition of an expected line unmet (a service of the server that is not there, Node below `node_min`, no
+user manager, no network, no read key of the catalog): the installer prints `УСТАНОВКА НЕ НАЧАТА` with the line, the
+precondition, what is wrong and who fixes it. An existing installation gets the same list as a warning and goes on. At
+the end every expected line is checked with its probe (the same the update executor uses); `УСТАНОВКА НЕПОЛНАЯ` lists
+what did not come up and the installer exits with code 3. `setup.py completeness [--workspace DIR] [--json]` repeats
+the check later; acceptance (`setup.py acceptance`) has the row «состав». The services of the server are put by root:
+`deploy/server-setup.sh` ends with `setup.py server-modules --account <user>` (PDF, speech, quick decisions with the
+key from `OPENAI_KEY_FROM`, the local Bot API with `TELEGRAM_APP`, the user manager), and lists what a missing key
+left out.
+
 **Keys.** A described key's value lives in the account's store (`vallis-secret`, see `deploy/secrets-store.md`).
 An organization key is made by the administrator for the named employees' public keys
 (`vallis-secret grant NAME --to <recipients> --out <file>`), the file is brought to the employee's server and taken
