@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.36
 
 - Speech service: long voice notes from the BB microphone (up to 25 MB, ~26 min) within BB's 70-second limit. The router
   sends a recording longer than 10 minutes to the Codex cloud in ~5-minute pieces in parallel (the cloud refuses
