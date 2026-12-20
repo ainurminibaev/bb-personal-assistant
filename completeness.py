@@ -152,15 +152,25 @@ def standing(registry, states, facts):
     for name, (state, _) in states.items():
         if state not in ("expected", "unanswered"):
             continue
-        probe = str(registry[name].get("probe", ""))
+        tool = registry[name]
+        probe = str(tool.get("probe", ""))
         if probe.startswith("container:") and not _sees_docker():
             found[name] = UNCHECKED
             continue
         try:
-            found[name] = facts.probe(name, registry[name])[0]
+            found[name] = facts.probe(name, tool)[0]
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
             found[name] = None
+        if found[name] is None and tool.get("scope") == "server" and os.geteuid() != 0 and _closed(tool):
+            found[name] = UNCHECKED   # a root-only folder of the server (the BB isolation rules): seen from root only
     return found
+
+
+def _closed(tool):
+    """The folder of a server line is closed to this account."""
+    where = str(tool.get("where", "")).split(",")[0].strip()
+    folder = Path(where).parent if any(c in where for c in "*?[") or Path(where).suffix else Path(where)
+    return where.startswith("/") and folder.exists() and not os.access(folder, os.R_OK | os.X_OK)
 
 
 # --- preconditions --------------------------------------------------------------------------------------------
