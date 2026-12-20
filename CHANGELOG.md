@@ -3,6 +3,7 @@
 ## Unreleased
 
 - «Мой Telegram» under Telegram's limits (an account with hundreds of chats): a FLOOD_WAIT stops only the kind of request Telegram limited; a wait up to 60 s is waited out once and the request goes again (as Telethon itself did), a longer one is refused at once. One dialog list per account (10 minutes) serves chat search, chats known only by id and the reactions pass; while Telegram asks to wait, the previous list is given. The reactions pass paces its requests, stops after 10 minutes and says so, and does not load the list a second time.
+- BB isolation: a loopback RST the kernel sends for a closed client socket (no socket owner) now reaches the BB service; before, the service kept a stale flow and a later connect from the same client port hung until its timeout.
 
 ## 0.4.34
 
