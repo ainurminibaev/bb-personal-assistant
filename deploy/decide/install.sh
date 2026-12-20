@@ -2,7 +2,7 @@
 # Quick decision service of the platform (one per server): `vallis-decide` for agents, the bridge and plugins.
 #
 #   install.sh [--organization <organization.yml>] [--providers openai-decisions,claude,codex]
-#              [--openai-consumers <account,...>] [--openai-key-from <file|->]
+#              [--openai-consumers <account,...>] [--openai-key-from <file|->] [--proxy-env <file>|none]
 #   install.sh status | remove [--purge]
 #   install.sh add-consumer <account>   — one more account may use the OpenAI key (a new employee on this server);
 #                                         the list keeps the others, the service restarts. Without it vallis-decide
@@ -15,12 +15,15 @@
 #   claude            own login: sudo -u bb-decide -H claude   (log in once)
 #   codex             own login: sudo -u bb-decide -H codex login --device-auth
 # Without any of them the state is "needs_setup" and consumers keep their default (the bridge keeps 👀).
+# --proxy-env: a server where api.openai.com is closed reaches it through the server's proxy. The file (root, 600)
+# holds HTTPS_PROXY=http://[user:password@]host:port; the service reads it through a drop-in
+# (bb-decide.service.d/50-proxy.conf), the installer never reads or prints it. `none` removes the drop-in.
 # State for `setup.py tools status`: /var/lib/bb-decide/state.json. The service never stores or logs request text.
 set -uo pipefail
 export LC_ALL=C.UTF-8
 here=$(cd "$(dirname "$0")" && pwd)
 opt=/opt/bb-decide; home=/var/lib/bb-decide; conf_dir=/etc/bb-decide; units=/etc/systemd/system; user=bb-decide
-providers=""; organization=""; action=install; purge=0; consumers=""; key_from=""; sock=/run/bb-decide.sock
+providers=""; organization=""; action=install; purge=0; consumers=""; key_from=""; sock=/run/bb-decide.sock; proxy_env=""
 case "${1:-}" in status|remove) action=$1; shift;; add-consumer) action=add; consumers=${2:-}; shift; [ $# -gt 0 ] && shift;; esac
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -28,6 +31,7 @@ while [ $# -gt 0 ]; do
     --providers) providers=$2; shift 2;;
     --openai-consumers) consumers=$2; shift 2;;
     --openai-key-from) key_from=$2; shift 2;;
+    --proxy-env) proxy_env=$2; shift 2;;
     --purge) purge=1; shift;;
     *) echo "unknown option $1" >&2; exit 64;;
   esac
@@ -37,7 +41,7 @@ done
 if [ "$action" = status ]; then cat "$home/state.json" 2>/dev/null || echo '{"state":"needs_setup","reason":"not installed"}'; exit 0; fi
 if [ "$action" = remove ]; then
   systemctl disable -q --now bb-decide.socket 2>/dev/null; systemctl stop bb-decide.service 2>/dev/null
-  rm -f $units/bb-decide.{socket,service} /usr/local/bin/vallis-decide; systemctl daemon-reload
+  rm -rf $units/bb-decide.{socket,service} $units/bb-decide.service.d /usr/local/bin/vallis-decide; systemctl daemon-reload
   rm -rf "$opt"; [ "$purge" = 1 ] && { rm -rf "$home" "$conf_dir"; userdel "$user" 2>/dev/null; }
   echo "decide service removed"; exit 0
 fi
@@ -148,6 +152,14 @@ if [ -n "$key_from" ]; then
   install -m 600 -o "$user" -g "$user" /dev/null "$home/openai.key.tmp" && cat "$src" > "$home/openai.key.tmp" \
     && [ -s "$home/openai.key.tmp" ] || { rm -f "$home/openai.key.tmp"; echo "no key given" >&2; exit 66; }
   mv "$home/openai.key.tmp" "$home/openai.key" && echo "[decide] OpenAI key installed for: ${consumers:-nobody}"
+fi
+if [ "$proxy_env" = none ]; then
+  rm -f "$units/bb-decide.service.d/50-proxy.conf"; rmdir "$units/bb-decide.service.d" 2>/dev/null
+elif [ -n "$proxy_env" ]; then
+  [ -f "$proxy_env" ] && grep -qi '^https_proxy=' "$proxy_env" || { echo "--proxy-env: a file with HTTPS_PROXY=…" >&2; exit 64; }
+  install -d -m 755 "$units/bb-decide.service.d"
+  printf '[Service]\n# Put by deploy/decide/install.sh --proxy-env: api.openai.com through the server'"'"'s proxy.\nEnvironmentFile=%s\n' \
+    "$proxy_env" > "$units/bb-decide.service.d/50-proxy.conf"
 fi
 systemctl daemon-reload
 systemctl enable -q --now bb-decide.socket || echo "[decide] socket did not start" >&2

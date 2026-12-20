@@ -97,6 +97,15 @@ Speech, the quick decision service and PDF are one per server and are set up by 
 - **PDF for one account.** `deploy/pdf/install.sh --prefix <home>/vallis-pdf` installs into that account's folder
   without root (a stand account, a second employee on the same server); put `<prefix>/bin` on that agent's PATH. The
   server-wide default is `/opt/vallis-pdf` with commands in `/usr/local/bin`.
+- **A server where Telegram and OpenAI are closed** (it reaches them only through the organization's proxy):
+  the quick decision service takes the proxy file through a drop-in — `sudo deploy/decide/install.sh --proxy-env
+  <file with HTTPS_PROXY=…>` (`--proxy-env none` removes it). The local Telegram Bot API talks to Telegram's data
+  centres over MTProto and has no proxy setting of its own: `sudo deploy/telegram-local.sh install --credentials
+  <app file> --egress-proxy <file with PROXY_URL=http://[user:password@]host:port>` (or `egress --proxy <file>` for a
+  running server) puts it into a docker network of its own whose TCP to public addresses goes through redsocks and
+  the proxy; `egress --off` returns it to direct. Check: `getMe` through `http://127.0.0.1:8083` and
+  `journalctl -u vallis-telegram-api-egress` showing connections to Telegram's addresses. PDF installs on both
+  Ubuntu 24.04 (Python 3.12) and 26.04 (Python 3.14).
 - **Credentials store.** `vallis-secret` with `age` and `sops` comes with setup from their pinned releases; no system
   package is needed.
 - **After a plugin update.** `bb personal-assistant tools` checks the tools again when its saved check is older than the

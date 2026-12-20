@@ -2,7 +2,9 @@
 # Local Telegram Bot API server: one per machine, shared by every bot on it (large files, up to 2 GB).
 # Run as root.
 #
-#   telegram-local.sh install --credentials FILE            set up the shared server, or reuse the running one
+#   telegram-local.sh install --credentials FILE [--egress-proxy FILE]
+#                                                           set up the shared server, or reuse the running one
+#   telegram-local.sh egress --proxy FILE | --off           the server's exit to Telegram through a proxy, or back to direct
 #   telegram-local.sh switch  --bb-user USER --bb-url URL --bb-data DIR [--to local|cloud] [--restart-unit UNIT] [--bb-path PATH]
 #                                                           move one bot's bridge to the local server or back
 #   telegram-local.sh upgrade                               recreate the server from the pinned image (data kept); the previous
@@ -19,6 +21,15 @@
 # FILE holds TELEGRAM_API_ID and TELEGRAM_API_HASH of a Telegram application (my.telegram.org). It is copied
 # to /var/lib/telegram-api/credentials.env (600, root) and never printed.
 # Without this server a bridge works through api.telegram.org with the usual file size limits.
+#
+# Exit through a proxy (a server where Telegram is closed): telegram-bot-api talks to Telegram's data centres over
+# MTProto and has no proxy setting of its own (its --proxy is for webhooks only). With --egress-proxy the container
+# runs in a docker network of its own, and every TCP connection it opens to a public address is redirected on this
+# host to redsocks (Ubuntu package), which passes it through the server's HTTP proxy (CONNECT). FILE holds
+# PROXY_URL=http://[user:password@]host:port; it is copied to /var/lib/telegram-api/egress/ (600, root) and never
+# printed. The rules and redsocks live in the unit vallis-telegram-api-egress.service; requests from this host to the
+# server (bridges) are not affected. `egress --off` removes the unit and the rules and recreates the container on the
+# default network (data kept).
 set -euo pipefail
 
 NAME=vallis-telegram-api
@@ -28,12 +39,107 @@ ROOT=/var/lib/telegram-api
 PORT=${PORT:-8083}
 URL=http://127.0.0.1:$PORT
 SERVICE_USER=telegram-api
+NET=vallis-telegram-api                       # docker network of the server when it exits through a proxy
+EGRESS=$ROOT/egress; EGRESS_UNIT=vallis-telegram-api-egress; EGRESS_PORT=12345
+EGRESS_RULES=/usr/local/lib/vallis-telegram-api/egress-rules
 
 cmd=${1:-}; shift || true
 declare -A opt
 while [ $# -gt 0 ]; do opt[${1#--}]=${2:-}; shift 2 || break; done
 
 need() { [ -n "${opt[$1]:-}" ] || { echo "missing --$1" >&2; exit 2; }; }
+
+egress_on() { [ -f $EGRESS/proxy.env ]; }
+
+# The proxy file into redsocks' configuration (values never printed), the rules and the unit; starts the unit.
+egress_setup() {
+  [ -f "$1" ] || { echo "no proxy file" >&2; exit 2; }
+  grep -q '^PROXY_URL=' "$1" || { echo "the proxy file needs PROXY_URL=http://[user:password@]host:port" >&2; exit 2; }
+  command -v redsocks >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq redsocks >/dev/null; }
+  systemctl disable -q --now redsocks.service 2>/dev/null || true    # the package's own unit: ours runs instead
+  install -d -m 0700 -o root -g root $EGRESS
+  [ "$1" = $EGRESS/proxy.env ] || install -m 0600 -o root -g root "$1" $EGRESS/proxy.env
+  docker network inspect $NET >/dev/null 2>&1 || docker network create --driver bridge $NET >/dev/null
+  local subnet gateway
+  subnet=$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' $NET)
+  gateway=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' $NET)
+  [ -n "$subnet" ] && [ -n "$gateway" ] || { echo "docker network $NET has no subnet" >&2; exit 1; }
+  ( umask 077; python3 - "$EGRESS/proxy.env" "$gateway" "$EGRESS_PORT" > $EGRESS/redsocks.conf ) <<'EOF' || { echo "PROXY_URL is not http://[user:password@]host:port" >&2; exit 2; }
+import socket, sys, urllib.parse
+url = next(l.split("=", 1)[1].strip().strip('"\'') for l in open(sys.argv[1]) if l.startswith("PROXY_URL="))
+u = urllib.parse.urlsplit(url)
+if u.scheme != "http" or not u.hostname or not u.port:
+    sys.exit(1)
+q = lambda v: '"%s"' % urllib.parse.unquote(v).replace("\\", "\\\\").replace('"', '\\"')
+auth = ("  login = %s;\n  password = %s;\n" % (q(u.username), q(u.password or ""))) if u.username else ""
+print('base {\n  log_debug = off;\n  log_info = on;\n  log = "syslog:daemon";\n  daemon = off;\n'
+      '  redirector = iptables;\n  user = redsocks;\n  group = redsocks;\n}\n'
+      'redsocks {\n  local_ip = %s;\n  local_port = %s;\n  ip = %s;\n  port = %d;\n  type = http-connect;\n%s}'
+      % (sys.argv[2], sys.argv[3], socket.gethostbyname(u.hostname), u.port, auth))   # redsocks takes an address
+EOF
+  install -d -m 0755 "$(dirname $EGRESS_RULES)"
+  cat > $EGRESS_RULES <<EOF
+#!/bin/sh
+# Put by deploy/telegram-local.sh: TCP from the local Telegram server's network ($subnet) to public addresses goes to
+# redsocks ($gateway:$EGRESS_PORT), which passes it through the server's proxy. up | down
+iptables -t nat -D PREROUTING -s $subnet -j VALLIS_TG_EGRESS 2>/dev/null
+iptables -t nat -F VALLIS_TG_EGRESS 2>/dev/null; iptables -t nat -X VALLIS_TG_EGRESS 2>/dev/null
+[ "\$1" = up ] || exit 0
+iptables -t nat -N VALLIS_TG_EGRESS
+for d in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
+  iptables -t nat -A VALLIS_TG_EGRESS -d \$d -j RETURN
+done
+iptables -t nat -A VALLIS_TG_EGRESS -p tcp -j REDIRECT --to-ports $EGRESS_PORT
+iptables -t nat -I PREROUTING 1 -s $subnet -j VALLIS_TG_EGRESS
+EOF
+  chmod 0755 $EGRESS_RULES
+  cat > /etc/systemd/system/$EGRESS_UNIT.service <<EOF
+[Unit]
+Description=Local Telegram Bot API: exit to Telegram through the server's proxy (redsocks)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+ExecStartPre=$EGRESS_RULES up
+ExecStart=/usr/sbin/redsocks -c $EGRESS/redsocks.conf
+ExecStopPost=$EGRESS_RULES down
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable -q $EGRESS_UNIT
+  systemctl restart $EGRESS_UNIT
+  sleep 1
+  systemctl is-active -q $EGRESS_UNIT || { echo "$EGRESS_UNIT did not start: journalctl -u $EGRESS_UNIT" >&2; exit 1; }
+}
+
+egress_remove() {
+  systemctl disable -q --now $EGRESS_UNIT 2>/dev/null || true
+  rm -f /etc/systemd/system/$EGRESS_UNIT.service; systemctl daemon-reload
+  [ -x $EGRESS_RULES ] && $EGRESS_RULES down; rm -f $EGRESS_RULES
+  rm -rf $EGRESS
+}
+
+egress() {
+  if [ -n "${opt[off]+x}" ]; then
+    egress_on || { echo "The server already goes to Telegram directly."; return; }
+    egress_remove
+    if running; then docker rm -f $NAME >/dev/null; run_server; fi
+    docker network rm $NET >/dev/null 2>&1 || true
+    echo "The local Telegram server goes to Telegram directly."
+    return
+  fi
+  need proxy
+  egress_setup "${opt[proxy]}"
+  if running && [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' $NAME)" != $NET ]; then
+    docker rm -f $NAME >/dev/null; run_server
+  fi
+  echo "The local Telegram server goes to Telegram through the proxy ($EGRESS_UNIT)."
+}
 
 running() { command -v docker >/dev/null && [ "$(docker inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ]; }
 
@@ -54,6 +160,7 @@ install_server() {
   id $SERVICE_USER >/dev/null 2>&1 || useradd --system --gid $SERVICE_USER --home-dir $ROOT --shell /usr/sbin/nologin $SERVICE_USER
   install -d -m 0750 -o $SERVICE_USER -g $SERVICE_USER $ROOT $ROOT/data $ROOT/temp
   install -m 0600 -o root -g root "${opt[credentials]}" $ROOT/credentials.env
+  [ -z "${opt[egress-proxy]:-}" ] || egress_setup "${opt[egress-proxy]}"
   docker rm -f $NAME >/dev/null 2>&1 || true
   # The server runs under its own account; each bot's BB reads its files through the group membership.
   run_server
@@ -61,7 +168,9 @@ install_server() {
 }
 
 run_server() {
-  docker run -d --name $NAME --restart unless-stopped \
+  local network=()
+  egress_on && network=(--network $NET)
+  docker run -d --name $NAME --restart unless-stopped "${network[@]}" \
     --user "$(id -u $SERVICE_USER):$(id -g $SERVICE_USER)" \
     --env-file $ROOT/credentials.env \
     -p 127.0.0.1:$PORT:8081 -v $ROOT/data:$ROOT/data -v $ROOT/temp:$ROOT/temp \
@@ -172,5 +281,6 @@ case "$cmd" in
   upgrade) upgrade_server ;;
   bots-talk) bots_talk ;;
   avatar) avatar ;;
-  *) sed -n '2,23p' "$0"; exit 2 ;;
+  egress) egress ;;
+  *) sed -n '2,36p' "$0"; exit 2 ;;
 esac
