@@ -287,6 +287,10 @@ class TelethonAdapter:
             acc.dialogs = listed
             return listed
 
+    async def resolve_entity(self, chat_id: int) -> Any:
+        """A chat's entity by its id, the way every action finds it (raw_call names chats only by id)."""
+        return await self._entity(chat_id)
+
     def on_new_message(self, callback: Callable[[TgMessage], None]) -> None:
         """New messages of every chat, incoming and outgoing, as Telegram pushes them over this one connection."""
         from telethon import events  # type: ignore[import-not-found]

@@ -98,6 +98,7 @@ class TelegramIntegrationDispatcher:
             self._handlers["execute_write"] = writer.execute_write
             self._handlers["prepare_digest"] = writer.prepare_digest
             self._handlers["reactions_cleanup"] = writer.reactions_cleanup
+            self._handlers["raw_call"] = writer.raw_call
 
     def register(self, action: str, handler: ActionHandler) -> None:
         self._handlers[action] = handler

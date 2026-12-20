@@ -292,6 +292,32 @@ export function registerTelegramIntegrationTools(
   });
 
   registerTool({
+    name: "tg_account_raw_call",
+    mcpAnnotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    description:
+      "Last resort: any Telegram (MTProto) method by name over the owner's own connection — only when no tg_account_* action does it. " +
+      "Owner's personal account open to every chat (the installation's own session), from the owner's own conversation only. Chats are given by numeric id (or \"me\"); nested types as {\"_\": \"TypeName\", ...}. " +
+      "Reading methods (Get/Search/Resolve/Check…) go freely unless some chat is closed for reading; " +
+      "methods that change something need write in every chat they name and must name one; each is journaled. " +
+      "Sign-in/out, sessions, account deletion, password/phone/e-mail, key or token export and money are refused. " +
+      "Answer is JSON; binary fields come as their length (files: tg_account_download). FLOOD_WAIT comes back as flood_wait with retry_after.",
+    parameters: z.object({
+      method: z.string().min(3).max(120).describe("Telethon name, e.g. messages.GetHistory or channels.GetFullChannel"),
+      params: z.record(z.string(), z.unknown()).optional().describe("The method's parameters by their Telethon names"),
+    }),
+    async execute(args, ctx) {
+      const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
+      const clean = stripCallerSpoofing(args);
+      if (caller.chatKind !== "owner") {
+        return formatResult({ok: false, error: {code: "raw_call_owner_only",
+          message: "raw_call works only for the owner's own Telegram, from the owner's private conversation."}});
+      }
+      return finishAction(caller, await telegram.callAction(caller, "raw_call",
+        {method: clean.method, params: clean.params ?? {}, mode: "personal"}));
+    },
+  });
+
+  registerTool({
     name: "tg_account_disconnect",
     mcpAnnotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     description:

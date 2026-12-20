@@ -186,6 +186,37 @@ class WriteOperations:
                           action=f"reactions_cleanup:{run}", outcome="ok")
         return report
 
+    async def raw_call(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:
+        """Any Telegram method by name over the owner's own connection (rules in raw_call.py)."""
+        uid = caller.require_user()
+        if params.get("mode", "personal") != "personal" or not caller.is_owner or caller.chat_kind != "owner":
+            raise ServiceError("raw_call_owner_only",
+                               "raw_call works only for the owner's own Telegram, from the owner's private conversation.")
+        method = params.get("method")
+        call_params = params.get("params") or {}
+        if not isinstance(method, str) or not isinstance(call_params, dict):
+            raise ServiceError("invalid_params", "raw_call takes method (text) and params (object).")
+        rec = self._resolve_connection(caller, "personal")
+        from . import raw_call
+
+        client = self.client_factory(rec.session_string)
+        if not callable(getattr(client, "raw_client", None)) or not callable(getattr(client, "resolve_entity", None)):
+            raise ServiceError("raw_call_unavailable", "This connection has no direct Telegram access.")
+        try:
+            await client.connect()
+            # A refusal is journaled by the dispatcher (action raw_call, its code).
+            name, kind, places, result = await raw_call.run(client, rec, method, call_params)
+        except SessionRevokedError as exc:
+            raise ServiceError("session_revoked", "Telegram session is revoked.",
+                               details={"needs_setup": True, "setup_reason": "not_connected", "mode": "personal"}) from exc
+        finally:
+            await client.disconnect()
+        # Metadata only: the method, whether it changed something and the chats it named; never the content.
+        for chat in places or [None]:
+            self.audit.record(actor_user_id=uid, mode="personal", connection_id=rec.connection_id,
+                              action=f"raw_call:{name}", outcome="ok", chat_id=chat, reason=kind)
+        return {"method": name, "kind": kind, "chats": places, "result": result}
+
     async def execute_write(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:
         """Execute a user-agreed write action (immediately or from a BB automation schedule)."""
         uid = caller.require_user()

@@ -56,7 +56,7 @@ const idOf = res => res.stdout.split("\n")[0];
 test("three messages with a file wake the subscribed thread once, within a minute; it reads everything itself", async () => {
   const w = world();
   w.say(100, { own: true });                                  // the question, sent from the owner's account
-  const add = await w.api.run(["add", "--chat", String(CHAT), "--after", "100", "--thread", "project-thread", "--until", "2d"], { threadId: "owner-chat" });
+  const add = await w.api.run(["add", "--chat", String(CHAT), "--after", "100", "--thread", "project-thread", "--until", "24h"], { threadId: "owner-chat" });
   assert.equal(add.exitCode, 0, add.stderr);
   const id = idOf(add);
   w.clock.now = T0 + 60_000;
@@ -114,9 +114,26 @@ test("cancelled in words — no more notices; expired — one line and gone", as
   const b = idOf(await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1h"], { threadId: "owner-chat" }));
   await w.at(3600 + 70);
   assert.equal(w.sent.length, 1);
-  assert.match(w.sent[0].text, new RegExp(`${b}.*по сроку\\. Ответа не было`));
+  assert.match(w.sent[0].text, new RegExp(`${b}.*закончилась по сроку\\. Ответа не было\\. Если всё ещё ждёшь ответа`));
+  // The project thread cannot read Telegram itself: it asks the conversation that subscribed it.
+  assert.ok(w.sent[0].text.includes(`bb thread tell owner-chat 'Подпиши заново: bb personal-assistant watch add --chat ${CHAT} --after `));
+  assert.match(w.sent[0].text, /--thread project-thread --until 24h'/);
   await w.at(3600 + 100);
   assert.equal(w.sent.length, 1, "gone after the end line");
+});
+
+test("at most a day; at the end the thread itself is told how to subscribe again, after what it already saw", async () => {
+  const w = world();
+  const id = idOf(await w.api.run(["add", "--chat", String(CHAT), "--until", "24h"], { threadId: "owner-chat" }));
+  w.say(5, { at: T0 + 1000 });
+  await w.at(60);
+  assert.equal(w.sent.length, 1, "the answer is announced");
+  await w.at(86_400 + 40);
+  assert.equal(w.sent.length, 2);
+  const end = w.sent[1].text;
+  assert.match(end, new RegExp(`${id}.*закончилась по сроку\\. Ответы были \\(1 сообщение\\)`));
+  assert.ok(end.includes(`подпишись заново: \`bb personal-assistant watch add --chat ${CHAT} --after 5 --until 24h\``), end);
+  assert.equal(w.sent[1].threadId, "owner-chat");
 });
 
 test("rights: only a conversation allowed to read the chat subscribes; only the subscriber and its creator read", async () => {
@@ -134,7 +151,8 @@ test("rights: only a conversation allowed to read the chat subscribes; only the 
   assert.match((await w.api.run(["read", id], { threadId: "person-task" })).stderr, /нет среди твоих/);
   assert.match((await w.api.run(["cancel", id], { threadId: "person-chat" })).stderr, /нет среди твоих/);
   assert.equal((await w.api.run(["list"], { threadId: "person-chat" })).stdout.split("\n").length, 1, "only its own");
-  assert.equal((await w.api.run(["add", "--chat", String(CHAT), "--until", "20d"], { threadId: "owner-chat" })).exitCode, 2, "at most 14 days");
+  assert.equal((await w.api.run(["add", "--chat", String(CHAT), "--until", "25h"], { threadId: "owner-chat" })).exitCode, 2, "at most a day");
+  assert.equal((await w.api.run(["add", "--chat", String(CHAT), "--until", "2d"], { threadId: "owner-chat" })).exitCode, 2, "at most a day");
 });
 
 test("FLOOD_WAIT: the subscription waits without counting failures and goes on after", async () => {

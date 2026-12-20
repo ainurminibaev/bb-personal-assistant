@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 export const POLL_MS = 30_000;          // one look at each live subscription: a local call, nothing goes to Telegram
 export const QUIET_MS = 25_000;         // a batch closes when the person has written nothing this long…
 export const CAP_MS = 180_000;          // …or this long after its first message, if they keep writing
-export const MAX_LIFE_MS = 14 * 86_400_000;
+export const MAX_LIFE_MS = 86_400_000;      // at most a day (owner, 20.12): then the thread decides whether to wait on
 export const FAILURES_TO_STOP = 20;     // ~10 minutes of reads failing for a reason that may pass
 
 /** Where the chats are read: «Мой Telegram», one connection per account (the service holds it, С29). */
@@ -77,7 +77,7 @@ export function newId(): string {
   return `w-${randomBytes(3).toString("hex")}`;
 }
 
-/** «2026-12-20T18:00», «2d», «36h», «90m» → a moment; null when unreadable, in the past or beyond 14 days. */
+/** «2026-12-20T18:00», «2d», «36h», «90m» → a moment; null when unreadable, in the past or beyond 24 hours. */
 export function parseUntil(text: string, now: number): number | null {
   const rel = /^(\d+)\s*([dhm])$/i.exec(text.trim());
   const at = rel
@@ -139,10 +139,23 @@ export function noticeText(w: Watch, n: { count: number; files: number }): strin
 
 export function endText(w: Watch, reason: "expired" | "failed" | "cancelled", detail?: string): string {
   const head = `[подписка ${w.id}] Переписка «${w.title}»: подписка снята`;
-  if (reason === "expired")
-    return `${head} по сроку. ${w.answered || w.pending.length ? `Ответ был (${plural(w.answered + w.pending.length, "сообщение", "сообщения", "сообщений")}).` : "Ответа не было."}`;
+  if (reason === "expired") return expiredText(w);
   if (reason === "failed") return `${head}: читать её больше нельзя — ${detail ?? "причина не названа"}.`;
   return `${head}.`;
+}
+
+/** The end of the term: one message, and the thread decides itself whether it still waits (owner, 20.12). */
+export function expiredText(w: Watch): string {
+  const got = w.answered + w.pending.length;
+  const answers = got ? `Ответы были (${plural(got, "сообщение", "сообщения", "сообщений")})` : "Ответа не было";
+  const again = ["bb personal-assistant watch add", `--chat ${w.chat}`, w.topic ? `--topic ${w.topic}` : "",
+    w.mode === "shared" ? "--mode shared" : "", `--after ${w.seen}`, w.creator === w.thread ? "" : `--thread ${w.thread}`,
+    "--until 24h", w.caseId ? `--case ${w.caseId}` : ""].filter(Boolean).join(" ");
+  const how = w.creator === w.thread
+    ? `подпишись заново: \`${again}\``
+    : `попроси разговор, который её ставил, подписать заново: \`bb thread tell ${w.creator} 'Подпиши заново: ${again}'\``;
+  return `[подписка ${w.id}] Подписка на переписку «${w.title}» закончилась по сроку. ${answers}. ` +
+    `Если всё ещё ждёшь ответа — ${how}. Не ждёшь — ничего делать не нужно.`;
 }
 
 export function describe(w: Watch): string {

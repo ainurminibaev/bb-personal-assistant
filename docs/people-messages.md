@@ -14,7 +14,9 @@ subscription: one message to the thread per batch of answers, with no model turn
   owner's side — any thread. The plugin's background service `people-watch` looks at each live subscription every
   30 s; a batch closes after 25 s of silence (at most 3 minutes) and the thread gets one message
   (`queue-if-active`). Messages written from the connected account itself never wake it. The deadline is required
-  (≤ 14 days); an archived thread, a closed chat or a revoked binding ends the subscription.
+  (≤ 24 hours, owner 20.12). At the end the thread gets one message — the subscription ended, with or
+  without an answer, and the ready command to subscribe again after what it already saw (a thread not bound to
+  Telegram is told to ask the conversation that subscribed it); the thread decides. An archived thread, a closed chat or a revoked binding ends the subscription.
 
 ## One connection per account, events instead of polling Telegram
 

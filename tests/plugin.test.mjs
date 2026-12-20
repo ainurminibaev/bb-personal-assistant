@@ -80,6 +80,7 @@ const telegramTools = [
   "tg_account_disconnect",
   "tg_account_download",
   "tg_account_permissions",
+  "tg_account_raw_call",
   "tg_account_read",
   "tg_account_send",
   "tg_account_status",
@@ -101,7 +102,7 @@ test("BB MCP sessions do not also select direct definitions; already known tools
 });
 
 for (const providerId of ["codex", "claude-code"]) {
-  test(`bb.agents.configure exposes all seven My Telegram tools to owner and guests (${providerId})`, async () => {
+  test(`bb.agents.configure exposes all eight My Telegram tools to owner and guests (${providerId})`, async () => {
     const owner = {projectId: "employee", threadId: "owner"};
     const { instructions, registeredTools } = await load(owner, bridge({kind: "employee"}));
     assert.deepEqual([...registeredTools.keys()].sort(), telegramTools);

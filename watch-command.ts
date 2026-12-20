@@ -4,7 +4,7 @@ import {
 } from "./watch.ts";
 
 export const WATCH_USAGE = [
-  "bb personal-assistant watch add --chat <id> [--topic <id>] [--mode personal|shared] [--after <message id>] [--thread <thread>] --until <2026-12-20T18:00 | 2d | 36h> [--case <id>] [--title TEXT]",
+  "bb personal-assistant watch add --chat <id> [--topic <id>] [--mode personal|shared] [--after <message id>] [--thread <thread>] --until <2026-12-20T18:00 | 24h | 90m> [--case <id>] [--title TEXT]",
   "bb personal-assistant watch list [--all] | cancel <id> | read <id>",
 ].join("\n");
 
@@ -65,7 +65,7 @@ export function watches(deps: WatchDeps) {
     if (chat === undefined) return { exitCode: 2, stderr: "Нужен --chat <id> чата." };
     if (mode !== "personal" && mode !== "shared") return { exitCode: 2, stderr: "--mode: personal или shared." };
     if (afterArg !== undefined && (after === undefined || after < 0)) return { exitCode: 2, stderr: "--after — номер сообщения." };
-    if (until === null) return { exitCode: 2, stderr: "Нужен --until: момент в будущем, не дальше 14 дней (2026-12-20T18:00, 2d, 36h)." };
+    if (until === null) return { exitCode: 2, stderr: "Нужен --until: момент в будущем, не дальше 24 часов (2026-12-20T18:00, 24h, 90m); по сроку тред получит одно сообщение и сам решит, подписаться ли заново." };
 
     // Rights: the reading goes with the creator's rights; the subscription goes only to a thread the creator answers for.
     const caller = await deps.callerOf(threadId).catch(() => null);

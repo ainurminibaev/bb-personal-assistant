@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { registerTelegramIntegrationTools } from "../integrations/tools.ts";
 
-test("registerTelegramIntegrationTools registers 7 clean tools, enforces caller identity, and returns needs_setup for both cases", async () => {
+test("registerTelegramIntegrationTools registers 8 clean tools, enforces caller identity, and returns needs_setup for both cases", async () => {
   const tools = new Map();
   const calls = [];
   const dmSent = [];
@@ -95,6 +95,7 @@ test("registerTelegramIntegrationTools registers 7 clean tools, enforces caller 
     "tg_account_disconnect",
     "tg_account_download",
     "tg_account_permissions",
+    "tg_account_raw_call",
     "tg_account_read",
     "tg_account_send",
     "tg_account_status",
@@ -247,4 +248,25 @@ test("personal Telegram writes stay blocked in a guest group with bot access", a
   assert.equal(result.error.code, "personal_dm_only");
   assert.equal(result.error.delivered_to_dm, true);
   assert.deepEqual(calls, [{action: "start_connect", caller: group}]); // no execute_write reaches the service
+});
+
+test("tg_account_raw_call goes to the service only from the owner's conversation, with method and params", async () => {
+  const tools = new Map();
+  const calls = [];
+  const callerFor = (chatKind) => ({ threadId: `thr_${chatKind}`, rootThreadId: `thr_${chatKind}`, chatKind, chatId: 10001,
+    topicId: 0, telegramUserId: 10001, isOwner: chatKind === "owner", isAdmin: false, hasBotAccess: true, installKind: "assistant" });
+  registerTelegramIntegrationTools({ registerTool: (def) => tools.set(def.name, def) }, {
+    resolveCaller: async (threadId) => callerFor(threadId.replace("thr_", "")),
+  }, { async call(action, caller, params) { calls.push({ action, caller, params }); return { ok: true, result: { kind: "read" } }; } });
+  const tool = tools.get("tg_account_raw_call");
+  const args = { method: "messages.GetHistory", params: { peer: 7001, limit: 5 }, telegramUserId: 999, mode: "shared" };
+  for (const kind of ["person", "group"]) {
+    const res = JSON.parse(await tool.execute(args, { threadId: `thr_${kind}` }));
+    assert.equal(res.error.code, "raw_call_owner_only");
+  }
+  assert.equal(calls.length, 0);
+  const res = JSON.parse(await tool.execute(args, { threadId: "thr_owner" }));
+  assert.equal(res.ok, true);
+  assert.deepEqual(calls.map(c => [c.action, c.caller.telegramUserId, c.params]),
+    [["raw_call", 10001, { method: "messages.GetHistory", params: { peer: 7001, limit: 5 }, mode: "personal" }]]);
 });
