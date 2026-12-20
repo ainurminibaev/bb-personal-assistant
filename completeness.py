@@ -375,7 +375,7 @@ def server_modules(argv):
     if os.geteuid() != 0 and not args.dry_run:
         raise SystemExit("Run as root: the services of the server are shared by its installations.")
     pwd.getpwnam(args.account)
-    left = []
+    left, planned = [], 0
     for line, stands, command, missing in server_steps(args.account, args.openai_key_from, args.telegram_app):
         if stands:
             print(f"{line}: стоит")
@@ -385,6 +385,7 @@ def server_modules(argv):
             continue
         if args.dry_run:
             print(f"{line}: поставлю: {' '.join(command)}")
+            planned += 1
             continue
         print(f"{line}: ставлю", flush=True)
         done = subprocess.run(command)
@@ -396,6 +397,9 @@ def server_modules(argv):
             print(f"  {line}: {why}")
         print("Выполните и повторите, или запишите строке в modules: описания «later» с until и why (до 7 дней).")
         return INCOMPLETE
+    if planned:
+        print(f"Пробный запуск: поставил бы {planned}, ничего не изменено.")
+        return 0
     print("Службы сервера для " + args.account + ": все стоят.")
     return 0
 
