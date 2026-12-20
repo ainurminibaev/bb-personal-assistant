@@ -126,7 +126,9 @@ def profile(root, data_dir, account=None):
     account = account or pwd.getpwuid(os.getuid()).pw_name
     home = Path(pwd.getpwnam(account).pw_dir)
     # the proxy of the installer's shell reaches the probes too (a server where Telegram and OpenAI are closed)
-    proxies = {k: v for k, v in os.environ.items() if k.upper() in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")}
+    # and so does the address of this BB (an employee's BB listens on its own port: BB_SERVER_URL, BB_HOST_DAEMON_PORT)
+    proxies = {k: v for k, v in os.environ.items()
+               if k.upper() in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY") or k.startswith("BB_")}
     return {"account": account, "dataDir": str(data_dir or ""), "workspace": str(root),
             "runtimeDir": str(home / "runtime"), "bbCommand": ["bb"], "bbEnv": proxies}
 
