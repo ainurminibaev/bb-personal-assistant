@@ -89,6 +89,36 @@ for family, addr in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
         assert not lingering, (addr, 'client final ACK blocked; server in LAST-ACK', lingering)
 print('owner connections close without leaving the server in LAST-ACK (IPv4/IPv6)')
 
+# The owner closed its socket; the kernel answers later server data with a RST
+# that has no socket owner. It must reach the service, or the service keeps a
+# stale flow and a new connect on the same client port hangs.
+gone_client = """
+import socket, sys
+sock = socket.create_connection((sys.argv[1], 45210), timeout=1)
+sock.close()
+"""
+for family, addr in ((socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')):
+    with socket.socket(family) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.settimeout(2)
+        listener.bind((addr, 45210))
+        listener.listen()
+        subprocess.run(as_uid(OWNER, gone_client, addr), check=True, timeout=2, stdout=subprocess.DEVNULL)
+        with listener.accept()[0] as conn:
+            conn.settimeout(1)
+            assert conn.recv(1) == b''
+            conn.sendall(b'x')
+            reset = False
+            for _ in range(20):
+                try:
+                    conn.sendall(b'x')
+                except (ConnectionResetError, BrokenPipeError):
+                    reset = True
+                    break
+                __import__('time').sleep(0.05)
+            assert reset, (addr, 'ownerless RST from the closed client did not reach the service')
+print('a RST from a closed owner socket reaches the service (IPv4/IPv6)')
+
 udp_send = """
 import socket, sys
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:

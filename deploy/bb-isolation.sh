@@ -38,6 +38,10 @@ table inet vallis_bb_$uid {
         # A Linux TIME_WAIT socket has no skuid. Let its final ACK finish an
         # already authenticated loopback flow, not a SYN or a new connection.
         oifname "lo" tcp dport { $port, $((port + 1)) } ct direction original ct state established ct status assured tcp flags == ack meta priority set $class counter return
+        # The kernel sends a RST for a closed client socket without a socket
+        # owner. It carries no data; mark it so the service drops a stale flow
+        # instead of a later connect from the same client port hanging.
+        oifname "lo" tcp dport { $port, $((port + 1)) } tcp flags & rst == rst meta priority set $class counter return
         oifname "lo" tcp dport { $port, $((port + 1)) } reject with tcp reset
     }
     chain service_sockets {
