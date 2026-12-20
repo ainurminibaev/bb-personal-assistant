@@ -121,6 +121,13 @@ tools:
 
   design-studio:
     what: Навык design-studio — одна точка входа для дизайн-задач (сайт, интерфейс, презентация, картинки, моушн) с 15 закреплёнными сторонними навыками внутри
+    scope: account
+    where: <data>/plugins/design-studio
+    latest: bb-plugin
+    probe: bb-plugin
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
     kind: plugin
     # Свои метки design-studio/vX.Y.Z (v0.1.0 — коммит c1922d0); префикс — в самом источнике, поэтому без tag_prefix:
     # BB не принимает --tag-prefix вместе с явным semver:. Проверка: python3 skills/design-studio/scripts/vendor.py
