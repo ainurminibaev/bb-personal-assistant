@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A server where Telegram and OpenAI are closed (it reaches them only through the organization's HTTP proxy): the local Telegram Bot API gets `telegram-local.sh install --egress-proxy FILE` and `egress --proxy FILE | --off`. telegram-bot-api has no proxy setting for MTProto, so its container runs in a docker network of its own and its TCP to public addresses goes through redsocks (Ubuntu package) and the proxy (unit `vallis-telegram-api-egress`); the proxy file stays root-only and is never printed. The quick decision service gets `deploy/decide/install.sh --proxy-env FILE|none` (a drop-in with HTTPS_PROXY).
+- PDF installs on Ubuntu 26.04 too: the installer accepts CPython 3.14 alongside 3.12, with pinned cp314 wheels for brotli, cffi, fonttools and Pillow.
+
 ## 0.4.36
 
 - Speech service: long voice notes from the BB microphone (up to 25 MB, ~26 min) within BB's 70-second limit. The router
