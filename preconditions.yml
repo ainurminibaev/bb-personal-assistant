@@ -106,6 +106,6 @@ preconditions:
     who: server-admin
 
   python-pdf:
-    what: CPython, для которого у службы PDF закреплены колёса (сейчас 3.12)
-    check: python3 --version сервера; после установки vallis-pdf --check под учёткой BB → PDF, чтение PDF, схема true
+    what: CPython, для которого у службы PDF закреплены колёса (3.12 или 3.14, с выпуска 0.4.37)
+    check: python3 --version сервера — 3.12 или 3.14; после установки vallis-pdf --check под учёткой BB → PDF, чтение PDF, схема true
     who: platform
