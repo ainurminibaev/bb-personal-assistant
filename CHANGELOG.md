@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Completeness of an installation (С134), step 1: every line of `tools.yml` is `required`, `choice` (with the question an installation is asked once) or a `dependency`, and names its `preconditions` from the new catalog `preconditions.yml` (what, how to check, who provides it, where a default value lies). The release check refuses a line without a class, a choice without its question, an unknown or unused precondition and a Node pin below a line's `node_min`. Answers `yes / no / later` live in `modules:` of `organization.yml` and `employee.yml`; a required line cannot be «no» and waits «later» 7 days at most. The pinned Node is 24.22.3: context-mode 2.2.1 needs 24.15 or newer, so a new server got it without context-mode.
+
 ## 0.4.38
 
 - «Мой Telegram»: `raw_call` (tool `tg_account_raw_call`) runs any Telegram method by name over the owner's own connection, for what the ordinary actions don't cover; the session stays inside the service. Owner's personal connection open to every chat (the installation's own session), from the owner's own conversation only (the installation's scripts included): a method may answer about chats it does not name, so per-chat rights cannot be kept for it. Reading methods go freely unless some chat is closed for reading; a method that changes something needs write in every chat it names, must name one, and is journaled. Sign-in/out, sessions and authorizations, account deletion, password/phone/e-mail changes, key and token export, takeout, push devices and money are refused. Chats are named by numeric id or "me", never as ready-made input peers. The answer is JSON (binary fields as their length, 512 KB at most); FLOOD_WAIT as for every action.

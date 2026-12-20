@@ -42,11 +42,22 @@
 #   pinned   false — версия не закреплена (пакеты системы): сводка показывает факт, расхождением не считает;
 #   where    где стоит: <data> — данные BB, <runtime> — среда BB, ~ — домашняя папка учётки, <workspace> — папка установки;
 #   max_age_hours  для backup — старше этого копия считается несвежей.
+#
+# Полнота установки (С134, update-architecture §13; проверяет тот же тест выпуска):
+#   class    required — ставится всегда для видов из installs, «не делаем» нельзя, «позже» — до 7 дней с причиной;
+#            choice — один вопрос при создании установки: делаем / не делаем / позже до даты;
+#            dependency — своего вопроса нет, нужна строкам из needed_by;
+#   question, recommended  у choice — вопрос опросника человеческими словами и рекомендованный ответ;
+#   needed_by  у dependency — строки, которым она нужна;
+#   preconditions  имена из preconditions.yml: что нужно до установки строки и кто это выполняет;
+#   node_min  наименьший Node для строки (у npm — engines закреплённой версии); не выше version строки node.
+# Ответы установки — раздел modules: в employee.yml (или organization.yml для всей организации), docs/tools.md.
 # Описание формата и уровней — docs/tools.md; центр обновлений — docs/updates.md.
 
 tools:
   telegram-projects:
     what: Мост Telegram — чат и группы, поиск по истории переписки, отправка
+    class: required
     scope: account
     where: <data>/plugins/telegram-projects
     latest: bb-plugin
@@ -62,6 +73,7 @@ tools:
 
   personal-assistant:
     what: Плагин платформы — ведение поручений (task-tracking), делегирование, замок гостевых тредов
+    class: required
     scope: account
     where: <data>/plugins/personal-assistant
     latest: bb-plugin
@@ -76,6 +88,7 @@ tools:
 
   knowledge-base:
     what: Личная база знаний
+    class: required
     scope: account
     where: <data>/plugins/knowledge-base
     latest: bb-plugin
@@ -90,6 +103,7 @@ tools:
 
   thread-cleanup:
     what: Уборка законченных подтредов в архив раз в сутки, без хода модели; поручение — только закрытое
+    class: required
     scope: account
     where: <data>/plugins/thread-cleanup
     latest: bb-plugin
@@ -104,6 +118,8 @@ tools:
 
   image-gen:
     what: Генерация и правка картинок при любой модели агента; рисует Codex
+    class: required
+    preconditions: [model-login]
     scope: account
     where: <data>/plugins/image-gen
     latest: bb-plugin
@@ -121,6 +137,7 @@ tools:
 
   design-studio:
     what: Навык design-studio — одна точка входа для дизайн-задач (сайт, интерфейс, презентация, картинки, моушн) с 15 закреплёнными сторонними навыками внутри
+    class: required
     scope: account
     where: <data>/plugins/design-studio
     latest: bb-plugin
@@ -138,6 +155,8 @@ tools:
 
   context-mode:
     what: Большие выводы команд остаются вне контекста агента; Codex и Claude Code
+    class: required
+    preconditions: [node-version]
     scope: account
     where: <runtime>/node/lib/node_modules/context-mode
     latest: npm:context-mode
@@ -148,11 +167,13 @@ tools:
     kind: npm
     package: context-mode
     version: 2.2.1
+    node_min: 24.15.0   # engines пакета этой версии (npm view context-mode@2.2.1 engines)
     agents: [codex, claude-code]
     installs: [assistant, employee, agents]
 
   agent-compat:
     what: Навык совместимости правил — AGENTS.md главный, CLAUDE.md одной строкой @AGENTS.md
+    class: required
     scope: account
     where: ~/.agents/skills/agent-compat
     latest: git-tags:https://github.com/ainurminibaev/bb-config.git#shared-guides/
@@ -169,6 +190,10 @@ tools:
 
   agent-mail:
     what: Своя почта агента — завести ящик через API почтового сервиса и читать письма с кодами
+    class: choice
+    question: Своя почта агента — регистрации на сайтах и коды подтверждения (нужен ключ почтового сервиса)?
+    recommended: true
+    preconditions: [agentmail-key]
     scope: account
     where: <data>/plugins/personal-assistant
     latest: platform
@@ -186,6 +211,7 @@ tools:
 
   claude-md-guard:
     what: Хук Claude Code — в CLAUDE.md только импорт @AGENTS.md, правила идут в AGENTS.md
+    class: required
     scope: account
     where: ~/.claude/settings.json
     latest: git-tags:https://github.com/ainurminibaev/bb-config.git
@@ -201,6 +227,8 @@ tools:
 
   browser:
     what: Браузер агента — открывать страницы, читать, нажимать, заполнять формы, снимки (штатный BB)
+    class: required
+    preconditions: [resources]
     scope: account
     where: <data>/plugins/browser-automation/host-data/runtime/chrome
     latest: bb-updates:bb-app
@@ -229,6 +257,8 @@ tools:
 
   web-reading-browsers:
     what: Чтение публичных страниц — Scrapling и Obscura (обычная и stealth), команда vallis-web
+    class: required
+    preconditions: [user-manager]
     scope: account
     where: ~/.local/share/vallis/web-reading
     latest: platform
@@ -249,6 +279,8 @@ tools:
 
   persistent-browser:
     what: Свой браузер агента со входами — профиль на диске, запуск на задачу, сам закрывается в простое (С133)
+    class: required
+    preconditions: [user-manager]
     kind: cli
     scope: account
     where: ~/.local/bin/vallis-browser
@@ -265,6 +297,7 @@ tools:
 
   secrets-store:
     what: Хранилище доступов — пароли, ключи и входы агента, свои и выданные; значения не печатаются (С37)
+    class: required
     scope: account
     where: ~/.local/bin/vallis-secret
     latest: platform
@@ -294,6 +327,10 @@ tools:
 
   google-workspace:
     what: Google Drive, документы и таблицы своего Google-аккаунта агента (С51)
+    class: choice
+    question: Почта, календарь и диск Google — свой Google-аккаунт агента?
+    recommended: false
+    preconditions: [google-account]
     scope: account
     where: .mcp.json, .codex/config.toml
     latest: pypi:workspace-mcp
@@ -320,6 +357,7 @@ tools:
 
   commitments:
     what: Поручения и договорённости людей из групп — список и ежедневная сводка, только чтение переписки (С91, С92) — vallis-commitments
+    class: required
     scope: account
     where: ~/.local/bin/vallis-commitments
     latest: platform
@@ -335,6 +373,8 @@ tools:
 
   speech:
     what: Расшифровка речи каскадом — выбор исполнителя, русская и татарская модели, Codex; одна служба на сервер
+    class: required
+    preconditions: [root, resources]
     scope: server
     where: /opt/bb-speech
     latest: platform
@@ -352,6 +392,8 @@ tools:
 
   pdf:
     what: PDF с общим оформлением платформы, чтение PDF (pdftotext) и картинки HTML-карточек (схема разбора голосового) — vallis-pdf
+    class: required
+    preconditions: [root, python-pdf]
     scope: server
     where: /opt/vallis-pdf
     latest: platform
@@ -368,6 +410,8 @@ tools:
 
   decide:
     what: Быстрое решение — выбор из списка, да/нет, оценка за секунды (реакции моста и др.); одна служба на сервер, провайдер в самой службе
+    class: required
+    preconditions: [root, openai-key, egress]
     scope: server
     where: /opt/bb-decide
     latest: platform
@@ -384,6 +428,10 @@ tools:
     installs: [assistant, employee, agents]
   telegram-integration:
     what: Интеграция «Мой Telegram» — личный и общий аккаунт Telegram с QR-входом и правами по чатам (С128)
+    class: choice
+    question: «Мой Telegram» — агент работает с личным или общим аккаунтом Telegram (QR-вход, права по чатам)?
+    recommended: false
+    preconditions: [https-address, tg-app-keys]
     scope: server
     where: /opt/vallis-integrations/telegram-releases    # выпуски службы; /usr/local/bin/vallis-tg-status
     latest: platform
@@ -401,6 +449,10 @@ tools:
 
   private-history:
     what: Закрытая история Telegram владельца для помощника — служба personal-agent-history (telegram-account/PRIVATE-HISTORY.md)
+    class: choice
+    question: Закрытая история Telegram владельца для помощника?
+    recommended: false
+    preconditions: [root]
     kind: service
     default: false
     installs: [assistant]
@@ -420,6 +472,8 @@ tools:
 
   bb-app:
     what: Сам BB — сервер, лаунчер и встроенные плагины (browser-automation, provider-codex, connect и др.)
+    class: required
+    preconditions: [node-version, egress]
     kind: bb
     scope: account
     installs: [assistant, employee, agents]
@@ -433,6 +487,8 @@ tools:
 
   codex-cli:
     what: Codex CLI агента
+    class: required
+    preconditions: [model-login, egress]
     kind: agent-cli
     scope: account
     installs: [assistant, employee, agents]
@@ -446,6 +502,10 @@ tools:
 
   claude-code:
     what: Claude Code — второй агент помощника
+    class: choice
+    question: Второй агент — Claude Code (нужна своя подписка Claude)?
+    recommended: false
+    preconditions: [model-login]
     kind: agent-cli
     scope: account
     installs: [assistant]
@@ -460,10 +520,13 @@ tools:
 
   node:
     what: Node.js — среда BB и CLI
+    class: required
     kind: runtime
     scope: account
     installs: [assistant, employee, agents]
     where: <runtime>/node
+    # Закреплённая версия = NODE_VERSION по умолчанию в deploy/server-setup.sh; не ниже node_min всех строк (проверка выпуска)
+    version: 24.22.3
     latest: github-release:nodejs/node
     probe: command:node --version
     names: [node, npm, npx, corepack]
@@ -473,6 +536,8 @@ tools:
 
   uv:
     what: uv и uvx — запуск MCP на Python (Google Workspace)
+    class: dependency
+    needed_by: [google-workspace]
     kind: runtime
     scope: account
     installs: [assistant, employee]
@@ -487,6 +552,7 @@ tools:
 
   gh:
     what: GitHub CLI агента
+    class: required
     kind: runtime
     scope: account
     installs: [assistant, employee]
@@ -500,6 +566,10 @@ tools:
 
   employee-gh:
     what: Вход агента в GitHub через приложение организации — employee-gh (deploy/github-app.md)
+    class: choice
+    question: Свой вход агента в GitHub через приложение организации?
+    recommended: false
+    preconditions: [gh-app]
     kind: cli
     path: deploy/employee-gh
     default: false
@@ -514,6 +584,10 @@ tools:
 
   google-connect:
     what: Подключение Google-таблиц агента (mcp-google-sheets) — google-connect
+    class: choice
+    question: Google-таблицы — агент читает и правит таблицы своим Google-аккаунтом?
+    recommended: false
+    preconditions: [google-account]
     kind: cli
     path: deploy/google/google-connect
     default: false
@@ -528,6 +602,8 @@ tools:
 
   tool-catalog:
     what: Каталог инструментов — найти, описать и вызвать инструмент любого хоста BB
+    class: required
+    preconditions: [catalog-key]
     kind: plugin
     source: git:ssh://git@github.com/ainurminibaev/bb-tool-catalog.git@semver:^0.4.0
     login: ключ на чтение этого репозитория на сервере (deploy key, без записи; репозиторий закрытый — решение 19.12)
@@ -542,6 +618,7 @@ tools:
 
   project-command:
     what: Команды агентов под своими учётками — подтреды, расписания, свои чаты и проекты (BB агентов)
+    class: required
     kind: plugin
     source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:^0.4.0
     subdirectory: plugins/project-command
@@ -556,6 +633,7 @@ tools:
 
   guest-thread-guard:
     what: Хук замка гостевых тредов и гостевая политика Codex (vallis_guest_platform) — ставит setup.py
+    class: required
     kind: config
     installs: [assistant, employee]
     names: [vallis_guest_platform, guest-thread-guard]
@@ -569,6 +647,7 @@ tools:
 
   organization-description:
     what: Копия описания организации у установки (organization.yml, роль и правила сотрудника)
+    class: required
     kind: description
     scope: account
     installs: [employee]
@@ -581,6 +660,8 @@ tools:
 
   backup:
     what: Резервная копия установки по расписанию с проверкой
+    class: required
+    preconditions: [backup-target]
     kind: backup
     scope: account
     installs: [assistant, employee]
@@ -594,6 +675,8 @@ tools:
 
   telegram-bot-api:
     what: Локальный сервер Telegram Bot API (Docker) — большие файлы и быстрые ответы моста
+    class: required
+    preconditions: [root, tg-app-keys, egress]
     kind: container
     scope: server
     installs: [assistant, employee]
@@ -607,6 +690,8 @@ tools:
 
   docker:
     what: Docker — для локального сервера Telegram Bot API
+    class: required
+    preconditions: [root]
     kind: apt
     scope: server
     installs: [assistant, employee]
@@ -620,6 +705,8 @@ tools:
 
   base-packages:
     what: Пакеты системы, которые ставит server-setup.sh (git, python3, bubblewrap, nftables, ffmpeg и др.)
+    class: required
+    preconditions: [root]
     kind: apt
     scope: server
     installs: [assistant, employee, agents]
@@ -633,6 +720,8 @@ tools:
 
   bb-isolation:
     what: Защита сетевых портов служб BB на общем сервере (nftables) — deploy/bb-isolation.sh, bb-service-shell.conf
+    class: required
+    preconditions: [root, cgroup2]
     kind: service
     check_commands: [/usr/sbin/nft]
     installs: [assistant, employee, agents]
@@ -646,6 +735,8 @@ tools:
 
   bb-agents:
     what: BB агентов, вход и замки (bb-agents, bb-agents-login, bb-agents-firewall) — deploy/agents
+    class: required
+    preconditions: [root, cgroup2]
     kind: service
     check_units: [bb-agents-login.timer, bb-agents-firewall.service]
     units: [bb-agents.service, bb-agents-login.service, bb-agents-login.path]
@@ -661,6 +752,8 @@ tools:
 
   updates-executor:
     what: Исполнитель обновлений — сверка, отчёты установок и сервера, профили /etc/vallis/updates (С131, С134)
+    class: required
+    preconditions: [root]
     kind: service
     check_units: [vallis-updates.timer]
     units: [vallis-updates.service]
@@ -676,6 +769,7 @@ tools:
 
   updates-mailbox:
     what: Ящик организации — приём отчётов, список установок, политика (центр обновлений; не на установках)
+    class: required
     kind: service
     check_units: [vallis-updates-mailbox.service]
     units: [vallis-updates-daily.service, vallis-updates-daily.timer]
@@ -690,6 +784,8 @@ tools:
 
   google-sheets:
     what: Google-таблицы агента (MCP mcp-google-sheets) — подключает google-connect
+    class: dependency
+    needed_by: [google-connect]
     kind: config
     default: false
     installs: [employee]

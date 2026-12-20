@@ -18,7 +18,7 @@ USER_NAME=${1:?user}; PORT=${2:?port}; BB_VERSION=${3:-latest}; AGENT=${4:-@open
 }
 DEPLOY_DIR=$(dirname -- "${BASH_SOURCE[0]}")
 BB_ISOLATION=$DEPLOY_DIR/bb-isolation.sh
-NODE_VERSION=${NODE_VERSION:-24.11.1}
+NODE_VERSION=${NODE_VERSION:-24.22.3}
 HOME_DIR=/var/lib/$USER_NAME
 RUNTIME=$HOME_DIR/runtime
 DATA=$HOME_DIR/.bb-$USER_NAME

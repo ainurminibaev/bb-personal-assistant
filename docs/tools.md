@@ -62,6 +62,15 @@ an install script, an executable of `deploy/`, a service unit or a program put i
 line names — the release is refused, with the reason. A platform plugin from a folder (`path:`) or pinned to an exact
 tag is refused too: BB does not update either. The update center that reads these fields — `docs/updates.md`.
 
+**Every line says whether it must be there (С134).** `class: required` — installed for every kind in `installs`,
+never answered «no»; `class: choice` — asked once when an installation is created (`question`, `recommended`);
+`class: dependency` — no question of its own, it follows the lines in `needed_by`. `preconditions` names what a line
+needs before it is installed and who provides it, from the catalog `preconditions.yml` (a key, a server property,
+root, the version of another line, and where a default value already lies). `node_min` is the lowest Node a line runs
+on (for an npm line — the `engines` of its pinned version). The release check refuses a line without a class, a choice
+without its question, an unknown or unused precondition, and a Node pin (`version` of the line `node` and
+`NODE_VERSION` of `deploy/server-setup.sh`, which must agree) lower than any `node_min`.
+
 `tools.py check-config [--workspace DIR] [--json]` reads the installation's settings with this version and says what
 it would refuse, changing nothing; a field this version does not know is a warning, not a refusal (the installer goes
 on). `tools.py check-form --form FILE` does the same from the settings form of an update report (names only).
@@ -84,15 +93,28 @@ secrets:                              # the credentials store (С37): names and 
     TASKS_TOKEN: {what: ключ трекера задач, to: [support]}    # or to: all
     AGENTMAIL_API_KEY: {what: ключ почтового сервиса, to: all}
 
-# employees/<name>/employee.yml — the same two sections, for this employee only
+modules:                              # answers of the questionnaire for the whole organization (С134)
+  agent-mail: no
+
+# employees/<name>/employee.yml — the same sections, for this employee only
 tools:
   add: [image-gen]                    # an employee's line wins over the organization's exclusion
+modules:                              # an employee's answer wins over the organization's
+  agent-mail: {answer: yes}
+  google-workspace: {answer: later, until: 2027-01-15, why: аккаунт агента заведут после праздников}
+  telegram-bot-api: {answer: later, at: 2026-12-20, until: 2026-12-27, why: ждём ключи приложения Telegram}
 mcp:
   crm: {url: https://crm.example.com/mcp, token_env: CRM_TOKEN}
 secrets:
   keys:
     CRM_TOKEN: {what: ключ CRM}
 ```
+
+**Answers.** `modules:` holds `yes`, `no` or `later` per line of the list (the short form `name: yes` is the same as
+`{answer: yes}`). `later` needs `until` (a date) and `why`; it leaves the line out until that date, then the line is
+asked again. A required line cannot be `no`; it may wait `later` at most 7 days after `at`, the date of the answer. A
+dependency needs no answer. An old `tools.exclude` of a required line is still honoured, with a note to write it as
+`later`. Unknown names refuse, as in `tools.add`.
 
 **Keys.** A described key's value lives in the account's store (`vallis-secret`, see `deploy/secrets-store.md`).
 An organization key is made by the administrator for the named employees' public keys

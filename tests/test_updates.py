@@ -61,7 +61,7 @@ class ModuleWithoutLine(unittest.TestCase):
         shutil.copytree(ROOT / "deploy", self.root / "deploy", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(ROOT / "plugins", self.root / "plugins",
                         ignore=shutil.ignore_patterns("node_modules", "__pycache__"))
-        for name in ("setup.py", "tools.py"):
+        for name in ("setup.py", "tools.py", "preconditions.yml"):
             shutil.copy(ROOT / name, self.root / name)
         module = self.root / "deploy" / "test-module"
         module.mkdir()
@@ -77,7 +77,7 @@ class ModuleWithoutLine(unittest.TestCase):
             "what": "тестовый модуль", "kind": "service", "installs": ["employee"], "scope": "server",
             "where": "/usr/local/bin/vallis-test", "latest": "platform", "probe": "service",
             "check_commands": ["/usr/local/bin/vallis-test"], "update": "script:deploy/test-module/install.sh",
-            "rollback": "none", "approval": "admin"}})
+            "rollback": "none", "approval": "admin", "class": "required", "preconditions": ["root"]}})
         self.assertEqual(components.static_check(self.root, with_line), [])
 
     def test_a_plugin_folder_without_line_is_refused(self):
@@ -85,6 +85,117 @@ class ModuleWithoutLine(unittest.TestCase):
         (self.root / "plugins" / "new-plugin" / "package.json").write_text("{}")
         self.assertIn(components.missing_line("плагин new-plugin", "plugins/new-plugin"),
                       components.static_check(self.root, REGISTRY))
+
+
+class Completeness(unittest.TestCase):
+    """С134 §13: a line says whether it is required, chosen or a dependency, and what it needs before installing."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        (self.root / "deploy").mkdir()
+        shutil.copy(ROOT / "deploy" / "server-setup.sh", self.root / "deploy" / "server-setup.sh")
+        shutil.copy(ROOT / "preconditions.yml", self.root / "preconditions.yml")
+
+    def problems(self, registry):
+        return components.completeness_check(registry, self.root)
+
+    def test_every_line_has_a_class_and_the_list_is_consistent(self):
+        for name, tool in REGISTRY.items():
+            self.assertIn(tool.get("class"), components.CLASSES, name)
+        self.assertEqual(self.problems(REGISTRY), [])
+        self.assertEqual(REGISTRY["telegram-bot-api"]["class"], "required")  # owner, 20.12: always
+        self.assertEqual(REGISTRY["decide"]["class"], "required")  # quick reactions — decision 20.12
+        self.assertEqual(REGISTRY["agent-mail"]["class"], "choice")
+
+    def test_a_line_without_class_or_question_is_refused(self):
+        bare = dict(REGISTRY["agent-mail"])
+        del bare["class"]
+        self.assertTrue(any("class" in p for p in components.check_line("agent-mail", bare)))
+        chosen = dict(REGISTRY["agent-mail"])
+        del chosen["question"]
+        self.assertTrue(any("вопрос опросника" in p for p in components.check_line("agent-mail", chosen)))
+        off = dict(REGISTRY["decide"], default=False)
+        self.assertTrue(any("обязательная строка" in p for p in components.check_line("decide", off)))
+
+    def test_unknown_and_unused_preconditions_are_refused(self):
+        registry = dict(REGISTRY, decide=dict(REGISTRY["decide"], preconditions=["root", "openai-token"]))
+        found = self.problems(registry)
+        self.assertIn("tools.yml decide: предусловие openai-token не описано в preconditions.yml", found)
+        self.assertTrue(any(p.startswith("preconditions.yml openai-key: ни одна строка") for p in found))
+
+    def test_node_below_what_a_line_needs_is_refused(self):
+        # The case of 20.12: context-mode 2.2.1 needs Node 24.15.0, the platform pinned 24.11.1.
+        old = dict(REGISTRY, node=dict(REGISTRY["node"], version="24.11.1"))
+        setup = self.root / "deploy" / "server-setup.sh"
+        setup.write_text(setup.read_text().replace(REGISTRY["node"]["version"], "24.11.1"))
+        found = self.problems(old)
+        self.assertTrue(any(p.startswith("tools.yml context-mode: нужен Node не ниже 24.15.0, а платформа закрепляет "
+                                         "24.11.1") for p in found), found)
+        self.assertEqual(self.problems(REGISTRY)[:1], ["tools.yml node: version " + REGISTRY["node"]["version"]
+                                                       + ", а deploy/server-setup.sh ставит 24.11.1 — закреплённая "
+                                                       "версия должна быть одна"])
+
+    def test_an_npm_line_names_its_node(self):
+        bare = dict(REGISTRY["context-mode"])
+        del bare["node_min"]
+        self.assertTrue(any("node_min" in p for p in components.check_line("context-mode", bare)))
+
+
+class Questionnaire(unittest.TestCase):
+    """С134 §13.4: answers yes / no / later in modules: decide what an installation gets."""
+    import datetime
+    TODAY = datetime.date(2026, 12, 20)
+
+    def select(self, modules, organization=None, tools_section=None):
+        employee = {"modules": modules}
+        if tools_section:
+            employee["tools"] = tools_section
+        return tools.select(REGISTRY, "employee", organization or {}, employee, today=self.TODAY)
+
+    def test_answers_decide_choice_lines(self):
+        decisions, problems = self.select({"agent-mail": False, "google-connect": "yes"})
+        self.assertEqual([p for p in problems if not isinstance(p, tools.Notice)], [])
+        self.assertFalse(decisions["agent-mail"][0])
+        self.assertTrue(decisions["google-connect"][0])
+        self.assertTrue(decisions["google-sheets"][0])  # a dependency follows the line that needs it
+        decisions, _ = self.select({})
+        self.assertFalse(decisions["google-sheets"][0])
+
+    def test_required_cannot_be_no_and_waits_seven_days_at_most(self):
+        import datetime
+        _, problems = self.select({"telegram-bot-api": "no"})
+        self.assertIn("employee.yml modules.telegram-bot-api: a required module cannot be «no»; write later with "
+                      "until and why", problems)
+        later = {"answer": "later", "at": datetime.date(2026, 12, 20), "until": datetime.date(2026, 12, 27),
+                 "why": "ждём ключи приложения Telegram"}
+        decisions, problems = self.select({"telegram-bot-api": later})
+        self.assertEqual([p for p in problems if not isinstance(p, tools.Notice)], [])
+        self.assertEqual(decisions["telegram-bot-api"],
+                         (False, "employee", "later until 2026-12-27: ждём ключи приложения Telegram"))
+        _, problems = self.select({"telegram-bot-api": dict(later, until=datetime.date(2027, 1, 5))})
+        self.assertIn("employee.yml modules.telegram-bot-api: a required module waits 7 days at most", problems)
+        _, problems = self.select({"telegram-bot-api": dict(later, why="")})
+        self.assertTrue(any("later needs until" in p for p in problems))
+
+    def test_a_passed_later_is_asked_again(self):
+        import datetime
+        later = {"answer": "later", "until": datetime.date(2026, 12, 1), "why": "аккаунт после праздников"}
+        decisions, problems = self.select({"google-workspace": later})
+        self.assertTrue(any(isinstance(p, tools.Notice) and "asked again" in p for p in problems))
+        self.assertEqual(decisions["google-workspace"][1], "platform")
+
+    def test_the_employee_answer_wins_and_unknown_is_refused(self):
+        decisions, _ = self.select({"agent-mail": "yes"}, organization={"modules": {"agent-mail": "no"}})
+        self.assertEqual(decisions["agent-mail"][:2], (True, "employee"))
+        _, problems = self.select({"no-such-module": "yes"})
+        self.assertIn("employee.yml modules.no-such-module: no-such-module is not in the platform list (tools.yml)",
+                      problems)
+
+    def test_an_old_exclusion_of_a_required_line_is_said_aloud(self):
+        decisions, problems = self.select({}, tools_section={"exclude": ["pdf"]})
+        self.assertFalse(decisions["pdf"][0])
+        self.assertTrue(any(isinstance(p, tools.Notice) and "pdf is a required module" in p for p in problems))
 
 
 class Inventory(unittest.TestCase):

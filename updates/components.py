@@ -28,6 +28,12 @@ INSTALL_SCRIPTS = ("deploy/**/install.sh", "deploy/**/install.py", "deploy/serve
 UNIT = re.compile(r"\b((?:bb|vallis)-[a-z0-9-]+@?\.(?:service|socket|timer|path))(?![\w-])")
 PLACED = re.compile(r"(/usr/local/bin/[A-Za-z0-9_.-]+|/opt/[A-Za-z0-9_.-]+)")
 HOW_TO_FIX = "добавьте строку или отметьте как личное в components-local.yml"
+# С134, update-architecture §13: every line is required, chosen once per installation, or a dependency of others.
+CLASSES = ("required", "choice", "dependency")
+PRECONDITIONS = PACKAGE / "preconditions.yml"
+WHO = ("installer", "platform", "server-admin", "organization-admin", "owner")
+VERSION = re.compile(r"\d+(\.\d+){0,2}$")
+NODE_PIN = re.compile(r"^NODE_VERSION=\$\{NODE_VERSION:-([0-9.]+)\}", re.M)
 
 
 def load(path=None):
@@ -89,6 +95,103 @@ def check_line(name, tool, root=PACKAGE):
             bad("version", "— закреплённая строка без версии")
     if tool.get("kind") == "backup" and not isinstance(tool.get("max_age_hours"), (int, float)):
         bad("max_age_hours", "— для резервной копии нужна свежесть в часах")
+    problems += check_class(name, tool)
+    return problems
+
+
+def check_class(name, tool):
+    """Problems of the completeness fields (С134): class, its question or dependants, preconditions, node_min."""
+    problems = []
+    def bad(field, text):
+        problems.append(f"tools.yml {name}: {field} {text}")
+    kind = tool.get("class")
+    if kind not in CLASSES:
+        bad("class", f"должно быть одно из {', '.join(CLASSES)} — обязательный, по выбору или зависимость")
+    if kind == "choice":
+        if not str(tool.get("question") or "").strip():
+            bad("question", "— у строки по выбору нужен вопрос опросника")
+        if not isinstance(tool.get("recommended"), bool):
+            bad("recommended", "— у строки по выбору нужен рекомендованный ответ: true или false")
+        if tool.get("core"):
+            bad("class", "— основа установки (core) не может быть по выбору")
+    elif "question" in tool or "recommended" in tool:
+        bad("question", "— вопрос и рекомендация только у строки по выбору")
+    if kind == "dependency":
+        needed = tool.get("needed_by")
+        if not (isinstance(needed, list) and needed):
+            bad("needed_by", "— у зависимости нужен список строк, которым она нужна")
+    elif "needed_by" in tool:
+        bad("needed_by", "— только у зависимости")
+    if kind == "required" and tool.get("default", True) is False:
+        bad("default", "— обязательная строка не может быть выключена по умолчанию")
+    pre = tool.get("preconditions", [])
+    if not (isinstance(pre, list) and all(isinstance(p, str) for p in pre)):
+        bad("preconditions", "— список имён из preconditions.yml")
+    if "node_min" in tool and not VERSION.match(str(tool["node_min"])):
+        bad("node_min", "— версия вида 24.15.0")
+    if tool.get("kind") == "npm" and "node_min" not in tool:
+        bad("node_min", "— у пакета npm нужна наименьшая версия Node (engines пакета закреплённой версии)")
+    if tool.get("node_min") and "node-version" not in (pre if isinstance(pre, list) else []):
+        bad("preconditions", "— строка с node_min называет предусловие node-version")
+    return problems
+
+
+def _version(text):
+    return tuple(int(x) for x in str(text).split("."))
+
+
+def load_preconditions(path=None):
+    """The catalog of preconditions: {name: {what, check, who, default_from, states}}; no file — empty."""
+    import yaml
+    path = Path(path or PRECONDITIONS)
+    if not path.is_file():
+        return {}
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("preconditions") or {}
+
+
+def completeness_check(registry, root=PACKAGE, catalog=None):
+    """The release check of С134 across lines: known preconditions, dependants, the pinned Node against node_min."""
+    root = Path(root)
+    catalog = load_preconditions(root / "preconditions.yml") if catalog is None else catalog
+    problems = []
+    for name, entry in catalog.items():
+        if not isinstance(entry, dict):
+            problems.append(f"preconditions.yml {name}: нужны what, check и who")
+            continue
+        for field in ("what", "check", "who"):
+            if not str(entry.get(field) or "").strip():
+                problems.append(f"preconditions.yml {name}: нет {field}")
+        if entry.get("who") and entry["who"] not in WHO:
+            problems.append(f"preconditions.yml {name}: who должно быть одно из {', '.join(WHO)}")
+    used = set()
+    for name, tool in registry.items():
+        pre = tool.get("preconditions") or []
+        for item in pre if isinstance(pre, list) else []:
+            used.add(item)
+            if item not in catalog:
+                problems.append(f"tools.yml {name}: предусловие {item} не описано в preconditions.yml")
+        for other in tool.get("needed_by") or [] if isinstance(tool.get("needed_by"), list) else []:
+            if other not in registry:
+                problems.append(f"tools.yml {name}: needed_by {other} — такой строки нет")
+            elif registry[other].get("class") == "required" and tool.get("class") == "dependency":
+                problems.append(f"tools.yml {name}: нужна обязательной строке {other} — значит, сама обязательная")
+    for name in sorted(set(catalog) - used):
+        problems.append(f"preconditions.yml {name}: ни одна строка его не называет — уберите или назовите в строке")
+    node = registry.get("node") or {}
+    pinned = str(node.get("version") or "")
+    if not VERSION.match(pinned):
+        problems.append("tools.yml node: version — закреплённая версия Node (как NODE_VERSION в deploy/server-setup.sh)")
+        return problems
+    setup = root / "deploy" / "server-setup.sh"
+    found = NODE_PIN.search(setup.read_text(encoding="utf-8")) if setup.is_file() else None
+    if found and found.group(1) != pinned:
+        problems.append(f"tools.yml node: version {pinned}, а deploy/server-setup.sh ставит {found.group(1)} — "
+                        "закреплённая версия должна быть одна")
+    for name, tool in registry.items():
+        need = str(tool.get("node_min") or "")
+        if VERSION.match(need) and _version(pinned) < _version(need):
+            problems.append(f"tools.yml {name}: нужен Node не ниже {need}, а платформа закрепляет {pinned} — "
+                            "поднимите version строки node и NODE_VERSION в deploy/server-setup.sh")
     return problems
 
 
@@ -125,6 +228,7 @@ def static_check(root=PACKAGE, registry=None):
     problems = []
     for name, tool in registry.items():
         problems += check_line(name, tool, root)
+    problems += completeness_check(registry, root)
     named = _named_files(registry)
     subdirs = {str(t.get("subdirectory", "")).rstrip("/") for t in registry.values()}
     for folder in sorted((root / "plugins").glob("*/")):

@@ -1,0 +1,111 @@
+# Предусловия строк списка (tools.yml, поле preconditions; С134, update-architecture §13.3).
+#
+# Предусловие — то, что установщик сам сделать не может или не должен: ключ, доступ, свойство сервера, версия другой
+# строки. Установщик проверяет предусловия ожидаемого состава до любых изменений и при невыполненном отказывает с
+# перечнем: строка, предусловие, что не так, кто выполняет.
+#
+# Поля:
+#   what          что это, человеческими словами;
+#   check         как проверить, только чтение (команда или описание пробы);
+#   who           кто выполняет: installer — сам установщик; platform — выпуск платформы; server-admin — администратор
+#                 сервера; organization-admin — администратор организации; owner — владелец установки;
+#   default_from  где лежит значение по умолчанию организации или платформы: установщик предлагает его, а не просит ввести
+#                 заново. Сами значения никогда не печатаются; совпадение сверяется по хэшу.
+#   states        различимые состояния отказа, если их больше одного (например, «нет ключа» и «нет бюджета»).
+#
+# Проверка выпуска (updates/components.py) отказывает: строке с неизвестным предусловием, предусловию без what, check
+# или who, предусловию, которое ни одна строка не называет.
+
+preconditions:
+  root:
+    what: права администратора сервера — для строк уровня сервера
+    check: установщик запущен от root или разрешён sudo -n на сценарии deploy/ этих строк
+    who: server-admin
+
+  node-version:
+    what: Node не ниже node_min всех ожидаемых строк (context-mode и др.)
+    check: node --version из среды BB учётки против наибольшего node_min
+    who: platform
+    # закреплённая версия — version строки node и NODE_VERSION в deploy/server-setup.sh; их согласованность и
+    # node_min всех строк проверяет выпуск, а не установка
+
+  user-manager:
+    what: пользовательский systemd (linger) у учётки — для чтения страниц и своего браузера агента
+    check: loginctl show-user <учётка> -p Linger → Linger=yes; systemctl --user -M <учётка>@ is-system-running
+    who: installer
+    # выполняет сам установщик при правах root: sudo python3 setup.py tools prepare-browser-user --account <учётка>
+
+  cgroup2:
+    what: cgroup v2 и nftables — для изоляции BB по портам
+    check: stat -fc %T /sys/fs/cgroup → cgroup2fs; nft --version
+    who: server-admin
+
+  model-login:
+    what: свой вход в модель (Codex или Claude) у учётки установки — С114
+    check: codex login status под учёткой (Claude — claude auth status); один аккаунт не делится между установками
+    who: owner
+
+  tg-app-keys:
+    what: TELEGRAM_API_ID и TELEGRAM_API_HASH приложения Telegram — для местного Bot API и «Моего Telegram»
+    check: ключи есть в закрытом файле сервера (root, 600); после установки getMe через местный Bot API → ok:true
+    who: organization-admin
+    default_from: приложение Telegram организации — один закрытый файл telegram-app.env на сервере, где оно уже
+      заведено; переносится трубой без промежуточной копии (cat <файл> | ssh <сервер> 'umask 077; cat > <tmp>'),
+      затем deploy/telegram-local.sh install --credentials <tmp>, временный файл удаляется
+
+  openai-key:
+    what: ключ OpenAI службы decide (или собственный вход службы)
+    check: vallis-decide под учёткой-потребителем отвечает choice; deploy/decide/install.sh status → installed
+    who: organization-admin
+    default_from: ключ службы decide на сервере организации, где она уже стоит (/var/lib/bb-decide/openai.key, 600) —
+      ssh <сервер> 'sudo cat /var/lib/bb-decide/openai.key' | sudo deploy/decide/install.sh --openai-key-from -
+    states:
+      no-key: ключа нет — нужен ключ
+      quota: ключ есть, ответ 429 rate_limit_exceeded — исчерпан бюджет организации, нужен не ключ, а пополнение
+
+  agentmail-key:
+    what: ключ почтового сервиса для своей почты агента
+    check: AGENTMAIL_API_KEY есть в хранилище доступов (vallis-secret), пробный список ящиков отвечает
+    who: organization-admin
+
+  catalog-key:
+    what: ключ на чтение закрытого репозитория каталога инструментов (deploy key, без записи)
+    check: git ls-remote репозитория каталога под учёткой BB
+    who: organization-admin
+
+  egress:
+    what: выход в сеть к Telegram, OpenAI, GitHub, npm и Docker Hub (С132); где они закрыты — через прокси сервера
+    check: пробный запрос из учётки к каждому адресу; через прокси — curl -x <прокси> https://api.telegram.org → 302
+    who: server-admin
+    default_from: прокси сервера — закрытый файл /etc/vallis-proxy/<имя>.env (root, 600); BB и decide берут из него
+      HTTPS_PROXY, HTTP_PROXY и NO_PROXY=127.0.0.1,localhost,::1, местный Bot API — PROXY_URL
+
+  https-address:
+    what: внешний HTTPS-адрес сервера — для «Моего Telegram»
+    check: адрес отвечает с действующим сертификатом
+    who: server-admin
+
+  backup-target:
+    what: куда класть резервные копии и ключ их шифрования
+    check: цель доступна на запись, пробная копия читается обратно
+    who: organization-admin
+
+  google-account:
+    what: свой Google-аккаунт агента
+    check: вход проверяет google-connect (или навык google-workspace)
+    who: organization-admin
+
+  gh-app:
+    what: приложение GitHub организации для входа агентов
+    check: employee-gh видит установку приложения в организации
+    who: organization-admin
+
+  resources:
+    what: память и диск для тяжёлых служб (модели речи, браузеры)
+    check: свободная память и диск сервера не ниже порога строки
+    who: server-admin
+
+  python-pdf:
+    what: CPython, для которого у службы PDF закреплены колёса (сейчас 3.12)
+    check: python3 --version сервера; после установки vallis-pdf --check под учёткой BB → PDF, чтение PDF, схема true
+    who: platform

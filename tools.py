@@ -80,12 +80,87 @@ def _names(section, key):
     return [str(v) for v in (value if isinstance(value, list) else [value])]
 
 
-def select(registry, kind, organization=None, employee=None):
+LATER_REQUIRED_DAYS = 7  # С134: a required line may wait «later» this long, with a reason
+
+
+def _answer_of(value):
+    """yes / no / later from an answer as written (YAML reads a bare yes and no as true and false)."""
+    if value is True or value == "yes":
+        return "yes"
+    if value is False or value == "no":
+        return "no"
+    return "later" if value == "later" else None
+
+
+def module_answers(registry, organization=None, employee=None, today=None):
+    """The answers of the questionnaire (С134, update-architecture §13.4), the modules: section of organization.yml
+    (the whole organization) and employee.yml (this installation, wins). Returns ({name: (answer, level, until, why)},
+    problems). An answer «later» whose date has passed is no answer: the line is asked again."""
+    import datetime
+    today = today or datetime.date.today()
+    known = set(registry)
+    try:  # the installer's registry leaves out the described-only lines, they are answered too (the local Bot API)
+        known |= set(load(REGISTRY, described=True))
+    except (SystemExit, OSError):
+        pass
+    answers, problems = {}, []
+    for label, level, section in (("organization.yml", "organization", (organization or {}).get("modules")),
+                                  ("employee.yml", "employee", (employee or {}).get("modules"))):
+        if section is None:
+            continue
+        if not isinstance(section, dict):
+            problems.append(f"{label} modules: expected one answer per module")
+            continue
+        for name, entry in section.items():
+            name, entry = str(name), entry if isinstance(entry, dict) else {"answer": entry}
+            where = f"{label} modules.{name}"
+            if name not in known:
+                problems.append(f"{where}: {name} is not in the platform list (tools.yml)")
+                continue
+            tool = registry.get(name) or {}
+            answer = _answer_of(entry.get("answer"))
+            for key in sorted(set(entry) - {"answer", "until", "why", "by", "at"}):
+                problems.append(Notice(f"{where}.{key}: unknown field, not used"))
+            if answer is None:
+                problems.append(f"{where}: answer is yes, no or later")
+                continue
+            if tool.get("class") == "dependency":
+                problems.append(Notice(f"{where}: a dependency of {', '.join(tool.get('needed_by') or [])} "
+                                       "needs no answer, it follows them"))
+                continue
+            until, why = entry.get("until"), str(entry.get("why") or "").strip()
+            if answer == "no" and (tool.get("class") == "required" or tool.get("core")):
+                problems.append(f"{where}: a required module cannot be «no»; write later with until and why")
+                continue
+            if answer == "later":
+                if not isinstance(until, datetime.date) or not why:
+                    problems.append(f"{where}: later needs until (a date, YYYY-MM-DD) and why")
+                    continue
+                if tool.get("core"):
+                    problems.append(f"{where}: the base of the installation cannot wait")
+                    continue
+                if tool.get("class") == "required":
+                    at = entry.get("at")
+                    if not isinstance(at, datetime.date):
+                        problems.append(f"{where}: a required module waits from at (the date of the answer)")
+                        continue
+                    if (until - at).days > LATER_REQUIRED_DAYS:
+                        problems.append(f"{where}: a required module waits {LATER_REQUIRED_DAYS} days at most")
+                        continue
+                if until < today:
+                    problems.append(Notice(f"{where}: later until {until} has passed — the module is asked again"))
+                    answers.pop(name, None)
+                    continue
+            answers[name] = (answer, level, until, why)
+    return answers, problems
+
+
+def select(registry, kind, organization=None, employee=None, today=None):
     """Decide every line of the list for this installation.
 
     Returns (decisions, problems): decisions[name] = (selected, level, reason)."""
     organization, employee = organization or {}, employee or {}
-    problems = []
+    answers, problems = module_answers(registry, organization, employee, today)
     org, own = organization.get("tools") or {}, employee.get("tools") or {}
     for label, section in (("organization.yml", org), ("employee.yml", own)):
         if not isinstance(section, dict):
@@ -107,11 +182,17 @@ def select(registry, kind, organization=None, employee=None):
             continue
         default = tool.get("default", True)
         by_default = kind in default if isinstance(default, list) else bool(default)
+        answer = answers.get(name)
         if tool.get("core"):
             for label, section in (("organization.yml", org), ("employee.yml", own)):
                 if name in _names(section, "exclude"):
                     problems.append(f"{label} tools.exclude: {name} is the base of the installation and stays")
             decisions[name] = (True, "platform", "")
+        elif answer:
+            what, level, until, why = answer
+            decisions[name] = ((True, level, "") if what == "yes" else
+                               (False, level, f"later until {until}: {why}") if what == "later" else
+                               (False, level, f"answered no in modules{': ' + why if why else ''}"))
         elif name in _names(own, "exclude"):
             decisions[name] = (False, "employee", "excluded in employee.yml")
         elif name in _names(own, "add"):
@@ -124,6 +205,18 @@ def select(registry, kind, organization=None, employee=None):
             decisions[name] = (True, "platform", "")
         else:
             decisions[name] = (False, "platform", "not included by default; add it in tools.add")
+    for name, (on, level, reason) in decisions.items():
+        if not on and registry[name].get("class") == "required" and reason.startswith("excluded in"):
+            # Excluded before the questionnaire: still honoured, but said aloud (С134 — a required module waits «later»).
+            problems.append(Notice(f"tools.exclude: {name} is a required module; write modules: later with until and "
+                                   "why — the installer will refuse a silent exclusion"))
+    # A dependency nobody decided about follows the lines that need it (only those of this list).
+    for name, tool in registry.items():
+        needed = [n for n in tool.get("needed_by") or [] if n in decisions]
+        if tool.get("class") == "dependency" and needed and decisions[name][1] == "platform" \
+                and kind in (tool.get("installs") or []):
+            on = any(decisions[n][0] for n in needed)
+            decisions[name] = (on, "platform", "" if on else f"needed only by {', '.join(needed)}")
     return decisions, problems
 
 
