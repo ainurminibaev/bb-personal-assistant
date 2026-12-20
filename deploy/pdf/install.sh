@@ -45,8 +45,10 @@ fi
 [[ $seconds =~ ^[0-9]+$ ]] || { echo "seconds: a number" >&2; exit 64; }
 case "$delivery" in photo-then-pdf|documents) ;; *) echo "delivery: photo-then-pdf or documents" >&2; exit 64;; esac
 [ "$(uname -m)" = x86_64 ] || { echo "the pinned builds are for Linux x86-64 only" >&2; exit 1; }
-[ "$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')" = 3.12 ] \
-  || { echo "the pinned wheels are for CPython 3.12" >&2; exit 1; }
+case "$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')" in
+  3.12|3.14) ;;   # the pinned wheels: Ubuntu 24.04 and 26.04
+  *) echo "the pinned wheels are for CPython 3.12 and 3.14" >&2; exit 1;;
+esac
 work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 fail() { echo "$*" >&2; exit 1; }
 fetch() { curl -fsSL --retry 2 -o "$2" "$1" || fail "download of $1 failed"; }
