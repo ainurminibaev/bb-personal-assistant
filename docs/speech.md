@@ -23,11 +23,31 @@ An explicit language bypasses language ID. `--lang tt|ar` goes straight to the m
 installed. Telegram uses `--lang auto` and the default bot source. The `voice-to-text` log records the mode and
 route, plus the language-ID result or error and elapsed time when a bot request uses language ID.
 
+## Long recordings
+
+The BB core gives a voice transcription 70 seconds (BB 0.52); the BB microphone accepts up to 25 MB, about 26 minutes
+of Chrome's 128 kbit/s Opus. The service fits long recordings into that:
+
+- **Codex.** The cloud refuses a recording of ~30 minutes as a whole (HTTP 500) and takes 8 minutes in ~10 s. A
+  recording longer than `SPEECH_CODEX_WHOLE_MAX_SEC` (600) is cut without re-encoding into pieces of about
+  `SPEECH_CODEX_PIECE_SEC` (300), at the quietest moment near each boundary while that search stays within
+  `SPEECH_QUIET_BUDGET_SEC` (3), and the pieces go in parallel (`SPEECH_CODEX_PARALLEL`, 4): 25–29 minutes in ~20 s.
+  If a piece fails, the whole recording goes to the local models. An access key past its expiry is not used: the
+  audio is not sent and the log says `codex login expired`.
+- **Local models.** The audio is decoded once into 16-bit samples (30 minutes = 58 MB) and turned into float
+  one ~22-second chunk at a time; language ID decodes only the first 20 seconds. The Russian model uses 3 threads
+  on a server with 4+ cores. On a busy 4-core server this is ~15× real time: 8 minutes in ~40 s fit the BB limit,
+  25 minutes (~2.5 minutes of work) do not.
+- **A retry never starts over.** The same audio sent again while it is being recognised joins the running job; a
+  finished result stays in the model's memory for `RESULT_TTL_SEC` (15 minutes, only while the process lives,
+  never on disk). If BB gave up on a long recording, «Retry» in the composer gets the text as soon as the first
+  attempt finishes, or at once.
+
 ## Profiles
 
 | Profile | Model | Disk | Memory while working |
 |---|---|---|---|
-| `ru` (default) | GigaAM v3 e2e CTC (Sber, MIT), ONNX int8 + language ID VoxLingua107 (SpeechBrain, Apache-2.0) | ~0.5 GB | up to 0.8 GB |
+| `ru` (default) | GigaAM v3 e2e CTC (Sber, MIT), ONNX int8 + language ID VoxLingua107 (SpeechBrain, Apache-2.0) | ~0.5 GB | up to 0.8 GB (limit 1.2 GB) |
 | `multi` | omniASR CTC 300M v2 (Apache-2.0), int8 — Tatar, English, Arabic and others | ~1.6 GB | up to 1.5 GB |
 
 Models start on the first request (systemd socket on loopback) and exit when idle (Russian after 10 minutes,

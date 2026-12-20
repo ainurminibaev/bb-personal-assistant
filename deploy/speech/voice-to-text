@@ -16,15 +16,20 @@ Codex login: the caller's own ($CODEX_HOME/auth.json, else ~/.codex/auth.json); 
 Codex cloud = the dictation endpoint of Codex Desktop, undocumented; audio goes to OpenAI.
 """
 import argparse
+import array
+import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 CONFIG = os.environ.get("SPEECH_CONFIG", "/etc/bb-speech/speech.env")
 CODEX_URL = os.environ.get("CODEX_TRANSCRIBE_URL", "https://chatgpt.com/backend-api/transcribe")
@@ -38,6 +43,13 @@ TURKIC_LANGS = {"az", "ba", "kk", "tk", "tr", "tt", "uz"}
 CODEX_TRY = float(os.environ.get("SPEECH_CODEX_TRY_SEC", "30"))       # one attempt
 CODEX_PAUSE = float(os.environ.get("SPEECH_CODEX_PAUSE_SEC", "1.5"))   # before the one retry
 CODEX_BUDGET = float(os.environ.get("SPEECH_CODEX_BUDGET_SEC", "45"))  # the whole Codex step
+# The Codex cloud refuses a long recording as a whole (29 min: HTTP 500), 8 min pass in ~9 s. Longer than
+# CODEX_WHOLE_MAX_SEC goes in pieces of about CODEX_PIECE_SEC, cut without re-encoding at the quietest moment near
+# each boundary, sent in parallel; the texts are joined in order.
+CODEX_WHOLE_MAX = float(os.environ.get("SPEECH_CODEX_WHOLE_MAX_SEC", "600"))
+CODEX_PIECE = float(os.environ.get("SPEECH_CODEX_PIECE_SEC", "300"))
+CODEX_PARALLEL = int(os.environ.get("SPEECH_CODEX_PARALLEL", "4"))
+QUIET_BUDGET = float(os.environ.get("SPEECH_QUIET_BUDGET_SEC", "3"))     # looking for pauses to cut at
 T0 = time.monotonic()
 
 
@@ -81,6 +93,7 @@ def log(msg):
 # Telegram keeps voice notes as file_N.oga. The name sent is normalized; the file itself is not touched.
 SEND_AS = {".oga": ".ogg", ".opus": ".ogg"}
 ATTEMPTS = [0]   # Codex attempts of this run, for the log line
+PIECES = [1]     # pieces the recording was sent to Codex in
 
 
 def post(url, field, path, headers=None, timeout=600):
@@ -109,25 +122,129 @@ def codex_auth():
     return os.environ.get("CODEX_AUTH_FILE", os.path.join(home, "auth.json"))
 
 
+def expired(access_token):
+    """The access key's own expiry (JWT exp) has passed; an unreadable key counts as valid and is simply tried."""
+    try:
+        part = access_token.split(".")[1]
+        return time.time() >= float(json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))["exp"])
+    except Exception:
+        return False
+
+
 def codex(path):
     try:
         with open(codex_auth()) as f:
             tok = json.load(f)["tokens"]
     except Exception:
         raise Fail("no codex login")
+    if expired(tok.get("access_token", "")):
+        raise Fail("codex login expired")    # nobody refreshed it: the audio is not sent, local models answer
     h = {"Authorization": f"Bearer {tok['access_token']}", "originator": "Codex Desktop",
          "User-Agent": "Codex Desktop (bb-speech voice-to-text)"}
     if tok.get("account_id"):
         h["ChatGPT-Account-Id"] = tok["account_id"]
-    # One retry after a short pause on a server error or a broken connection; the whole Codex step stays bounded,
-    # so a person never waits minutes before the local models answer.
     deadline = time.monotonic() + CODEX_BUDGET
+    # below 12 kbit/s nothing is longer than CODEX_WHOLE_MAX: a short voice note does not even look at its length
+    seconds = duration(path) if os.path.getsize(path) > CODEX_WHOLE_MAX * 1500 else None
+    if seconds is None or seconds <= CODEX_WHOLE_MAX:
+        return codex_send(path, h, deadline)
+    tmp = tempfile.mkdtemp(prefix="voice-to-text-")
+    try:
+        pieces = split(path, seconds, tmp)
+        if not pieces:
+            return codex_send(path, h, deadline)
+        PIECES[0] = len(pieces)
+        pool = ThreadPoolExecutor(max_workers=max(1, CODEX_PARALLEL))
+        try:
+            futures = [pool.submit(codex_send, piece, h, deadline) for piece in pieces]
+            for future in as_completed(futures):           # the first failed piece ends the Codex step at once
+                e = future.exception()
+                if e is not None:
+                    i = futures.index(future) + 1
+                    raise Fail(f"piece {i}/{len(pieces)}: {e}", getattr(e, "status", None))
+            texts = [future.result() for future in futures]
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return " ".join(t for t in texts if t)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def ffmpeg(*args, timeout=60):
+    return subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *args],
+                          capture_output=True, timeout=timeout)
+
+
+def duration(path):
+    """Seconds of audio: from the header, else from the last packet (browser recordings carry no duration);
+    None when ffprobe is missing or cannot read the file."""
+    def probe(*args):
+        p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", *args, "-of", "csv=p=0", path],
+                           capture_output=True, timeout=30)
+        return [x.strip(",") for x in p.stdout.decode(errors="replace").split() if x.strip(",")] if p.returncode == 0 else []
+    try:
+        for args in (["-show_entries", "format=duration"], ["-show_entries", "packet=pts_time"]):
+            values = [float(x) for x in probe(*args) if re.fullmatch(r"[0-9.]+", x)]
+            if values and values[-1] > 0:
+                return values[-1]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def quiet_point(path, t, half=4.0):
+    """The quietest 200 ms around second t (decoded window of 2*half seconds at 8 kHz); t itself if unreadable."""
+    start = max(0.0, t - half)
+    try:
+        p = ffmpeg("-ss", f"{start:.3f}", "-i", path, "-t", f"{2 * half:.3f}", "-map", "0:a:0", "-ac", "1",
+                   "-ar", "8000", "-f", "s16le", "pipe:1", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return t
+    if p.returncode != 0 or len(p.stdout) < 3200:
+        return t
+    samples = array.array("h")
+    samples.frombytes(p.stdout[: len(p.stdout) // 2 * 2])
+    frame, span = 160, 10                                  # 20 ms frames, 200 ms window
+    energy = [sum(v * v for v in samples[i:i + frame]) for i in range(0, len(samples) - frame + 1, frame)]
+    if len(energy) <= span:
+        return t
+    windows = [sum(energy[i:i + span]) for i in range(len(energy) - span + 1)]
+    best = min(range(len(windows)), key=windows.__getitem__)
+    return start + (best + span / 2) * frame / 8000
+
+
+def split(path, seconds, tmp):
+    """Pieces of about CODEX_PIECE seconds in one pass, packets copied as they are (no re-encoding, no overlap);
+    [] if ffmpeg cannot cut this file — then it is sent whole."""
+    n = max(2, round(seconds / CODEX_PIECE))            # pieces of 0.75-1.5 x CODEX_PIECE (8 min pass whole)
+    # Looking for a pause costs ~0.2 s with an index and ~2 s without one (a browser recording is read from the
+    # start for every look): past QUIET_BUDGET the remaining cuts stay at their planned time.
+    cuts, started = [], time.monotonic()
+    for i in range(1, n):
+        t = seconds * i / n
+        cuts.append(quiet_point(path, t) if time.monotonic() - started < QUIET_BUDGET else t)
+    ext = os.path.splitext(path)[1].lower()
+    ext = SEND_AS.get(ext, ext) or ".ogg"
+    try:
+        p = ffmpeg("-i", path, "-map", "0:a:0", "-c", "copy", "-f", "segment", "-reset_timestamps", "1",
+                   "-segment_times", ",".join(f"{c:.3f}" for c in cuts), os.path.join(tmp, f"piece%02d{ext}"))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pieces = sorted(os.path.join(tmp, f) for f in os.listdir(tmp))
+    if p.returncode != 0 or len(pieces) < 2 or not all(os.path.getsize(f) for f in pieces):
+        return []
+    return pieces
+
+
+def codex_send(path, h, deadline):
+    """One file to the Codex cloud. One retry after a short pause on a server error or a broken connection; the
+    whole Codex step stays bounded, so a person never waits minutes before the local models answer."""
     attempt = 0
     while True:
         attempt += 1
         try:
             raw, _ = post(CODEX_URL, "file", path, h, timeout=max(5, min(CODEX_TRY, deadline - time.monotonic())))
-            ATTEMPTS[0] = attempt
+            ATTEMPTS[0] = max(ATTEMPTS[0], attempt)
             break
         except Fail as e:
             if attempt >= 2 or not e.retryable or deadline - time.monotonic() < CODEX_PAUSE + 5:
@@ -247,7 +364,8 @@ def run(conf, path, lang, lid_fields):
         return text, f"route=multi reason='codex returned Latin Turkic' {info}"
     else:
         reason = "ok"
-    return text, f"route=codex reason={reason} attempts={ATTEMPTS[0]} codex={time.monotonic() - t:.1f}s"
+    pieces = f"pieces={PIECES[0]} " if PIECES[0] > 1 else ""
+    return text, f"route=codex reason={reason} attempts={ATTEMPTS[0]} {pieces}codex={time.monotonic() - t:.1f}s"
 
 
 def main(argv):
@@ -280,4 +398,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    code = main(sys.argv[1:])
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)     # Codex pieces still in flight after a failed one must not hold the caller until their timeout

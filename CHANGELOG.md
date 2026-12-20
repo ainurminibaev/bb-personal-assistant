@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Speech service: long voice notes from the BB microphone (up to 25 MB, ~26 min) within BB's 70-second limit. The router
+  sends a recording longer than 10 minutes to the Codex cloud in ~5-minute pieces in parallel (the cloud refuses
+  ~30 minutes as a whole): 29 minutes in ~20 s. An expired Codex access key is not used. The Russian model decodes
+  once into 16-bit samples, language ID reads only the first 20 s, 3 threads on 4+ cores, memory limit 1.2 GB
+  (25 min peaked at 0.6 GB; before, the 1 GB limit was hit and decoding slowed down tenfold): 8 min locally in ~40 s
+  instead of ~90 s. The same audio sent again joins the running recognition or gets the finished text from memory
+  (15 min), so a retry after a BB timeout never starts over.
+
 ## 0.4.35
 
 - «Мой Telegram» under Telegram's limits (an account with hundreds of chats): a FLOOD_WAIT stops only the kind of request Telegram limited; a wait up to 60 s is waited out once and the request goes again (as Telethon itself did), a longer one is refused at once. One dialog list per account (10 minutes) serves chat search, chats known only by id and the reactions pass; while Telegram asks to wait, the previous list is given. The reactions pass paces its requests, stops after 10 minutes and says so, and does not load the list a second time.

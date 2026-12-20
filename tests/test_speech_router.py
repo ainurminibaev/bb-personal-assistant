@@ -4,6 +4,7 @@ Fake Codex and local models run on loopback; the router is run as a program, lik
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,9 @@ class Fake:
                 m = __import__("re").search(rb'filename="([^"]+)"', raw)
                 fake.names.append(m.group(1).decode() if m else None)
                 route = fake.routes.get(path, (404, "no"))
-                status, body = route.pop(0) if isinstance(route, list) else route
+                status, body, *delay = route.pop(0) if isinstance(route, list) else route
+                if delay:
+                    __import__("time").sleep(delay[0])
                 self.send_response(status)
                 self.end_headers()
                 self.wfile.write(body.encode())
@@ -71,13 +74,14 @@ class RouterTest(unittest.TestCase):
         return f
 
     def run_router(self, codex=None, ru=None, multi=None, order="codex-first", profiles="ru,multi", lang=None,
-                   login=True, source=None):
+                   login=True, source=None, extra_env=None):
         env = {**os.environ, "SPEECH_CONFIG": "/nonexistent", "SPEECH_CODEX_PAUSE_SEC": "0.1", "SPEECH_ORDER": order, "SPEECH_PROFILES": profiles,
                "SPEECH_LANG": "ru", "CODEX_HOME": str(self.codex_home if login else Path(self.tmp.name) / "none"),
                "CODEX_TRANSCRIBE_URL": (codex.url + "/transcribe") if codex else "http://127.0.0.1:9/transcribe",
                "SPEECH_RU_URL": ru.url if ru else "http://127.0.0.1:9", "SPEECH_MULTI_URL": multi.url if multi else "http://127.0.0.1:9"}
         env.pop("CODEX_AUTH_FILE", None)
         env["SPEECH_RU_MIN"] = "0.60"
+        env.update(extra_env or {})
         args = [sys.executable, str(ROUTER), str(self.audio)] + (["--lang", lang] if lang else [])
         if source is not None:
             args.extend(["--source", source])
@@ -231,6 +235,75 @@ class RouterTest(unittest.TestCase):
         rc, out, err = self.run_router(None, ru, multi, login=False)
         self.assertEqual((rc, out), (0, "привет"))
         self.assertIn("no codex login", err)
+
+    def test_expired_codex_login_goes_local_without_sending_audio(self):
+        import base64
+        exp = base64.urlsafe_b64encode(json.dumps({"exp": 1}).encode()).decode().rstrip("=")
+        (self.codex_home / "auth.json").write_text(json.dumps({"tokens": {"access_token": f"h.{exp}.s"}}))
+        codex = self.fake({"/transcribe": (200, json.dumps({"text": "из облака"}))})
+        ru, multi = self.models()
+        rc, out, err = self.run_router(codex, ru, multi, source="bb")
+        self.assertEqual((rc, out), (0, "привет"))
+        self.assertIn("codex login expired", err)
+        self.assertEqual(codex.calls, [])
+
+    def test_unexpired_codex_login_is_used(self):
+        import base64
+        exp = base64.urlsafe_b64encode(json.dumps({"exp": 4102444800}).encode()).decode().rstrip("=")
+        (self.codex_home / "auth.json").write_text(json.dumps({"tokens": {"access_token": f"h.{exp}.s"}}))
+        codex = self.fake({"/transcribe": (200, json.dumps({"text": "из облака"}))})
+        ru, multi = self.models()
+        rc, out, _ = self.run_router(codex, ru, multi, source="bb")
+        self.assertEqual((rc, out), (0, "из облака"))
+
+    def long_recording(self, seconds=30):
+        """A real (synthetic) Ogg Opus recording, so the router can measure and cut it."""
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg is needed")
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                        f"sine=frequency=300:duration={seconds}", "-ac", "1", "-c:a", "libopus", "-b:a", "64k",
+                        "-y", str(self.audio)], check=True)
+
+    PIECES = {"SPEECH_CODEX_WHOLE_MAX_SEC": "10", "SPEECH_CODEX_PIECE_SEC": "10", "SPEECH_CODEX_PARALLEL": "1",
+              "SPEECH_QUIET_BUDGET_SEC": "0"}
+
+    def test_long_recording_goes_to_codex_in_pieces_joined_in_order(self):
+        self.long_recording()
+        codex = self.fake({"/transcribe": [(200, json.dumps({"text": t})) for t in ("раз", "два", "три")]})
+        ru, multi = self.models()
+        rc, out, err = self.run_router(codex, ru, multi, source="bb", extra_env=self.PIECES)
+        self.assertEqual((rc, out), (0, "раз два три"))
+        self.assertEqual(codex.names, ["piece00.ogg", "piece01.ogg", "piece02.ogg"])
+        self.assertIn("pieces=3", err)
+        self.assertEqual(ru.calls, [])
+
+    def test_a_failed_piece_sends_the_recording_to_the_local_model(self):
+        self.long_recording()
+        codex = self.fake({"/transcribe": [(200, json.dumps({"text": "раз"})), (429, "limit"), (429, "limit")]})
+        ru, multi = self.models()
+        rc, out, err = self.run_router(codex, ru, multi, source="bb", extra_env=self.PIECES)
+        self.assertEqual((rc, out), (0, "привет"))
+        self.assertIn("piece 2/3: http 429", err)
+        self.assertEqual(ru.calls, ["/detect-language", "/asr"])
+
+    def test_a_failed_piece_does_not_wait_for_a_slow_one(self):
+        self.long_recording()
+        codex = self.fake({"/transcribe": [(200, json.dumps({"text": "поздно"}), 5), (429, "limit"), (429, "limit")]})
+        ru, multi = self.models()
+        started = __import__("time").monotonic()
+        rc, out, err = self.run_router(codex, ru, multi, source="bb",
+                                       extra_env={**self.PIECES, "SPEECH_CODEX_PARALLEL": "3"})
+        self.assertEqual((rc, out), (0, "привет"))
+        self.assertLess(__import__("time").monotonic() - started, 4)
+        self.assertIn("http 429", err)
+
+    def test_short_recording_is_sent_whole(self):
+        self.long_recording(5)
+        codex = self.fake({"/transcribe": (200, json.dumps({"text": "целиком"}))})
+        rc, out, err = self.run_router(codex, source="bb", extra_env=self.PIECES)
+        self.assertEqual((rc, out), (0, "целиком"))
+        self.assertEqual(codex.calls, ["/transcribe"])
+        self.assertNotIn("pieces=", err)
 
     def test_explicit_tatar(self):
         codex = self.fake({"/transcribe": (200, json.dumps({"text": "из облака"}))})

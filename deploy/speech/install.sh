@@ -147,8 +147,9 @@ port_free() {  # the port is free or already ours
   ! ss -ltnH "sport = :$port" | grep -q . || systemctl is-active -q "$unit"
 }
 
-unit_files() {  # unit_files <name> <port> <memory max> <idle seconds> <nice>
-  local name=$1 port=$2 mem=$3 idle=$4 nice=$5
+unit_files() {  # unit_files <name> <port> <memory max> <idle seconds> <nice> [threads]
+  local name=$1 port=$2 mem=$3 idle=$4 nice=$5 threads=${6:-2} quota
+  quota=$([ "$threads" -gt 2 ] && echo "$((threads * 100))%" || echo 150%)
   cat > "$units/bb-speech-$name.socket" <<EOF
 [Unit]
 Description=Speech service: $name model (loopback socket)
@@ -173,8 +174,8 @@ DynamicUser=yes
 ExecStart=$opt/$name/venv/bin/python $opt/$name/server.py
 Environment=MODEL_DIR=$var/models/$name
 Environment=PORT=$port
-Environment=NUM_THREADS=2
-Environment=OMP_NUM_THREADS=2
+Environment=NUM_THREADS=$threads
+Environment=OMP_NUM_THREADS=$threads
 Environment=MALLOC_ARENA_MAX=2
 Environment=IDLE_TIMEOUT_SEC=$idle
 Environment=MAX_AUDIO_SEC=1800
@@ -183,7 +184,7 @@ Environment=HF_HUB_OFFLINE=1
 Environment=TRANSFORMERS_OFFLINE=1
 Environment=PYTHONUNBUFFERED=1
 MemoryMax=$mem
-CPUQuota=150%
+CPUQuota=$quota
 Nice=$nice
 Restart=on-failure
 RestartSec=3
@@ -231,7 +232,9 @@ install_ru() {
   install -m 755 "$here/ru_server.py" "$d/server.py"
   build_ru_models || return 1
   port_free "$ru_port" bb-speech-ru.socket || { need "ru: port $ru_port is busy"; return 1; }
-  unit_files ru "$ru_port" 1000M 600 10
+  # Russian model: 3 threads where there are 4+ cores (8 min of speech in ~35 s instead of ~60 s); Nice keeps the
+  # other services first. Memory: 30 min of audio is held as 16-bit samples, the process peaks at ~0.6 GB.
+  unit_files ru "$ru_port" 1200M 600 10 "$([ "$(nproc)" -ge 4 ] && echo 3 || echo 2)"
 }
 
 install_multi() {

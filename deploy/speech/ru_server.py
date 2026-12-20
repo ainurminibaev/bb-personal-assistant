@@ -7,12 +7,19 @@
     as ru/be/uk), so ru = ru+be+uk; Turkic (tt, ba, kk, ky, uz, az, tk) = tt.
   * Russian ASR — GigaAM v3_e2e_ctc (Sber, MIT) in ONNX int8: punctuation and normalisation built in.
     GigaAM takes <=25 s per pass, so audio is cut at the quietest 200 ms spot into chunks <= CHUNK_SEC.
+Long recordings (up to MAX_AUDIO_SEC, 30 min): audio is decoded once into 16-bit samples and turned into float32 one
+chunk at a time, so a 30-minute voice note stays far below the memory limit; language ID decodes only the first
+LID_SEC seconds. The same audio sent again while it is still being recognised (a caller that timed out and retries)
+joins the running job instead of starting a second one, and a finished result is kept in memory for RESULT_TTL_SEC
+(only while the process lives, never on disk), so the retry gets the text at once.
 Everything that is not Russian (tt, en, ar, …) goes to the multilingual model (bb-speech-multi) — the
 decision is made by the router (voice-to-text).
 
 API:
   POST /detect-language  multipart `audio_file` -> {"language_code", "confidence", "ru", "top", "audio_sec"}
-  POST /asr?language=ru  multipart `audio_file` -> text/plain, or JSON with output=json
+                         (only the first LID_SEC seconds are decoded and analysed; audio_sec = seconds analysed)
+  POST /asr?language=ru  multipart `audio_file` -> text/plain, or JSON with output=json;
+                         header X-Result: new | joined (same audio already running) | cached (finished earlier)
   GET  /health
 systemd socket activation, models loaded on the first request, one inference at a time, process exits after
 IDLE_TIMEOUT_SEC without requests (memory goes back to the OS) — same lifecycle as bb-speech-multi.
@@ -21,6 +28,7 @@ import ctypes
 import email.parser
 import email.policy
 import gc
+import hashlib
 import json
 import os
 import socket
@@ -36,6 +44,8 @@ import numpy as np
 MODEL_DIR = os.environ.get("MODEL_DIR", "/var/lib/bb-speech/models/ru")
 NUM_THREADS = int(os.environ.get("NUM_THREADS", "2"))
 IDLE_TIMEOUT_SEC = float(os.environ.get("IDLE_TIMEOUT_SEC", "600"))
+RESULT_TTL_SEC = float(os.environ.get("RESULT_TTL_SEC", "900"))  # a finished text waits this long for a retry
+RESULT_MAX = int(os.environ.get("RESULT_MAX", "8"))
 CHUNK_SEC = float(os.environ.get("CHUNK_SEC", "22"))
 MIN_CHUNK_SEC = float(os.environ.get("MIN_CHUNK_SEC", "12"))
 LID_SEC = float(os.environ.get("LID_SEC", "20"))           # language from the first N seconds
@@ -133,14 +143,18 @@ def load_models():
         State.loaded.set()
 
 
-def decode_audio(data: bytes) -> np.ndarray:
+def decode_audio(data: bytes, seconds: float = MAX_AUDIO_SEC) -> np.ndarray:
+    """16 kHz mono int16 samples (2 bytes a sample: 30 min = 58 MB); float32 is made per chunk, not for the whole."""
     p = subprocess.run(
         ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-         "-t", str(MAX_AUDIO_SEC), "-ac", "1", "-ar", str(SR), "-f", "s16le", "pipe:1"],
+         "-t", str(min(seconds, MAX_AUDIO_SEC)), "-ac", "1", "-ar", str(SR), "-f", "s16le", "pipe:1"],
         input=data, capture_output=True, timeout=300)
     if p.returncode != 0:
         raise ValueError("ffmpeg failed: " + p.stderr.decode(errors="replace")[-300:])
-    return np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    return np.frombuffer(p.stdout, dtype=np.int16)
+
+def as_float(x: np.ndarray) -> np.ndarray:
+    return x.astype(np.float32) / 32768.0 if x.dtype == np.int16 else x
 
 
 def split_points(x: np.ndarray):
@@ -149,7 +163,7 @@ def split_points(x: np.ndarray):
     hop = SR // 50
     spans, s = [], 0
     while n - s > max_len:
-        seg = x[s + min_len: s + max_len]
+        seg = as_float(x[s + min_len: s + max_len])
         nfr = len(seg) // hop
         energy = (seg[: nfr * hop].reshape(nfr, hop) ** 2).mean(axis=1)
         smooth = np.convolve(energy, np.ones(10) / 10, mode="same")
@@ -162,7 +176,7 @@ def split_points(x: np.ndarray):
 
 
 def detect(x: np.ndarray) -> dict:
-    seg = x[: int(LID_SEC * SR)]
+    seg = as_float(x[: int(LID_SEC * SR)])
     if len(seg) < SR // 2:
         seg = np.pad(seg, (0, SR // 2 - len(seg)))
     logp = State.lid.run(None, {"wav": seg[None].astype(np.float32)})[0][0]
@@ -183,9 +197,9 @@ def transcribe_ru(x: np.ndarray) -> str:
     pieces = []
     blank = State.sp.get_piece_size()
     for a, b in split_points(x):
-        seg = x[a:b]
-        if len(seg) < N_FFT * 2:
+        if b - a < N_FFT * 2:
             continue
+        seg = as_float(x[a:b])
         feats = gigaam_features(seg)
         out = State.gigaam.run(None, {"features": feats,
                                       "feature_lengths": np.array([feats.shape[-1]], dtype=np.int64)})
@@ -198,6 +212,90 @@ def transcribe_ru(x: np.ndarray) -> str:
         if text:
             pieces.append(text)
     return " ".join(pieces)
+
+
+class AudioError(ValueError):
+    """The upload is not audio ffmpeg can read: the caller's fault (400)."""
+
+
+class Job:
+    def __init__(self):
+        self.event = threading.Event()
+        self.result = None
+        self.error = None
+
+
+class Jobs:
+    """One job per (endpoint, audio bytes). A caller that gave up and sent the same audio again waits for the job
+    that is already running; a finished result stays in memory for RESULT_TTL_SEC so a late retry gets it at once.
+    Failures are not kept: the next request tries again."""
+    lock = threading.Lock()
+    running: dict = {}
+    done: dict = {}          # key -> (finished_at, result), oldest first
+
+    @classmethod
+    def run(cls, key, work):
+        with cls.lock:
+            now = time.monotonic()
+            for k in [k for k, (at, _) in cls.done.items() if now - at > RESULT_TTL_SEC]:
+                del cls.done[k]
+            if key in cls.done:
+                return cls.done[key][1], "cached"
+            job = cls.running.get(key)
+            owner = job is None
+            if owner:
+                job = cls.running[key] = Job()
+        if not owner:
+            job.event.wait()
+            if job.error is not None:
+                raise job.error
+            return job.result, "joined"
+        try:
+            job.result = work()
+        except Exception as e:
+            job.error = e
+        finally:
+            with cls.lock:
+                del cls.running[key]
+                if job.error is None and RESULT_TTL_SEC > 0:
+                    cls.done[key] = (time.monotonic(), job.result)
+                    while len(cls.done) > RESULT_MAX:
+                        del cls.done[next(iter(cls.done))]
+            job.event.set()
+        if job.error is not None:
+            raise job.error
+        return job.result, "new"
+
+
+def recognise(path: str, source: list) -> dict:
+    """Decode (language ID: only the first LID_SEC seconds), then one inference at a time. `source` holds the upload
+    and is emptied right after decoding, so the compressed bytes are not kept during inference."""
+    t0 = time.monotonic()
+    try:
+        audio = decode_audio(source.pop(), LID_SEC if path == "/detect-language" else MAX_AUDIO_SEC)
+    except Exception as e:
+        raise AudioError(f"cannot decode audio: {e}")
+    t_wait = time.monotonic()
+    State.loaded.wait()
+    t_loaded = time.monotonic()
+    if State.gigaam is None:
+        raise RuntimeError(f"models not loaded: {State.load_error}")
+    dur = len(audio) / SR
+    with State.infer_lock:
+        t_infer = time.monotonic()
+        out = detect(audio) if path == "/detect-language" else {"text": transcribe_ru(audio)}
+        t_done = time.monotonic()
+        del audio
+        trim_memory()
+    State.served += 1
+    log(f"{path} audio={dur:.1f}s infer={t_done - t_infer:.2f}s queue={t_infer - t_loaded:.1f}s "
+        f"load_wait={t_loaded - t_wait:.1f}s decode={t_wait - t0:.1f}s "
+        + (f"lang={out['language_code']} conf={out['confidence']:.2f} ru={out['ru']:.2f}"
+           if "language_code" in out else ""))
+    out.update(audio_sec=round(dur, 2), infer_sec=round(t_done - t_infer, 2),
+               load_wait=round(t_loaded - t_wait, 2), queue_wait=round(t_infer - t_loaded, 2),
+               model="gigaam-v3-e2e-ctc-int8")
+    return out
 
 
 def parse_upload(content_type: str, body: bytes) -> bytes:
@@ -277,31 +375,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(413 if length > 0 else 400, "bad Content-Length\n")
             body = self.rfile.read(length)
             try:
-                audio = decode_audio(parse_upload(self.headers.get("Content-Type", ""), body))
+                upload = parse_upload(self.headers.get("Content-Type", ""), body)
             except Exception as e:
                 return self._send(400, f"cannot decode audio: {e}\n")
             del body
-            t_wait = time.monotonic()
-            State.loaded.wait()
-            t_loaded = time.monotonic()
-            if State.gigaam is None:
-                return self._send(503, f"models not loaded: {State.load_error}\n")
-            dur = len(audio) / SR
-            with State.infer_lock:
-                t_infer = time.monotonic()
-                out = detect(audio) if url.path == "/detect-language" else {"text": transcribe_ru(audio)}
-                t_done = time.monotonic()
-                del audio
-                trim_memory()
-            State.served += 1
-            log(f"{url.path} audio={dur:.1f}s infer={t_done - t_infer:.2f}s queue={t_infer - t_loaded:.1f}s "
-                f"load_wait={t_loaded - t_wait:.1f}s decode={t_wait - t0:.1f}s "
-                + (f"lang={out['language_code']} conf={out['confidence']:.2f} ru={out['ru']:.2f}"
-                   if "language_code" in out else ""))
-            headers = {"X-Audio-Sec": f"{dur:.2f}", "X-Load-Wait": f"{t_loaded - t_wait:.2f}",
-                       "X-Queue-Wait": f"{t_infer - t_loaded:.2f}", "X-Infer-Sec": f"{t_done - t_infer:.2f}"}
-            out.update(audio_sec=round(dur, 2), infer_sec=round(t_done - t_infer, 2),
-                       load_wait=round(t_loaded - t_wait, 2), model="gigaam-v3-e2e-ctc-int8")
+            key = url.path + ":" + hashlib.sha256(upload).hexdigest()
+            source = [upload]
+            del upload
+            try:
+                out, how = Jobs.run(key, lambda: recognise(url.path, source))
+            except AudioError as e:
+                return self._send(400, f"{e}\n")
+            except RuntimeError as e:
+                return self._send(503, f"{e}\n")
+            finally:
+                source.clear()
+            if how != "new":
+                log(f"{url.path} {how}: the same audio again -> result of the first request after "
+                    f"{time.monotonic() - t0:.1f}s audio={out['audio_sec']:.1f}s")
+            headers = {"X-Audio-Sec": f"{out['audio_sec']:.2f}", "X-Load-Wait": f"{out['load_wait']:.2f}",
+                       "X-Queue-Wait": f"{out['queue_wait']:.2f}", "X-Infer-Sec": f"{out['infer_sec']:.2f}",
+                       "X-Result": how}
             if url.path == "/detect-language" or q.get("output") == "json":
                 return self._send(200, json.dumps(out, ensure_ascii=False), "application/json", headers)
             self._send(200, out["text"] + "\n", headers=headers)
@@ -313,7 +407,6 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         finally:
             self._end()
-
 
 def idle_watch(server):
     while True:
