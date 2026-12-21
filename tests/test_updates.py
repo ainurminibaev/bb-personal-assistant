@@ -476,6 +476,41 @@ class Fleet(unittest.TestCase):
         self.assertIn("отстаёт  ←", detail)
         self.assertIn("plugins: x — вне списка", detail)
 
+    def test_one_mail_key_at_two_installations_is_seen(self):
+        """С134 (21.12): every installation has its own mail organization — one key at two is an exception."""
+        now = 1_800_000_000
+        installs = [{"id": f"i{n}", "name": name, "organization": "org", "ring": "main"}
+                    for n, name in enumerate(("первый", "второй", "третий"))]
+        reports = {}
+        for n, mark in enumerate(("aaaa", "aaaa", "bbbb")):
+            reports[f"i{n}"] = {"installation": {
+                "kind": "installation", "installation": f"i{n}", "release": 1, "ready": {"ok": True, "codes": []},
+                "outside": [], "components": [{"id": "codex-cli", "state": "match"}], "received": now - 60,
+                "keys": {"agent-mail": mark}}}
+        data = summary.build(installs, reports, [], now)
+        rows = {r["name"]: r for r in data["installations"]}
+        self.assertEqual(rows["первый"]["state"], "not-ready")
+        self.assertEqual(rows["первый"]["reason"], "agent-mail: общий ключ с org/второй")
+        self.assertEqual(rows["второй"]["reason"], "agent-mail: общий ключ с org/первый")
+        self.assertEqual(rows["третий"]["state"], "on-release")
+        self.assertIn("общий ключ", summary.text(data))
+
+    def test_the_report_carries_a_mark_of_the_own_key_not_the_key(self):
+        runner = type("R", (), {})()
+        runner.home = Path(tempfile.mkdtemp())
+        runner.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, "secret-value\n", "")
+        registry = {"agent-mail": {"setting": {"env": "AGENTMAIL_API_KEY", "own": True}},
+                    "other": {"setting": {"env": "OTHER_KEY"}}}
+        marks = observe.key_fingerprints(registry, {"agent-mail": True, "other": True}, runner)
+        self.assertEqual(list(marks), ["agent-mail"])
+        self.assertEqual(len(marks["agent-mail"]), 16)
+        self.assertNotIn("secret", marks["agent-mail"])
+        runner.run = lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no such key")
+        (runner.home / ".secrets").mkdir()
+        (runner.home / ".secrets" / "agentmail.key").write_text("AGENTMAIL_API_KEY=secret-value\n")
+        registry["agent-mail"]["setting"]["file"] = "~/.secrets/agentmail.key"
+        self.assertEqual(observe.key_fingerprints(registry, {"agent-mail": True}, runner), marks)
+
 
 class Queue(unittest.TestCase):
     def test_reports_wait_and_go_with_growing_pause(self):

@@ -11,15 +11,33 @@ address for this.
 
 ## The key of the mail service
 
-The platform works with AgentMail (API documentation: https://docs.agentmail.to). The key is a setting of the
-organization or of the owner, never a value in a repository or in a chat:
+The platform works with AgentMail (API documentation: https://docs.agentmail.to). The key belongs to this
+installation (see «Your own organization» below), never a value in a repository or in a chat:
 
 - the credentials store, when `vallis-secret` is installed: `vallis-secret list` shows `AGENTMAIL_API_KEY`;
   call the API through `vallis-secret run AGENTMAIL_API_KEY -- <command>` (secrets-store skill), or
 - the `AGENTMAIL_API_KEY` variable of the environment you run in, or
 - the file `~/.secrets/agentmail.key` of your installation (a closed folder, mode 700, file 600).
 
-No key — say so in one line and ask the owner to add it; do not look for keys anywhere else.
+## Your own organization
+
+Every installation has its own organization of the mail service, with its own key — never a key of another
+installation, of another agent or of the organization's administrator (the owner's decision, 21.12). No key yet —
+register your own organization yourself, without a person:
+
+1. Sign up once: `POST https://api.agentmail.to/v0/agent/sign-up` with `{"username": "<your name>-<purpose>",
+   "source": "vallis-platform"}` (no key needed). The answer has `organization_id`, `inbox_id` and `api_key`; the key is
+   shown only once.
+2. Put the key straight into the store, never on the screen: pipe it to
+   `vallis-secret put AGENTMAIL_API_KEY --stdin --source agent --what "AgentMail: key of my own organization (inbox <address>)"`.
+   Without the store — `~/.secrets/agentmail.key` (folder 700, file 600).
+3. Write the address, `inbox_id` and `organization_id` (not the key) into `~/.secrets/accounts/agentmail.json`.
+4. Check: `vallis-secret run AGENTMAIL_API_KEY -- <a call of GET /v0/inboxes>` lists your inbox.
+
+The address is taken (the answer says so) — add a short suffix to `username`. Without a person's address the inbox
+receives mail (codes, links) but sends only after a person is attached (`POST /v0/agent/human`) — ask the owner
+before giving any person's address. One organization and one mailbox are enough; do not sign up again: a new
+sign-up without a person's address makes another organization, and a lost key cannot be recovered.
 
 ## Create a mailbox and read mail
 

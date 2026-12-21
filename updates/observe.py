@@ -419,6 +419,30 @@ def read_ring(server, ring, state, now):
     return channel, release, history, None
 
 
+def key_fingerprints(registry, decisions, runner):
+    """{line: first 16 hex of sha256 of its key} for the selected lines whose key is the installation's own
+    (`setting.own`: the agent's mailbox, С134 21.12). Never the key itself: the center only compares the marks and
+    shows two installations with one key."""
+    import hashlib
+    marks = {}
+    for name, tool in registry.items():
+        setting = tool.get("setting") or {}
+        if not setting.get("own") or not decisions.get(name):
+            continue
+        env, file, value = setting.get("env"), setting.get("file"), ""
+        if env:
+            done = runner.run("vallis-secret", "run", env, "--", "printenv", env, timeout=30)
+            value = done.stdout.strip() if done.returncode == 0 else ""
+        if not value and file:
+            try:
+                value = (runner.home / file.removeprefix("~/")).read_text(encoding="utf-8").strip().removeprefix(f"{env}=")
+            except OSError:
+                value = ""
+        if value:
+            marks[name] = hashlib.sha256(value.encode()).hexdigest()[:16]
+    return marks
+
+
 def installation_report(profile, server, registry, ring_state, now, local=None, facts=None, form=None, config=None):
     channel, release, history, channel_code = ring_state
     runner = facts.runner if facts else Runner(profile)
@@ -467,6 +491,7 @@ def installation_report(profile, server, registry, ring_state, now, local=None, 
         "outside": [r for r in listed if r["state"] != "listed"],
         "form": form or {}, "config": config or {},
         "errors": facts.errors[:5],
+        "keys": key_fingerprints(registry, decisions, runner),
         "attempt": None,
     }
 

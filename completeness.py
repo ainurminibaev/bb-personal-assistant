@@ -27,7 +27,7 @@ INCOMPLETE = 3                            # exit code of the installer when the 
 # Preconditions a person or the server must meet before the installer may start; the others (a login, a key the
 # agent asks for) are states the installer reports at the end, after putting everything else.
 BEFORE = ("root", "node-version", "user-manager", "cgroup2", "egress", "tg-app-keys", "openai-key",
-          "python-pdf", "https-address", "agentmail-key")
+          "python-pdf", "https-address")
 EGRESS_HOSTS = ("https://api.telegram.org", "https://api.openai.com", "https://github.com", "https://registry.npmjs.org")
 WHO = {"installer": "установщик", "platform": "платформа", "server-admin": "администратор сервера",
        "organization-admin": "администратор организации", "owner": "владелец установки"}

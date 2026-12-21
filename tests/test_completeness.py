@@ -189,8 +189,11 @@ class WorksNotJustStands(unittest.TestCase):
     def test_the_updates_executor_is_found_by_its_command(self):
         self.assertIn("/usr/local/bin/vallis-updates", FULL["updates-executor"]["check_commands"])
 
-    def test_the_agent_mail_key_is_a_precondition_checked_before(self):
-        self.assertIn("agentmail-key", completeness.BEFORE)
+    def test_the_agent_mail_key_is_the_agents_own(self):
+        # the agent registers its own organization after the installation (21.12): not a refusal before it
+        self.assertNotIn("agentmail-key", completeness.BEFORE)
+        self.assertTrue(FULL["agent-mail"]["setting"]["own"])
+        self.assertIn("sign-up", FULL["agent-mail"]["setting"]["how"])
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("AGENTMAIL_API_KEY", None)
             account = MagicMock(home=Path("/nonexistent"), which=lambda p: None)

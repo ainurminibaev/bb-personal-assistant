@@ -956,7 +956,7 @@ def tool_state(name, tool, decision, account, plugins, bb_home, errors, data_dir
         if not stored and not (env and os.environ.get(env)) and not (file and (account.home / file.removeprefix("~/")).is_file()):
             where = " or ".join(x for x in (env and f"the store ({env})", env and f"the {env} variable", file) if x)
             row.update(state="needs_setup", reason=f"no {setting.get('what', 'setting')}: {where}",
-                       action=f"put it into {where} (not into a repository)")
+                       action=setting.get("how") or f"put it into {where} (not into a repository)")
         elif setting.get("probe_url"):
             # С134: a key that is there is not yet a key that works — one harmless call of the service says so
             said = probe_setting(setting, account, stored)

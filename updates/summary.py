@@ -81,6 +81,22 @@ def build(installations, reports, servers, now):
         rows.append({"id": install["id"], "name": install["name"], "organization": install["organization"],
                      "ring": install["ring"], "state": state, "reason": reason, "release": report.get("release"),
                      "platform": report.get("platform")})
+    # С134 (21.12): a key that must be the installation's own (the agent's mailbox) seen at two installations
+    holders = defaultdict(list)
+    for row in rows:
+        report = reports.get(row["id"], {}).get("installation") or {}
+        for line, mark in (report.get("keys") or {}).items():
+            holders[(line, mark)].append(row)
+    for (line, _), shared in holders.items():
+        if len(shared) < 2:
+            continue
+        for row in shared:
+            others = ", ".join(sorted(f"{o['organization']}/{o['name']}" for o in shared if o is not row))
+            note = f"{line}: общий ключ с {others}"
+            if row["state"] in ("on-release", "differs"):
+                row["state"], row["reason"] = "not-ready", note
+            else:
+                row["reason"] = f"{row['reason']}, {note}" if row["reason"] else note
     rings = defaultdict(Counter)
     releases = defaultdict(Counter)
     for row in rows:

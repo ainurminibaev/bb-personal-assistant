@@ -53,6 +53,9 @@ tools:
 - `setting` — what has to be configured after installation (`env` variable or `file` in the installation's closed
   folder); without it the line is `needs_setup`. `probe_url` — one harmless call of the service with the key
   (`Authorization: Bearer`): refused (401/403) → `needs_setup`, budget exhausted (429) or no answer → `error`.
+  `how` — the action shown when the key is missing. `own: true` — the key is the installation's own (agent-mail:
+  its own organization, registered by the agent): the installation report carries a mark of it (sha256, 16 hex,
+  never the key) and the summary of the update center shows one key at two installations.
 
 **«Installed» means it works (С134).** `setup.py completeness`, the installer's last pass and the acceptance take the
 state of every line from `tools status` and count a line as standing only when it is `installed`: a skill whose key
