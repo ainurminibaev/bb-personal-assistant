@@ -165,6 +165,21 @@ class Facts:
         plugin = (self.plugins or {}).get("personal-assistant") or {}
         return plugin.get("version")
 
+    def configured(self, program, names):
+        """A program the installation runs by its full path from the agents' configs (an older installation keeps its
+        own copy off the PATH): the program itself next to any of its names found there, or None."""
+        workspace = Path(self.profile.get("workspace") or "/nonexistent")
+        for settings in (workspace / ".mcp.json", workspace / ".codex" / "config.toml", workspace / ".bb" / "tool-sources.json"):
+            try:
+                text = settings.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            for found in re.findall(r"(/[\w./-]+)", text):
+                path = Path(found)
+                if path.name in names and (path.parent / program).is_file() and os.access(path.parent / program, os.X_OK):
+                    return str(path.parent / program)
+        return None
+
     def probe(self, name, tool):
         """(fact, note): fact is the version, hash or commit that stands, None when it is absent."""
         probe = components.probe_of(tool)
@@ -200,7 +215,7 @@ class Facts:
             return _version(self.runner.run(program, "--version").stdout) or "?", ""
         if probe.startswith("command:"):
             args = probe.removeprefix("command:").split()
-            program = self.runner.which(args[0])
+            program = self.runner.which(args[0]) or self.configured(args[0], tool.get("names") or [args[0]])
             if not program:
                 return None, ""
             done = self.runner.run(program, *args[1:])

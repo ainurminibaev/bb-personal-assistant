@@ -247,6 +247,12 @@ class Probes(unittest.TestCase):
         def bb(self, *args):
             raise RuntimeError("no bb")
 
+        def which(self, program):
+            return None
+
+        def run(self, *args, timeout=None):
+            return subprocess.CompletedProcess(args, 0, "uv 0.9.1\n", "")
+
     def facts(self, workspace):
         from updates import observe
         return observe.Facts({"workspace": str(workspace)}, self.NoBB(), FULL)
@@ -256,6 +262,18 @@ class Probes(unittest.TestCase):
             (Path(root) / ".bb").mkdir()
             (Path(root) / ".bb" / "tool-sources.json").write_text('{"mcpServers": {"google-workspace": {}}}')
             self.assertEqual(self.facts(root).probe("google-workspace", {"probe": "mcp"})[0], "?")
+
+    def test_program_of_the_installation_off_the_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            bin_ = Path(root) / "bin"
+            bin_.mkdir()
+            for program in ("uv", "uvx"):
+                (bin_ / program).write_text("#!/bin/sh\n")
+                (bin_ / program).chmod(0o755)
+            (Path(root) / ".bb").mkdir()
+            (Path(root) / ".bb" / "tool-sources.json").write_text('{"command": "%s/uvx"}' % bin_)
+            fact = self.facts(root).probe("uv", {"probe": "command:uv --version", "names": ["uv", "uvx"]})
+        self.assertEqual(fact[0], "0.9.1")
 
     def test_container_by_its_second_name(self):
         def inspect(args, **kwargs):
