@@ -14,6 +14,7 @@ own tab; the sign-ins are shared by all your conversations and seen by no other 
 |---|---|
 | Open a page (prints the page with `[refs]` of fields, buttons, links) | `vallis-browser open '<URL>'` |
 | Act on the page | `click REF`, `type REF '<text>' [--submit]`, `select REF '<option>'`, `press Enter`, `back`, `snapshot`, `text` |
+| Press what is seen in the text but has no `[ref]` (a block or label that a script makes clickable) | `click --text '<visible text>'` (a part of it, any case; `--exact` — the whole text) |
 | A password or other secret into a field | `vallis-browser fill REF --secret SITE_X_PASSWORD --site <host>` |
 | Sign in (remembered for the site) | `vallis-browser login '<sign-in URL>' --user '<login>' --password-secret SITE_X_PASSWORD` |
 | Done with the site | `vallis-browser close` |

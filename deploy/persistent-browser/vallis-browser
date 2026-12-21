@@ -8,7 +8,7 @@ store (vallis-secret run) straight into the page; the agent and its model never 
 
   vallis-browser open URL            — open a page in this conversation's tab; prints the page with [refs]
   vallis-browser snapshot | text     — the current page again (text: the full text)
-  vallis-browser click REF | type REF TEXT [--submit] | select REF VALUE | press KEY | back | wait [--text T]
+  vallis-browser click REF | click --text T [--exact] | type REF TEXT [--submit] | select REF VALUE | press KEY | back | wait [--text T]
   vallis-browser fill REF --secret NAME --site HOST
                                      — a value from the store into a field, only on the page of HOST
   vallis-browser login [URL] [--site HOST] [--user LOGIN | --user-secret NAME] [--password-secret NAME]
@@ -531,7 +531,9 @@ def client(argv):
     way.add_argument("--exit", action="store_const", const="exit", dest="way",
                      help="through the installation's fallback exit at once (tools.py egress)")
     p("snapshot"); p("text"); p("back")
-    s = p("click"); s.add_argument("ref")
+    s = p("click"); s.add_argument("ref", nargs="?")
+    s.add_argument("--text", help="the visible text of the thing to press, when it has no [ref] in the snapshot")
+    s.add_argument("--exact", action="store_true", help="the whole text, not a part of it")
     s = p("type"); s.add_argument("ref"); s.add_argument("text"); s.add_argument("--submit", action="store_true")
     s = p("select"); s.add_argument("ref"); s.add_argument("value")
     s = p("press"); s.add_argument("key")
@@ -578,7 +580,10 @@ def client(argv):
         show(call({"op": a.cmd, "tab": tab}))
         return 0
     if a.cmd == "click":
-        show(call({"op": "click", "tab": tab, "ref": a.ref}))
+        if bool(a.ref) == bool(a.text):
+            raise Fail("click REF or click --text TEXT")
+        show(call({"op": "click_text", "tab": tab, "text": a.text, "exact": a.exact} if a.text else
+                  {"op": "click", "tab": tab, "ref": a.ref}))
         return 0
     if a.cmd == "type":
         show(call({"op": "type", "tab": tab, "ref": a.ref, "text": a.text, "submit": a.submit}))
@@ -723,6 +728,28 @@ SNAPSHOT_JS = r"""
     out.push({n, tag, type, name: (e.getAttribute('name') || '').slice(0, 40), label, text, value,
               href: tag === 'a' ? (e.getAttribute('href') || '').slice(0, 120) : '',
               checked: (type === 'checkbox' || type === 'radio') ? !!e.checked : null});
+  }
+  // Clickable by a script only (a div or span with a handler: onclick, tabindex or the pointer cursor): the outermost
+  // such element that holds no listed element and has a short text or a label. The pointer cursor is read only on
+  // usual containers and at most on CLICK_SCAN of them, so a heavy page stays fast.
+  // (the cursor is inherited: inside a pointer block too long to list, the next pointer level is tried)
+  const CLICK_SCAN = 4000; let scanned = 0; const tooLong = new Set();
+  const pointer = e => { try { return getComputedStyle(e).cursor === 'pointer'; } catch (_) { return false; } };
+  for (const e of document.querySelectorAll('[onclick],[tabindex]:not([tabindex="-1"]),div,span,li,label,td,i,img,svg')) {
+    if (n >= maxEl) break;
+    if (e.closest('[data-vref]') || e.querySelector('[data-vref]')) continue;
+    const marked = e.hasAttribute('onclick') || (e.hasAttribute('tabindex') && e.getAttribute('tabindex') !== '-1');
+    if (!marked) {
+      if (++scanned > CLICK_SCAN) continue;
+      if (!pointer(e) || (e.parentElement && pointer(e.parentElement) && !tooLong.has(e.parentElement))) continue;
+    }
+    if (!vis(e)) continue;
+    const label = (e.getAttribute('aria-label') || e.getAttribute('title') || e.getAttribute('alt') || '').trim().slice(0, 80);
+    const text = (e.innerText || '').trim().replace(/\s+/g, ' ');
+    if (text.length > 80) { tooLong.add(e); continue; }
+    if (!text && !label) continue;
+    n++; e.setAttribute('data-vref', String(n));
+    out.push({n, tag: 'clickable', type: '', name: '', label, text, value: '', href: '', checked: null});
   }
   // A sign-in form: one visible password field in its form, not a new password (registration, change).
   const shown = [...document.querySelectorAll('input[type=password]')].filter(vis);
@@ -1007,6 +1034,34 @@ class Browser:
         frame = frames[int(m.group(2) or 0)]
         return frame, frame.locator(f'[data-vref="{m.group(1)}"]').first
 
+    async def click_text(self, tab, page, text, exact):
+        """Press the visible thing with this text — also a div or span that only a script makes clickable."""
+        text = text.strip()
+        if not text or len(text) > 200:
+            raise Fail("--text: the visible text of the thing to press, up to 200 characters")
+        found = []
+        for frame in page.frames:
+            if frame.is_detached():
+                continue
+            matches = frame.get_by_text(text, exact=exact)
+            try:
+                count = await matches.count()
+            except Exception:
+                continue
+            for i in range(min(count, 20)):
+                if await matches.nth(i).is_visible():
+                    found.append(matches.nth(i))
+        if not found:
+            raise Fail(f"nothing visible with the text {json.dumps(text, ensure_ascii=False)}: "
+                       "check the spelling in `vallis-browser text`, or drop --exact")
+        await found[0].click(timeout=10000)
+        await self.settle(page)
+        reply = await self.snapshot(tab, page)
+        if len(found) > 1:
+            reply["notes"].append(f"{len(found)} visible matches for the text: the first one was pressed; "
+                                  "a longer text or --exact picks another")
+        return reply
+
     async def login(self, tab, site, url, user, password):
         page = await self.page(tab)
         marks = await self.find_login(page)
@@ -1196,6 +1251,8 @@ class Browser:
             await page.keyboard.press(req["key"])
             await self.settle(page)
             return await self.snapshot(tab, page)
+        if op == "click_text":
+            return await self.click_text(tab, page, str(req.get("text") or ""), bool(req.get("exact")))
         frame, target = self.locate(tab, req.get("ref"))
         if op == "click":
             await target.click(timeout=10000)

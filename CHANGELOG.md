@@ -3,6 +3,10 @@
 ## Unreleased
 
 - The installer started by the BB server also gets the server's address (`BB_SERVER_URL` from `BB_SERVER_PORT`): the server names only its port, and bb went to the default one — on a server shared by several installations that is another installation (refused by its isolation), so the list of tools was not checked again after an update there.
+- The agent's own browser presses what a script makes clickable: the snapshot lists such blocks (a div or span
+  with onclick, tabindex or the pointer cursor, short text) as `clickable` with a `[ref]`, and `vallis-browser click
+  --text '<visible text>'` presses the visible thing with that text (a part of it, any case; `--exact` — the whole
+  text), in any frame; several matches — the first, with a note.
 
 ## 0.4.45
 

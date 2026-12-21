@@ -4,6 +4,7 @@
 
   python3 -I login_site.py [--port 18133]        — serve on 127.0.0.1
   POST /admin/logout-all                          — the site drops every session (from the same machine)
+  GET /about                                      — blocks that only a script makes clickable (no button, no link)
 
 The session cookie has no expiry (a browser-session cookie): the hardest case for keeping a sign-in.
 """
@@ -58,6 +59,19 @@ class Site(BaseHTTPRequestHandler):
             name = html.escape(USERS[who][2])
             return self.reply(200, page("Личный кабинет", f"<p id='who'>Вы вошли как {html.escape(who)} ({name})</p>"
                                         "<form method='post' action='/logout'><button>Выйти</button></form>"))
+        if self.path == "/about":
+            # like a profile block «Обо мне»: a div with a handler added by a script, the pointer cursor and upper case
+            # by CSS; a span with onclick; nothing here is a button or a link
+            return self.reply(200, page("Профиль", "<div id='about' style='cursor:pointer;text-transform:uppercase'>"
+                                        "<span>Рассказать о себе</span></div>"
+                                        "<div style='cursor:pointer'><p>Длинный текст карточки профиля, который не помещается в одну строку списка элементов снимка</p>"
+                                        "<span id='more'>Подробнее</span></div>"
+                                        "<span onclick=\"document.getElementById('out').textContent='Второй блок открыт'\">"
+                                        "Изменить фото</span><p id='out'></p>"
+                                        "<script>document.getElementById('about').addEventListener('click', () => {"
+                                        "document.getElementById('out').textContent = 'Форма «О себе» открыта'; });"
+                                        "document.getElementById('more').addEventListener('click', () => {"
+                                        "document.getElementById('out').textContent = 'Внутренняя кнопка'; });</script>"))
         if self.path == "/login":
             return self.reply(200, page("Вход", "<form method='post' action='/login'>"
                                         "<label>Почта <input type='email' name='email' autocomplete='username'></label>"

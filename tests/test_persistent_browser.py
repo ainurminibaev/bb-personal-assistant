@@ -151,6 +151,22 @@ class PersistentBrowserTest(unittest.TestCase):
         with patch.dict(G, {"cgroup_dir": lambda: Path("/sys/fs/cgroup/user.slice")}), self.assertRaises(CLI["Fail"]):
             CLI["daemon"]()
 
+    def test_click_by_text_or_by_ref_never_both(self):
+        sent = []
+        with Home(), patch.dict(G, {"call": lambda req, start=True: sent.append(req) or {"url": "u"}}):
+            self.assertEqual(CLI["client"](["click", "--text", "Рассказать о себе", "--tab", "t"]), 0)
+            self.assertEqual(CLI["client"](["click", "3", "--tab", "t"]), 0)
+            for bad in (["click"], ["click", "3", "--text", "x"]):
+                with self.assertRaises(CLI["Fail"]):
+                    CLI["client"](bad + ["--tab", "t"])
+        self.assertEqual(sent, [{"op": "click_text", "tab": "t", "text": "Рассказать о себе", "exact": False},
+                                {"op": "click", "tab": "t", "ref": "3"}])
+
+    def test_snapshot_lists_what_only_a_script_makes_clickable(self):
+        js = CLI["SNAPSHOT_JS"]
+        for part in ("[onclick]", "cursor === 'pointer'", "tag: 'clickable'", "CLICK_SCAN"):
+            self.assertIn(part, js)
+
     def test_status_without_a_browser_starts_nothing(self):
         with Home(), patch.dict(G, {"call": lambda req, start=True: None if not start else self.fail("started")}):
             self.assertEqual(CLI["client"](["status"]), 0)
@@ -208,6 +224,23 @@ class LiveBrowserTest(unittest.TestCase):
         code, out = self.cli("open", self.base + "/account")
         self.assertIn("by itself", out)
         self.assertIn("Вы вошли как live@example.org", out)
+
+    def test_blocks_without_a_button_are_listed_and_pressed_by_text(self):
+        self.addCleanup(self.cli, "close")
+        code, out = self.cli("open", self.base + "/about")
+        self.assertEqual(code, 0, out)
+        listed = [l for l in out.splitlines() if " clickable " in l]
+        self.assertTrue(any("РАССКАЗАТЬ О СЕБЕ" in l.upper() for l in listed), out)
+        self.assertTrue(any("Изменить фото" in l for l in listed), out)
+        self.assertTrue(any("Подробнее" in l for l in listed), out)        # inside a pointer block too long to list
+        code, out = self.cli("click", "--text", "рассказать о себе")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Форма «О себе» открыта", out)
+        ref = next(l.split("]")[0].strip(" [") for l in out.splitlines() if "Изменить фото" in l and " clickable " in l)
+        code, out = self.cli("click", ref)
+        self.assertIn("Второй блок открыт", out)
+        code, out = self.cli("click", "--text", "нет такого текста")
+        self.assertNotEqual(code, 0)
 
 
 if __name__ == "__main__":
