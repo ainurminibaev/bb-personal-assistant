@@ -5,14 +5,14 @@ import { randomBytes } from "node:crypto";
  * rights of the conversation that created the subscription; when the other side answered, the subscribed thread gets
  * ONE message — however many messages and files came — and reads them itself with `watch read`.
  *
- * Like the reception of the agents' list: a batch is held until the person goes quiet (or a cap passes), one short
- * signal is sent, the contents are read on demand. Nothing here reads the meaning of a message: only ids, authors and
- * dates. Docs: ai_agents docs/tasks/people-messages.md.
+ * The subscription is the instant channel (owner, 21.12): the person's first message wakes the thread at once — the
+ * service holds the plugin's look (`watch_poll` with `wait_seconds`) and answers on the Telegram event. Then nothing
+ * more is sent until the thread reads with `watch read`, so a person writing five messages in a row gives one notice.
+ * Nothing here reads the meaning of a message: only ids, authors and dates. Docs: ai_agents docs/tasks/people-messages.md.
  */
 
-export const POLL_MS = 30_000;          // one look at each live subscription: a local call, nothing goes to Telegram
-export const QUIET_MS = 25_000;         // a batch closes when the person has written nothing this long…
-export const CAP_MS = 180_000;          // …or this long after its first message, if they keep writing
+export const HOLD_SECONDS = 10;         // the service holds one look this long when nothing is new (its maximum)
+export const POLL_MS = 5_000;           // looks never come more often than this when the service cannot hold them
 export const MAX_LIFE_MS = 86_400_000;      // at most a day (owner, 20.12): then the thread decides whether to wait on
 export const FAILURES_TO_STOP = 20;     // ~10 minutes of reads failing for a reason that may pass
 
@@ -34,6 +34,7 @@ export interface Watch {
   caseId?: string;
   createdAt: number;
   pending: number[];      // the person's messages not announced yet
+  unread?: boolean;       // a notice went and the thread has not read yet: further messages wait for its read
   firstAt?: number;
   lastAt?: number;
   answered: number;       // the person's messages already announced
@@ -60,8 +61,11 @@ export type ReadResult =
 type Target = Pick<Watch, "source" | "mode" | "chat" | "topic" | "creator" | "seen">;
 
 export interface WatchReader {
-  /** New messages after `seen`, from the service's memory (events of its one connection): no request to Telegram. */
-  poll(w: Target): Promise<ReadResult>;
+  /**
+   * New messages after `seen`, from the service's memory (events of its one connection): no request to Telegram.
+   * With `holdSeconds` the service answers as soon as a message comes, or after that time with nothing.
+   */
+  poll(w: Target, holdSeconds?: number): Promise<ReadResult>;
   /** The chat's history for `watch read`: one request, made when the thread reads. */
   history(w: Target, limit: number): Promise<ReadResult>;
   download(w: Target, messageId: number): Promise<{ ok: true; path: string } | { ok: false; message: string }>;
@@ -93,8 +97,9 @@ function dateOf(m: WatchMessage, now: number): number {
 }
 
 /**
- * One read applied to a subscription. Returns the updated subscription and, when a batch is complete, the notice
- * to send. Own messages (the owner wrote in the chat himself) move the window but never wake the thread.
+ * One read applied to a subscription. Returns the updated subscription and the notice to send: at once for the
+ * person's first message, nothing more while that notice is unread. Own messages (the owner wrote in the chat himself)
+ * move the window but never wake the thread.
  */
 export function step(w: Watch, messages: WatchMessage[], now: number): { watch: Watch; notice: { count: number; files: number } | null } {
   const next: Watch = { ...w, pending: [...w.pending], failures: 0, lastError: undefined };
@@ -108,8 +113,7 @@ export function step(w: Watch, messages: WatchMessage[], now: number): { watch: 
     next.firstAt = next.firstAt === undefined ? at : Math.min(next.firstAt, at);
     next.lastAt = next.lastAt === undefined ? at : Math.max(next.lastAt, at);
   }
-  if (!next.pending.length || next.firstAt === undefined || next.lastAt === undefined) return { watch: next, notice: null };
-  if (now - next.lastAt < QUIET_MS && now - next.firstAt < CAP_MS) return { watch: next, notice: null };
+  if (!next.pending.length || next.unread) return { watch: next, notice: null };
   const notice = { count: next.pending.length, files: next.pendingFiles };
   return { watch: next, notice };
 }
@@ -117,7 +121,17 @@ export function step(w: Watch, messages: WatchMessage[], now: number): { watch: 
 /** After the notice is delivered: the batch counts as announced. */
 export function announced(w: Watch): Watch {
   return { ...w, answered: w.answered + w.pending.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
-    firstAt: undefined, lastAt: undefined, notices: w.notices + 1 };
+    firstAt: undefined, lastAt: undefined, notices: w.notices + 1, unread: true };
+}
+
+/** The thread read the chat up to `upTo`: what it saw counts as announced, and the next message wakes it again. */
+export function readUpTo(w: Watch, upTo: number): Watch {
+  const shown = w.pending.filter(id => id <= upTo);
+  const left = w.pending.filter(id => id > upTo);  // came while the thread was reading: they wake it again
+  return left.length
+    ? { ...w, answered: w.answered + shown.length, pending: left, unread: false }
+    : { ...w, answered: w.answered + shown.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
+      firstAt: undefined, lastAt: undefined, unread: false };
 }
 
 const plural = (n: number, one: string, few: string, many: string) => {
@@ -132,7 +146,7 @@ export function noticeText(w: Watch, n: { count: number; files: number }): strin
     .filter(Boolean).join(", ");
   return [
     `[подписка ${w.id}] Ответили в переписке «${w.title}»: ${what}.`,
-    `Прочитай всё с файлами: \`bb personal-assistant watch read ${w.id}\`.`,
+    `Прочитай всё с файлами: \`bb personal-assistant watch read ${w.id}\`. Пока не прочитаешь, новых уведомлений по этой переписке не будет.`,
     `Подписка действует до ${when(w.until)}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`,
   ].join("\n");
 }
@@ -160,7 +174,7 @@ export function expiredText(w: Watch): string {
 
 export function describe(w: Watch): string {
   return `${w.id}\t«${w.title}» (чат ${w.chat}${w.topic ? `, тема ${w.topic}` : ""})\tтред ${w.thread}\tдо ${when(w.until)}`
-    + `\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ждут тишины)` : ""}${w.lastError ? `\tошибка чтения: ${w.lastError}` : ""}`;
+    + `\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут уведомления"})` : ""}${w.lastError ? `\tошибка чтения: ${w.lastError}` : ""}`;
 }
 
 export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number, string>): string {
@@ -183,7 +197,8 @@ const toMessages = (list: unknown): WatchMessage[] => ((list ?? []) as ServiceMe
 /**
  * «Мой Telegram» (С128): every call goes with the creator conversation's caller, resolved by the bridge each time.
  * `poll` asks the service's subscription hub (`watch_poll`): it answers from the events of the account's one
- * connection; Telegram is asked only to fill a gap, every 5 minutes at most per chat, and never during FLOOD_WAIT.
+ * connection (held up to `holdSeconds` until one comes); Telegram is asked only to fill a gap, every 5 minutes at most
+ * per chat, and never during FLOOD_WAIT.
  */
 export function serviceReader(
   resolveCaller: (threadId: string) => Promise<unknown | null>,
@@ -199,8 +214,9 @@ export function serviceReader(
     return { ok: false, code, message: res.error?.message ?? code, fatal: isFatal(code) };
   };
   return {
-    async poll(w) {
-      const res = await ask(w, "watch_poll", { chats: [{ chat_id: w.chat, ...(w.topic ? { topic_id: w.topic } : {}), after: w.seen }] });
+    async poll(w, holdSeconds) {
+      const res = await ask(w, "watch_poll", { chats: [{ chat_id: w.chat, ...(w.topic ? { topic_id: w.topic } : {}), after: w.seen }],
+        ...(holdSeconds ? { wait_seconds: holdSeconds } : {}) });
       if (!res.ok) return res as ReadResult;
       const chat = ((res as { result?: { chats?: { chat_title?: string; messages?: unknown }[] } }).result?.chats ?? [])[0];
       return { ok: true, title: typeof chat?.chat_title === "string" ? chat.chat_title : undefined, messages: toMessages(chat?.messages) };

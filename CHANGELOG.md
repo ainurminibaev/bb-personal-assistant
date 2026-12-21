@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Subscriptions are the instant channel: the «Мой Telegram» service holds the plugin's `watch_poll` (`wait_seconds`, up to 10 s) and answers on the Telegram event, so the person's first message wakes the thread within seconds (was 30 s polling plus a 25 s quiet window: 40 s to 5 min). Further messages wait until the thread reads (`watch read`): five messages in a row give one notice. The skill and the rule: the subscription is the main channel; a safety check, if any, is one and rare (in an hour or by the deadline).
+
 ## 0.4.43
 
 - `bb personal-assistant tools` shows the agent's own mailbox to the owner: «Своя почта: <address> — работает» (the address comes from the mail service when the key is accepted, `setting.address_from`); an organization not confirmed by a person says «принимает письма только от привязанного человека, нужно подтверждение организации» (`setting.verified_url`); or what is missing. A guest conversation does not see it.

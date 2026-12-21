@@ -6,13 +6,13 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exampleUntil, watches } from "../watch-command.ts";
-import { CAP_MS, POLL_MS, QUIET_MS, step } from "../watch.ts";
+import { HOLD_SECONDS, POLL_MS, step } from "../watch.ts";
 
 // С29: a thread subscribes to a person's answer in one Telegram chat. Invented chats, people and threads only.
 const CHAT = -1001234, OTHER_CHAT = -1009999;
 const T0 = Date.parse("2026-12-19T10:00:00Z");
 
-function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { isOwner: false } }, title = "Пётр" } = {}) {
+function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { isOwner: false } }, title = "Пётр", canHold = true } = {}) {
   const clock = { now: T0 };
   const chats = new Map([[CHAT, []], [OTHER_CHAT, []]]);
   const denied = new Set([OTHER_CHAT]);
@@ -20,18 +20,27 @@ function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { i
   const archived = new Set();
   const parents = { "task-1": ["owner-chat"], "project-thread": [], "person-task": ["person-chat"] };
   const kv = new Map();
-  const say = (id, { own = false, file = null, at = clock.now } = {}) =>
+  const held = new Set();       // looks the fake service holds: answered when a message comes or on release()
+  const say = (id, { own = false, file = null, at = clock.now } = {}) => {
     chats.get(CHAT).push({ id, date: new Date(at).toISOString(), sender: own ? "Владелец" : "Пётр", text: `сообщение ${id}`, own,
       ...(file ? { file: { name: file } } : {}) });
+    for (const answer of [...held]) answer();
+  };
   let failOnce = null;
   const polls = [];
+  const holds = [];
   const reader = {
-    // Like the service's watch_poll: messages after `seen`, from memory.
-    async poll(w) {
+    // Like the service's watch_poll: messages after `seen`, from memory; held while nothing is new when asked to.
+    async poll(w, holdSeconds) {
       polls.push(w.id);
+      if (holdSeconds) holds.push(holdSeconds);
       if (failOnce) { const e = failOnce; failOnce = null; return e; }
       if (denied.has(w.chat)) return { ok: false, code: "chat_access_denied", message: "Access to this chat is not enabled.", fatal: true };
-      return { ok: true, title, messages: chats.get(w.chat).filter(m => m.id > w.seen) };
+      const fresh = () => chats.get(w.chat).filter(m => m.id > w.seen);
+      if (holdSeconds && canHold && !fresh().length) {
+        await new Promise(resolve => { const answer = () => { held.delete(answer); resolve(); }; held.add(answer); });
+      }
+      return { ok: true, title, messages: fresh() };
     },
     async history(w, limit) {
       return { ok: true, title, messages: chats.get(w.chat).slice().reverse().slice(0, limit) };
@@ -47,37 +56,97 @@ function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { i
     ownerThread: () => "owner-chat",
     callerOf: async id => callers[id] ?? null,
     now: () => clock.now,
+    sleep: async ms => { slept.push(ms); },
   });
+  const slept = [];
   const at = async seconds => { clock.now = T0 + seconds * 1000; await api.tick(); };
-  return { api, clock, chats, denied, sent, archived, say, at, polls, failNext: r => { failOnce = r; } };
+  const release = () => { for (const answer of [...held]) answer(); };
+  return { api, clock, chats, denied, sent, archived, say, at, polls, holds, slept, held, release, failNext: r => { failOnce = r; } };
 }
 
 const idOf = res => res.stdout.split("\n")[0];
 
-test("three messages with a file wake the subscribed thread once, within a minute; it reads everything itself", async () => {
+test("the first answer wakes the thread at once; more messages wait for its read; after the read the next one wakes it", async () => {
   const w = world();
   w.say(100, { own: true });                                  // the question, sent from the owner's account
   const add = await w.api.run(["add", "--chat", String(CHAT), "--after", "100", "--thread", "project-thread", "--until", "24h"], { threadId: "owner-chat" });
   assert.equal(add.exitCode, 0, add.stderr);
   const id = idOf(add);
-  w.clock.now = T0 + 60_000;
-  w.say(101, { at: T0 + 60_000 }); w.say(102, { at: T0 + 65_000 }); w.say(103, { at: T0 + 70_000, file: "смета.pdf" });
-  await w.at(75);
-  assert.equal(w.sent.length, 0, "the person is still writing");
-  await w.at(105);
-  assert.equal(w.sent.length, 1);
+  w.say(101, { at: T0 + 60_000 });
+  await w.at(60);
+  assert.equal(w.sent.length, 1, "woken by the first message, no quiet window");
   assert.equal(w.sent[0].threadId, "project-thread");
-  assert.match(w.sent[0].text, /Ответили в переписке «Пётр»: 3 сообщения, 1 файл/);
+  assert.match(w.sent[0].text, /Ответили в переписке «Пётр»: 1 сообщение\./);
   assert.match(w.sent[0].text, new RegExp(`watch read ${id}`));
-  assert.ok(105_000 - 70_000 <= 60_000, "woken within a minute of the last message");
-  for (const s of [135, 165, 195]) await w.at(s);
-  assert.equal(w.sent.length, 1, "one notice for the batch");
+  assert.match(w.sent[0].text, /Пока не прочитаешь, новых уведомлений по этой переписке не будет/);
+
+  w.say(102, { at: T0 + 62_000 }); w.say(103, { at: T0 + 64_000, file: "смета.pdf" });
+  for (const s of [62, 64, 90, 300]) await w.at(s);
+  assert.equal(w.sent.length, 1, "nothing more until the thread reads");
+  assert.match((await w.api.run(["list"], { threadId: "project-thread" })).stdout, /\(\+2 после уведомления, ещё не прочитаны\)/);
 
   const read = await w.api.run(["read", id], { threadId: "project-thread" });
   assert.equal(read.exitCode, 0, read.stderr);
   assert.doesNotMatch(read.stdout, /^№100 /m, "the window starts after the question");
   assert.match(read.stdout, /№101 .* Пётр: сообщение 101/);
   assert.match(read.stdout, /\[файл: смета\.pdf → \/downloads\/103\.pdf\]/);
+  await w.at(310);
+  assert.equal(w.sent.length, 1, "what the thread read does not wake it again");
+  assert.match((await w.api.run(["list"], { threadId: "project-thread" })).stdout, /ответов: 3\t|ответов: 3$/m);
+
+  w.say(104, { at: T0 + 400_000 });
+  await w.at(400);
+  assert.equal(w.sent.length, 2, "after the read the next message wakes the thread");
+  assert.match(w.sent[1].text, /1 сообщение\./);
+});
+
+test("a series of five messages in a row gives one notice", async () => {
+  const w = world();
+  await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
+  for (let i = 1; i <= 5; i += 1) { w.say(i, { at: T0 + i * 1000 }); await w.at(i); }
+  assert.equal(w.sent.length, 1, `notices: ${w.sent.length}`);
+});
+
+test("between passes the service holds the look: a message wakes the thread within a second, not on a timer", async () => {
+  const w = world();
+  await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
+  await w.api.tick();
+  const started = Date.now();
+  const waiting = w.api.wait();
+  setTimeout(() => w.say(1), 50);
+  await waiting;
+  await w.api.tick();
+  assert.equal(w.sent.length, 1);
+  assert.ok(Date.now() - started < 1000, `woken in ${Date.now() - started} ms`);
+  assert.deepEqual(w.holds, [HOLD_SECONDS]);
+  assert.deepEqual(w.slept, [], "no timer when the service answered on the event");
+
+  // Nothing comes: the held look ends with nothing new — the next pass starts at once, without a timer.
+  const quiet = w.api.wait();
+  setTimeout(() => w.release(), 20);
+  await quiet;
+  assert.equal(w.held.size, 0);
+});
+
+test("a held look still pending is reused by the next wait, not doubled; a service that cannot hold is asked every POLL_MS", async () => {
+  const w = world();
+  await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
+  const ac = new AbortController();
+  const first = w.api.wait(ac.signal);
+  await new Promise(r => setTimeout(r, 10));
+  ac.abort();
+  await first;
+  const second = w.api.wait();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(w.held.size, 1, "one held look per subscription");
+  w.release();
+  await second;
+
+  const old = world({ canHold: false });
+  await old.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
+  await old.api.wait();
+  assert.equal(old.slept.length, 1);
+  assert.ok(old.slept[0] > POLL_MS - 1000 && old.slept[0] <= POLL_MS, `${old.slept[0]}`);
 });
 
 test("the owner writing in the chat does not wake the thread", async () => {
@@ -87,20 +156,6 @@ test("the owner writing in the chat does not wake the thread", async () => {
   for (let s = 30; s <= 300; s += 30) await w.at(s);
   assert.equal(w.sent.length, 0);
   assert.match((await w.api.run(["list"], { threadId: "project-thread" })).stdout, new RegExp(`${id}.*ответов: 0`));
-});
-
-test("a person writing every 20 seconds for five minutes gives at most two notices", async () => {
-  const w = world();
-  await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
-  let next = 1;
-  for (let s = 0; s <= 400; s += 10) {
-    w.clock.now = T0 + s * 1000;
-    if (s % 20 === 0 && s < 300) w.say(next++, { at: w.clock.now });
-    if (s % (POLL_MS / 1000) === 0) await w.at(s);
-  }
-  assert.ok(w.sent.length >= 1 && w.sent.length <= 2, `notices: ${w.sent.length}`);
-  const total = w.sent.map(s => Number(/(\d+) сообщ/.exec(s.text)[1])).reduce((a, b) => a + b, 0);
-  assert.equal(total, next - 1, "every message is announced once");
 });
 
 test("cancelled in words — no more notices; expired — one line and gone", async () => {
@@ -198,14 +253,13 @@ test("an archived thread drops its subscription silently; a closed chat ends it 
   assert.match(w.sent[0].text, /читать её больше нельзя — Access to this chat is not enabled/);
 });
 
-test("step: quiet window and cap", () => {
-  const base = { id: "w-1", source: "telegram", mode: "personal", chat: CHAT, title: "x", after: 0, seen: 0, thread: "t", creator: "c",
+test("step: the first message of the person makes the notice; nothing while a notice is unread", () => {
+  const base = { id: "w-1", source: "telegram", mode: "personal", chat: CHAT, title: "Пётр", after: 0, seen: 0, thread: "t", creator: "c",
     until: T0 + 86_400_000, createdAt: T0, pending: [], answered: 0, files: 0, pendingFiles: 0, notices: 0, failures: 0 };
-  const m = (id, at) => ({ id, date: new Date(at).toISOString(), text: "", own: false });
-  assert.equal(step(base, [m(1, T0)], T0 + QUIET_MS - 1).notice, null);
-  assert.deepEqual(step(base, [m(1, T0)], T0 + QUIET_MS).notice, { count: 1, files: 0 });
-  const { watch } = step(base, [m(1, T0)], T0 + 1000);
-  assert.deepEqual(step(watch, [m(2, T0 + CAP_MS - 1000)], T0 + CAP_MS).notice, { count: 2, files: 0 }, "the cap closes a running batch");
+  const m = (id, at, own = false) => ({ id, date: new Date(at).toISOString(), text: "", own });
+  assert.deepEqual(step(base, [m(1, T0)], T0).notice, { count: 1, files: 0 });
+  assert.equal(step(base, [m(1, T0, true)], T0).notice, null, "own messages never wake");
+  assert.equal(step({ ...base, unread: true }, [m(1, T0)], T0).notice, null);
 });
 
 test("the plugin: the skill and the line for every thread; a look goes to the service's watch_poll, one notice", async () => {
@@ -281,8 +335,10 @@ test("the plugin: the skill and the line for every thread; a look goes to the se
     assert.equal(sent[0].mode, "queue-if-active");
     assert.match(sent[0].input[0].text, /Ответили в переписке «Пётр»: 1 сообщение/);
     assert.ok(calls.every(c => c.action === "watch_poll"), "a look is watch_poll only, never a history read");
-    assert.deepEqual(calls.at(-1).params.chats, [{ chat_id: CHAT, after: 7 }]);
-    assert.equal(calls.at(-1).caller.threadId, "owner-chat", "read with the creator's rights");
+    const look = calls.find(c => !c.params.wait_seconds && c.params.chats[0].after === 7);
+    assert.deepEqual(look?.params.chats, [{ chat_id: CHAT, after: 7 }]);
+    assert.equal(look.caller.threadId, "owner-chat", "read with the creator's rights");
+    assert.ok(calls.some(c => c.params.wait_seconds === HOLD_SECONDS), "between passes the look is held by the service");
   } finally {
     server.close();
     delete process.env.VALLIS_TG_SOCKET;

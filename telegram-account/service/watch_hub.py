@@ -1,7 +1,8 @@
 """Subscriptions to answers (С29) on the service side: one connection per account, new messages by events.
 
 The plugin asks `watch_poll` for the chats it watches as often as it likes: the answer comes from memory, nothing
-is sent to Telegram. Telegram pushes new messages over the account's one shared connection (Telethon NewMessage
+is sent to Telegram. With `wait_seconds` (at most MAX_WAIT) the call is held while those chats have nothing new and
+returns as soon as an event brings a message: the thread hears about an answer within seconds, not on a timer. Telegram pushes new messages over the account's one shared connection (Telethon NewMessage
 events); the hub keeps them per watched chat. Requests to Telegram happen only:
 
 - once when a chat starts being watched (or the connection was opened again): the last messages, to fill the gap;
@@ -13,6 +14,7 @@ an account with no watched chats gives its connection back.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -26,6 +28,7 @@ from .shared_clients import SharedClients
 MAX_CHATS = 50
 CATCH_UP_LIMIT = 50
 RECONCILE_LIMIT = 20
+MAX_WAIT = 10  # seconds; below the plugin's socket timeout (15 s)
 
 
 @dataclass
@@ -75,6 +78,8 @@ class WatchHub:
         self._accounts: dict[str, _Account] = {}
         self._blocked: dict[str, float] = {}  # connection_id -> FLOOD_WAIT until (also blocks reconnecting)
         self._listening: set[int] = set()     # shared clients that already deliver events to the hub
+        # Held watch_poll calls: (connection, the chats asked about, woken when a message comes to one of them).
+        self._waiters: list[tuple[str, set[tuple[int, int | None]], asyncio.Future]] = []
 
     # ----- the action -----
 
@@ -82,6 +87,9 @@ class WatchHub:
         uid = caller.require_user()
         mode: IntegrationMode = params.get("mode", "personal")
         wanted = params.get("chats")
+        hold = params.get("wait_seconds", 0)
+        if not isinstance(hold, (int, float)) or isinstance(hold, bool) or not 0 <= hold <= MAX_WAIT:
+            raise ServiceError("invalid_wait", f"wait_seconds: 0..{MAX_WAIT}.")
         if not isinstance(wanted, list) or not wanted or len(wanted) > MAX_CHATS:
             raise ServiceError("invalid_chats", f"chats: a list of 1..{MAX_CHATS} chats to watch.")
         specs: list[tuple[int, int | None, int]] = []
@@ -102,7 +110,6 @@ class WatchHub:
         now = self.clock()
         account = await self._account(rec, uid, mode)
         wait = self._wait_left(rec.connection_id, now)
-        out = []
         for chat_id, topic_id, after in specs:
             key = (chat_id, topic_id)
             chat = account.chats.get(key)
@@ -112,14 +119,37 @@ class WatchHub:
             chat.last_polled = now
             if wait == 0 and (chat.fetched_at is None or now - chat.fetched_at >= self.reconcile_seconds):
                 wait = await self._fetch(account, chat, uid, mode, now)
+        out = self._answer(account, specs)
+        if hold and not wait and not any(c["messages"] for c in out):
+            await self._hold(account.connection_id, {(c, t) for c, t, _ in specs}, hold)
+            out = self._answer(account, specs)
+        await self.expire(now)
+        return {"mode": mode, "chats": out, **({"flood_wait_seconds": wait} if wait else {})}
+
+    def _answer(self, account: _Account, specs: list[tuple[int, int | None, int]]) -> list[dict[str, Any]]:
+        out = []
+        for chat_id, topic_id, after in specs:
+            chat = account.chats.get((chat_id, topic_id))
             out.append({
                 "chat_id": chat_id,
                 **({"topic_id": topic_id} if topic_id is not None else {}),
-                "chat_title": chat.title,
-                "messages": [_serialize_message(chat.messages[i], account.own_id) for i in sorted(chat.messages) if i > after],
+                "chat_title": chat.title if chat else "",
+                "messages": [_serialize_message(chat.messages[i], account.own_id) for i in sorted(chat.messages) if i > after]
+                if chat else [],
             })
-        await self.expire(now)
-        return {"mode": mode, "chats": out, **({"flood_wait_seconds": wait} if wait else {})}
+        return out
+
+    async def _hold(self, connection_id: str, keys: set[tuple[int, int | None]], seconds: float) -> None:
+        """Wait until an event brings a message to one of these chats, or the time passes."""
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        waiter = (connection_id, keys, fut)
+        self._waiters.append(waiter)
+        try:
+            await asyncio.wait_for(asyncio.shield(fut), seconds)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            self._waiters.remove(waiter)
 
     # ----- connection -----
 
@@ -178,6 +208,9 @@ class WatchHub:
         for (chat_id, topic_id), chat in account.chats.items():
             if chat_id == m.chat_id and (topic_id is None or topic_id == m.topic_id):
                 chat.add(m, self.buffer_limit)
+                for cid, keys, fut in self._waiters:
+                    if cid == connection_id and (chat_id, topic_id) in keys and not fut.done():
+                        fut.set_result(None)
 
     async def _fetch(self, account: _Account, chat: _Chat, uid: int, mode: str, now: float) -> int:
         """Read the last messages of one chat from Telegram; returns the FLOOD_WAIT seconds left (0 — none)."""

@@ -162,6 +162,46 @@ class WatchHubTests(unittest.TestCase):
         self.assertEqual(res["error"]["code"], "chat_access_denied")
         self.assertEqual(self.backend.connects, 0, "a refusal opens no connection")
 
+    # С29, 21.12: an answer reaches the plugin within seconds — a held watch_poll returns on the event.
+
+    def held(self, wait: float, *chats: tuple[int, int]):
+        return self.dispatcher.dispatch_raw({
+            "action": "watch_poll", "caller": caller(),
+            "params": {"mode": "personal", "wait_seconds": wait, "chats": [{"chat_id": c, "after": a} for c, a in chats]},
+        })
+
+    def test_a_held_poll_returns_as_soon_as_the_person_writes(self) -> None:
+        self.assertTrue(self.poll((CHAT_A, 10), (CHAT_B, 0))["ok"])
+        before = len(self.backend.requests)
+        self.loop.call_later(0.2, self.say, 11)
+        started = self.loop.time()
+        res = self.run_(self.held(10, (CHAT_A, 10), (CHAT_B, 0)))
+        took = self.loop.time() - started
+        self.assertTrue(res["ok"], res)
+        self.assertEqual([m["id"] for m in res["result"]["chats"][0]["messages"]], [11])
+        self.assertLess(took, 2, "returned on the event, not after the whole wait")
+        self.assertEqual(len(self.backend.requests), before, "the wait costs no request to Telegram")
+        self.assertEqual(self.hub._waiters, [])
+
+    def test_a_message_in_another_chat_does_not_end_the_wait_and_nothing_new_returns_empty(self) -> None:
+        self.assertTrue(self.poll((CHAT_A, 10), (CHAT_B, 0))["ok"])
+        self.loop.call_later(0.1, self.say, 30, CHAT_B)
+        started = self.loop.time()
+        res = self.run_(self.held(0.6, (CHAT_A, 10)))
+        self.assertGreaterEqual(self.loop.time() - started, 0.55)
+        self.assertEqual(res["result"]["chats"][0]["messages"], [])
+
+    def test_something_already_new_answers_at_once_and_the_wait_is_bounded(self) -> None:
+        self.assertTrue(self.poll((CHAT_A, 10))["ok"])
+        self.say(11)
+        started = self.loop.time()
+        res = self.run_(self.held(10, (CHAT_A, 10)))
+        self.assertLess(self.loop.time() - started, 0.5)
+        self.assertEqual([m["id"] for m in res["result"]["chats"][0]["messages"]], [11])
+        for bad in (11, -1, True, "5"):
+            res = self.run_(self.held(bad, (CHAT_A, 10)))
+            self.assertEqual(res["error"]["code"], "invalid_wait", bad)
+
 
 class FloodGuardTests(unittest.TestCase):
     def test_guard_logs_each_wait_once_and_blocks_until_it_passes(self) -> None:

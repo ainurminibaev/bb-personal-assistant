@@ -99,7 +99,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
   };
   // С29: subscriptions need «Мой Telegram»; without it the line would send threads to a command that cannot read.
   const watchLine = () => telegramIntegrationSkills().length
-    ? "Ждёшь ответа человека в Telegram — подписка, а не проверки по расписанию: `bb personal-assistant watch add …` (себе или треду, для которого отправил сообщение); ответ придёт одним сообщением на пачку, читать — `watch read`, снять — `watch cancel` (С29, навык people-messages)." : null;
+    ? "Ждёшь ответа человека в Telegram — подписка, а не частые проверки: `bb personal-assistant watch add …` (себе или треду, для которого отправил сообщение); ответ придёт сразу, за секунды, одним уведомлением до `watch read`; страховка — одна редкая проверка своим решением (через час или к сроку); снять — `watch cancel` (С29, навык people-messages)." : null;
   // Commitments between people and the daily digest (С91, С92): only the owner's conversation reads the groups.
   // A group's or a person's conversation gets only «что я обещал?» (my-commitments): its own chat, the person's own promises.
   const commitmentSkills = (owner = true) => (process.env.PATH ?? "").split(":").some(dir => dir && existsSync(join(dir, "vallis-commitments")))
@@ -250,9 +250,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
         outputSchema: z.any(),
       } as never).catch(() => ({ ok: false, reason: "rpc_unavailable" }))) as { ok: boolean; reason?: string },
   });
-  // С29: subscriptions to an answer in a Telegram chat; read with the creator's rights, one message per batch. The
-  // plugin asks the «Мой Telegram» service every POLL_MS; the service answers from the events of the account's one
-  // connection, so nothing goes to Telegram per look.
+  // С29: subscriptions to an answer in a Telegram chat; read with the creator's rights. The service holds the plugin's
+  // look until the account's one connection brings a message (Telegram events), so the thread hears within seconds;
+  // nothing goes to Telegram per look.
   const sdkThreads = bb.sdk.threads as unknown as {
     list(a: object): Promise<{ id: string }[]>;
     send(a: object): Promise<unknown>;
@@ -277,11 +277,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     async start(signal: AbortSignal) {
       while (!signal.aborted) {
         await watch.tick().catch(() => undefined);
-        await new Promise<void>(resolve => {
-          const timer = setTimeout(done, POLL_MS);
-          function done() { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); }
-          signal.addEventListener("abort", done, { once: true });
-        });
+        await watch.wait(signal).catch(() => new Promise(resolve => setTimeout(resolve, POLL_MS)));
       }
     },
   });

@@ -1,6 +1,6 @@
 import {
-  announced, describe, endText, FAILURES_TO_STOP, formatRead, isFloodWait, newId, noticeText, parseUntil, step,
-  type ReadResult, type Watch, type WatchReader,
+  announced, describe, endText, FAILURES_TO_STOP, formatRead, HOLD_SECONDS, isFloodWait, newId, noticeText, parseUntil,
+  POLL_MS, readUpTo, step, type ReadResult, type Watch, type WatchReader,
 } from "./watch.ts";
 
 export const WATCH_USAGE = [
@@ -30,7 +30,16 @@ export interface WatchDeps {
   /** «Мой Telegram»: the conversation's Telegram caller (null — not bound to Telegram). */
   callerOf(threadId: string): Promise<{ isOwner: boolean } | null>;
   now?: () => number;
+  /** Waits `ms` or until the signal aborts (tests replace it). */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
+
+const realSleep = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+  if (signal?.aborted) return resolve();
+  const timer = setTimeout(done, ms);
+  function done() { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); }
+  signal?.addEventListener("abort", done, { once: true });
+});
 
 function flag(argv: string[], name: string): string | undefined {
   const i = argv.indexOf(name);
@@ -95,7 +104,8 @@ export function watches(deps: WatchDeps) {
       ...(after === undefined ? { after: newest, seen: newest } : {}),
     };
     await locked(async () => save([...(await load()), w]));
-    return { exitCode: 0, stdout: `${w.id}\nПодписка на ответ в «${w.title}» после сообщения №${w.after}: тред ${w.thread} получит одно сообщение на каждую пачку ответов, до ${new Date(w.until).toISOString().slice(0, 16).replace("T", " ")} UTC.` };
+    wake();
+    return { exitCode: 0, stdout: `${w.id}\nПодписка на ответ в «${w.title}» после сообщения №${w.after}: тред ${w.thread} получит уведомление сразу, как ответят (следующее — после \`watch read\`), до ${new Date(w.until).toISOString().slice(0, 16).replace("T", " ")} UTC.` };
   }
 
   async function list(argv: string[], threadId: string): Promise<Result> {
@@ -123,6 +133,9 @@ export function watches(deps: WatchDeps) {
       if (got.ok) files.set(m.id, got.path);
       else problems.push(`файл №${m.id} не скачан: ${got.message}`);
     }
+    // Read: what it saw is announced, and the person's next message wakes the thread again.
+    const upTo = res.messages.reduce((m, x) => Math.max(m, x.id), 0);
+    await locked(async () => save((await load()).map(x => x.id === w.id ? readUpTo(x, upTo) : x)));
     return { exitCode: 0, stdout: [formatRead(w, res.messages, files), ...problems].join("\n") };
   }
 
@@ -136,7 +149,7 @@ export function watches(deps: WatchDeps) {
     return { exitCode: 2, stderr: WATCH_USAGE };
   }
 
-  /** One pass over the live subscriptions; the caller repeats it every POLL_MS. */
+  /** One pass over the live subscriptions; the caller repeats it after `wait`. */
   async function tick(): Promise<void> {
     const snapshot = await load();
     if (!snapshot.length) return;
@@ -176,5 +189,41 @@ export function watches(deps: WatchDeps) {
     });
   }
 
-  return { run, tick };
+  // ----- waiting for news between passes -----
+  const inflight = new Map<string, Promise<boolean>>();
+  let wakeUp: (() => void) | null = null;
+  function wake() { wakeUp?.(); }
+
+  /**
+   * Between passes: the service holds one look per subscription (HOLD_SECONDS) and answers on the Telegram event, so
+   * this returns within a second of the person's message. A look still held from the last wait is reused, not doubled.
+   * A service that cannot hold (or refuses) answers at once: then the passes come every POLL_MS.
+   */
+  async function wait(signal?: AbortSignal): Promise<void> {
+    const sleep = deps.sleep ?? realSleep;
+    const started = Date.now();
+    const live = (await load()).filter(w => w.until > now());
+    const news = live.map(w => {
+      let look = inflight.get(w.id);
+      if (!look) {
+        look = deps.reader.poll(w, HOLD_SECONDS)
+          .then(r => r.ok && r.messages.some(m => m.id > w.seen), () => false)
+          .finally(() => inflight.delete(w.id));
+        inflight.set(w.id, look);
+      }
+      return look;
+    });
+    const heard = await new Promise<boolean>(resolve => {
+      wakeUp = () => resolve(true);
+      signal?.addEventListener("abort", () => resolve(true), { once: true });
+      for (const look of news) void look.then(got => { if (got) resolve(true); });
+      void Promise.all(news).then(() => resolve(false));
+      if (!news.length) resolve(false);
+    });
+    wakeUp = null;
+    const left = POLL_MS - (Date.now() - started);
+    if (!heard && left > 0) await sleep(left, signal);
+  }
+
+  return { run, tick, wait };
 }
