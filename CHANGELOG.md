@@ -2,19 +2,23 @@
 
 ## Unreleased
 
-- С92: the commitments digest reads at a glance. The text is short: the day in two or three lines and one line of
-  counts, then only 🔴 overdue and 🟡 due today or tomorrow (at most 10 items); the rest is one line, «ещё N
-  открытых — в PDF», and the PDF (vallis-pdf) has the full list by people and dates with numbers, dates and links,
-  plus what was closed, changed and agreed today. Without vallis-pdf the whole list goes as text. An item is a bold
-  number and its wording as the link to the message, with a grey line under it: «до 21.12, 12:00 · просрочено на
-  1 день · → Анна Лебедева» (an arrow, not «для» with a name in the wrong case) — no ISO dates, no chains of dashes. One person in the chat — no names on the lines, else grouped
-  by people. The title is «Поручения — 21 декабря».
+- С92: the commitments digest reads at a glance (owner, 21.12).
+  - The Telegram text: the title «Поручения · 21 декабря», the day in two or three lines, then only 🔴 overdue and
+    🟡 today and tomorrow (at most 10), each part with its count. Every item is a block: «**1. Обновить прайс**», then
+    «Дина Котова · до 18.12 · **просрочено на 3 дня** · [→ сообщение](…)», an empty line between items; «сегодня до
+    12:00» and «завтра» instead of dates. The rest is one line, «⚪ Ещё N открытых — в PDF»; without vallis-pdf the
+    whole list goes as text in the same blocks. One person in the chat — no names.
+  - «для Анны Лебедевой»: the name is declined by the petrovich rules (pytrovich 0.2.1, MIT, vendored in
+    `deploy/vendor`) only when the gender is known for sure; otherwise «→ Анна Лебедева».
+  - The PDF is a compact landscape table per part (🔴 / 🟡 / ⚪ / to clarify, coloured dots): № · who · what (the link) ·
+    due · status (how late, today, tomorrow, new, changed and what it was) · chat (when there are several) · for whom;
+    then what was closed and agreed today. 20–30 items a page.
+  - `render --png PATH`: the picture for a group — the same parts as a table: № · who · what · due or how late.
 - Numbers are short and every chat has its own: 1, 2, 3… in the order of the digest; a closed item gives its number
   back. «3 сделано» means number 3 of the last digest or list that chat got: `close 3 --in owner` (or a group's or a
   person's ID); `#12` names the record itself, which the daily run and `list` use. A person's `mine --done 3` reads
-  the numbers of their own last list.
-- `render --png PATH`: the short digest as a picture for a group, in the same look (vallis-pdf --png).
-  `VALLIS_PDF` names the vallis-pdf command (tests, a non-standard install).
+  the numbers of their own last list. `mine` and the reminders show the same blocks.
+- `VALLIS_PDF` names the vallis-pdf command (tests, a non-standard install).
 
 ## 0.4.48
 
