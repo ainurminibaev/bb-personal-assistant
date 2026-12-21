@@ -23,6 +23,11 @@ def commit(repo, message):
 class Organization(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        # С139: the installer edits the account's Codex config; in these tests it is a folder of the test.
+        from unittest.mock import patch as _patch
+        codex_home = _patch.dict(os.environ, {"CODEX_HOME": str(self.tmp / "codex-home")})
+        codex_home.start()
+        self.addCleanup(codex_home.stop)
         self.source = self.tmp / "source"
         run("git", "init", "-q", "-b", "main", str(self.source), cwd=self.tmp)
         write(self.source / "organization.yml", "name: Example\ntimezone: Europe/Moscow\nplatform: '0.3'\n"
