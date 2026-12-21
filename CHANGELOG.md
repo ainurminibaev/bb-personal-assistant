@@ -4,6 +4,7 @@
 
 - Subscriptions: the example moment in the `--until` refusal is built from the current time (a few hours ahead, in UTC) instead of a fixed date that had already passed; the usage line and the people-messages skill show the format instead.
 - Tool catalog: the repository is public since 21.12 — the line installs it over https from `^0.4.1`, no read key; the `catalog-key` precondition is gone.
+- My Telegram on a server where Telegram is closed: `deploy/telegram-local.sh egress --host-user vallis-tg-<instance>` sends the service account's TCP to public addresses through the same redsocks and proxy as the local Bot API (nat OUTPUT by process owner; loopback and private addresses stay direct); `--drop-host-user` undoes it.
 
 ## 0.4.40
 

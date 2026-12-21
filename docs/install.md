@@ -104,7 +104,9 @@ Speech, the quick decision service and PDF are one per server and are set up by 
   <app file> --egress-proxy <file with PROXY_URL=http://[user:password@]host:port>` (or `egress --proxy <file>` for a
   running server) puts it into a docker network of its own whose TCP to public addresses goes through redsocks and
   the proxy; `egress --off` returns it to direct. Check: `getMe` through `http://127.0.0.1:8083` and
-  `journalctl -u vallis-telegram-api-egress` showing connections to Telegram's addresses. PDF installs on both
+  `journalctl -u vallis-telegram-api-egress` showing connections to Telegram's addresses. My Telegram's service talks
+  MTProto itself too: after its host step, `sudo deploy/telegram-local.sh egress --host-user vallis-tg-<instance>`
+  sends that account's connections through the same redsocks (`--drop-host-user` returns it to direct). PDF installs on both
   Ubuntu 24.04 (Python 3.12) and 26.04 (Python 3.14).
 - **Credentials store.** `vallis-secret` with `age` and `sops` comes with setup from their pinned releases; no system
   package is needed.

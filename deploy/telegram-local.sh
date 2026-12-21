@@ -5,6 +5,8 @@
 #   telegram-local.sh install --credentials FILE [--egress-proxy FILE]
 #                                                           set up the shared server, or reuse the running one
 #   telegram-local.sh egress --proxy FILE | --off           the server's exit to Telegram through a proxy, or back to direct
+#   telegram-local.sh egress --host-user USER [--proxy FILE] | --drop-host-user USER
+#                                                           the same exit for a host service account (My Telegram: vallis-tg-<instance>)
 #   telegram-local.sh switch  --bb-user USER --bb-url URL --bb-data DIR [--to local|cloud] [--restart-unit UNIT] [--bb-path PATH]
 #                                                           move one bot's bridge to the local server or back
 #   telegram-local.sh upgrade                               recreate the server from the pinned image (data kept); the previous
@@ -30,6 +32,11 @@
 # printed. The rules and redsocks live in the unit vallis-telegram-api-egress.service; requests from this host to the
 # server (bridges) are not affected. `egress --off` removes the unit and the rules and recreates the container on the
 # default network (data kept).
+#
+# A host service that talks MTProto itself (My Telegram's vallis-tg-<instance>) is added with --host-user: every new
+# TCP connection that account opens to a public address goes to the same redsocks (iptables nat OUTPUT, matched by
+# the process owner; loopback and private addresses stay direct, so its sign-in page behind the web server is not
+# affected). The list is $EGRESS/host-users; the service's code has no proxy setting and needs none.
 set -euo pipefail
 
 NAME=vallis-telegram-api
@@ -82,15 +89,25 @@ EOF
 #!/bin/sh
 # Put by deploy/telegram-local.sh: TCP from the local Telegram server's network ($subnet) to public addresses goes to
 # redsocks ($gateway:$EGRESS_PORT), which passes it through the server's proxy. up | down
+# Host service accounts listed in $EGRESS/host-users go the same way (nat OUTPUT by the process owner).
 iptables -t nat -D PREROUTING -s $subnet -j VALLIS_TG_EGRESS 2>/dev/null
-iptables -t nat -F VALLIS_TG_EGRESS 2>/dev/null; iptables -t nat -X VALLIS_TG_EGRESS 2>/dev/null
+iptables -t nat -S OUTPUT | grep -e '-j VALLIS_TG_EGRESS_HOST\$' | sed 's/^-A //' | while read -r r; do eval iptables -t nat -D \$r; done
+for c in VALLIS_TG_EGRESS VALLIS_TG_EGRESS_HOST; do iptables -t nat -F \$c 2>/dev/null; iptables -t nat -X \$c 2>/dev/null; done
 [ "\$1" = up ] || exit 0
+private="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4"
 iptables -t nat -N VALLIS_TG_EGRESS
-for d in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
-  iptables -t nat -A VALLIS_TG_EGRESS -d \$d -j RETURN
-done
+for d in \$private; do iptables -t nat -A VALLIS_TG_EGRESS -d \$d -j RETURN; done
 iptables -t nat -A VALLIS_TG_EGRESS -p tcp -j REDIRECT --to-ports $EGRESS_PORT
 iptables -t nat -I PREROUTING 1 -s $subnet -j VALLIS_TG_EGRESS
+iptables -t nat -N VALLIS_TG_EGRESS_HOST
+for d in \$private; do iptables -t nat -A VALLIS_TG_EGRESS_HOST -d \$d -j RETURN; done
+iptables -t nat -A VALLIS_TG_EGRESS_HOST -p tcp -j DNAT --to-destination $gateway:$EGRESS_PORT
+[ -f $EGRESS/host-users ] || exit 0
+while read -r u; do
+  [ -n "\$u" ] || continue
+  id -u "\$u" >/dev/null 2>&1 || { echo "egress: no account \$u, skipped" >&2; continue; }
+  iptables -t nat -A OUTPUT -m owner --uid-owner "\$(id -u "\$u")" -j VALLIS_TG_EGRESS_HOST
+done < $EGRESS/host-users
 EOF
   chmod 0755 $EGRESS_RULES
   cat > /etc/systemd/system/$EGRESS_UNIT.service <<EOF
@@ -133,12 +150,25 @@ egress() {
     echo "The local Telegram server goes to Telegram directly."
     return
   fi
-  need proxy
-  egress_setup "${opt[proxy]}"
+  if [ -n "${opt[drop-host-user]:-}" ]; then
+    egress_on || { echo "The server already goes to Telegram directly."; return; }
+    sed -i "/^${opt[drop-host-user]}\$/d" $EGRESS/host-users 2>/dev/null || true
+    $EGRESS_RULES up
+    echo "${opt[drop-host-user]} goes to Telegram directly."
+    return
+  fi
+  if [ -n "${opt[host-user]:-}" ]; then
+    id -u "${opt[host-user]}" >/dev/null 2>&1 || { echo "no account ${opt[host-user]}" >&2; exit 2; }
+    [ -n "${opt[proxy]:-}" ] || egress_on || { echo "missing --proxy: the server does not use a proxy yet" >&2; exit 2; }
+    install -d -m 0700 -o root -g root $EGRESS
+    grep -qx "${opt[host-user]}" $EGRESS/host-users 2>/dev/null || { umask 077; echo "${opt[host-user]}" >> $EGRESS/host-users; }
+  fi
+  egress_setup "${opt[proxy]:-$EGRESS/proxy.env}"
   if running && [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' $NAME)" != $NET ]; then
     docker rm -f $NAME >/dev/null; run_server
   fi
   echo "The local Telegram server goes to Telegram through the proxy ($EGRESS_UNIT)."
+  [ -z "${opt[host-user]:-}" ] || echo "${opt[host-user]} goes to Telegram through the same proxy."
 }
 
 running() { command -v docker >/dev/null && [ "$(docker inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ]; }
