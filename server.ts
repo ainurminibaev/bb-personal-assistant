@@ -31,6 +31,7 @@ import { livePlatformTools, liveToolRpc } from "./live-tools.ts";
 import { registerPlatformMcp } from "./live-tools-mcp.ts";
 import { POLL_MS, serviceReader } from "./watch.ts";
 import { watches, WATCH_USAGE } from "./watch-command.ts";
+import { isOwner, ownerConversation, readOwnerConversation } from "./owner-conversation.ts";
 
 /** For the bridge: the rules in force for a conversation's project and their fingerprint (0.4.4). */
 // The contract object as defineRpcContract would return it (an identity helper): the plugin has no runtime SDK import.
@@ -73,9 +74,11 @@ export default async function personalAssistant(bb: BbPluginApi) {
   });
   let binding = await settings.get();
   settings.onChange(next => { binding = next; });
-  const matches = (project?: string, thread?: string) =>
-    Boolean(binding.projectId && binding.threadId &&
-      binding.projectId === project && binding.threadId === thread);
+  // С141: the owner's conversation comes from the bridge (it moves after /new); the threadId setting is the fallback.
+  // A reloaded plugin's old handle throws on `bb.sdk` synchronously: read it inside the promise.
+  const owner = ownerConversation(() => readOwnerConversation(bb.sdk),
+    () => ({ projectId: binding.projectId, threadId: binding.threadId }));
+  const matches = (project?: string, thread?: string) => isOwner(owner.current(), project, thread);
 
   // An assistant installation tells every thread how to reach the owner; an employee and the agents' BB do not.
   const contact = ownerContact(bb, () => binding.ownerContact !== false, 60_000, () => telegramIntegrationSkills().length > 0);
@@ -174,7 +177,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
   // The installation's own folder inside the organization's copy (employees/<name>): the coordinator project of the
   // settings when it is there, else the one project of this BB that lives in an organization's copy.
   const installationFolder = () => {
-    const own = binding.projectId ? folders.get(binding.projectId) : undefined;
+    const ownProject = owner.current().projectId;
+    const own = ownProject ? folders.get(ownProject) : undefined;
     if (own && organizationRoot(own)) return own;
     const inside = [...new Set(folders.values())].filter(f => organizationRoot(f) && basename(dirname(f)) === "employees");
     return inside.length === 1 ? inside[0] : undefined;
@@ -197,7 +201,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
   // own folder; a store split between the two folders is joined there once.
   let joined = "";
   const casesRoot = (projectId?: string) => {
-    const coordinator = binding.projectId ? folders.get(binding.projectId) : undefined;
+    const coordinatorProject = owner.current().projectId;
+    const coordinator = coordinatorProject ? folders.get(coordinatorProject) : undefined;
     if (coordinator && pluginFolder && joined !== coordinator) {
       joined = coordinator;
       try {
@@ -282,7 +287,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     send: async (threadId, text) => { await sdkThreads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text }] }); },
     reader: serviceReader(resolveCaller, (caller, action, params) =>
       integrations.telegram.callAction(caller as TrustedCaller, action, params) as never),
-    ownerThread: () => binding.threadId || undefined,
+    ownerThread: () => owner.current().threadId,
     callerOf: async threadId => {
       const caller = await resolveCaller(threadId);
       return caller ? { isOwner: Boolean(caller.isOwner), chatKind: caller.chatKind } : null;
@@ -354,9 +359,17 @@ export default async function personalAssistant(bb: BbPluginApi) {
     ],
     async run(argv, ctx) {
       if (argv[0] === "refresh-conversation") return refresh.run(argv.slice(1), ctx);
+      // С141: the owner's conversation is asked once per command, alongside the command's own work. trace and case
+      // wait for the bridge themselves before they ask «is this the owner's thread?»: they start after a short look
+      // (a working bridge answers at once) and read the answer when it is there; the rest wait for it.
+      let own = owner.current();
+      const ownReady = owner.fresh().then(pair => (own = pair));
+      const ownerOf = (project?: string, thread?: string) => isOwner(own, project, thread);
+      const brief = () => Promise.race([ownReady, new Promise(resolve => setTimeout(resolve, 300))]);
+      if (argv[0] !== "trace" && argv[0] !== "case" && argv[0] !== "watch") await ownReady; else await brief();
       if (argv[0] === "commitments") {
         // One list per installation (С91, С92): the coordinator project's folder, else this plugin's own data folder.
-        if (binding.projectId && !folders.has(binding.projectId)) await refreshFolders().catch(() => {});
+        if (own.projectId && !folders.has(own.projectId)) await refreshFolders().catch(() => {});
         return runCommitments(commitmentsScript(dirname(fileURLToPath(import.meta.url))), casesRoot(), argv.slice(1), ctx);
       }
       if (argv[0] === "usage" && argv.slice(1).every(a => a === "--json" || a === "--today")) {
@@ -377,21 +390,21 @@ export default async function personalAssistant(bb: BbPluginApi) {
       }
       if (argv[0] === "trace") {
         if (ctx.projectId && !folders.has(ctx.projectId)) await refreshFolders().catch(() => {});
-        if (binding.projectId && !folders.has(binding.projectId)) await refreshFolders().catch(() => {});
-        const project = ctx.projectId ?? binding.projectId;
-        if (!binding.projectId && !folders.size) await refreshFolders().catch(() => {});
+        if (own.projectId && !folders.has(own.projectId)) await refreshFolders().catch(() => {});
+        const project = ctx.projectId ?? own.projectId;
+        if (!own.projectId && !folders.size) await refreshFolders().catch(() => {});
         return runTrace(bb, argv.slice(1), { ...ctx, projectId: project }, casesRoot(project),
-          id => Boolean(binding.threadId) && id === binding.threadId, installationFor(ctx.projectId) ?? casesRoot(project),
+          id => Boolean(own.threadId) && id === own.threadId, installationFor(ctx.projectId) ?? casesRoot(project),
           installationUnknown(ctx.projectId));
       }
       if (argv[0] === "watch") return watch.run(argv.slice(1), ctx);
       if (argv[0] === "case") {
         if (ctx.projectId && !folders.has(ctx.projectId)) await refreshFolders().catch(() => {});
-        if (binding.projectId && !folders.has(binding.projectId)) await refreshFolders().catch(() => {});
-        const project = ctx.projectId ?? binding.projectId;
-        if (!binding.projectId && !folders.size) await refreshFolders().catch(() => {});
+        if (own.projectId && !folders.has(own.projectId)) await refreshFolders().catch(() => {});
+        const project = ctx.projectId ?? own.projectId;
+        if (!own.projectId && !folders.size) await refreshFolders().catch(() => {});
         return runCase(bb, argv.slice(1), { ...ctx, projectId: project }, casesRoot(project),
-          id => Boolean(binding.threadId) && id === binding.threadId, undefined, installationFor(ctx.projectId) ?? casesRoot(project));
+          id => Boolean(own.threadId) && id === own.threadId, undefined, installationFor(ctx.projectId) ?? casesRoot(project));
       }
       if (argv[0] === "code-to-owner") {
         // С85: never in a guest conversation — the guest guard does not let it through; here only the owner's bridge.
@@ -426,20 +439,20 @@ export default async function personalAssistant(bb: BbPluginApi) {
           : { exitCode: 1, stderr: "No assistant conversation reaches the owner here: not an assistant installation, "
               + "the bridge is off, the private chat is not paired, or ownerContact is off." };
       }
-      if (!binding.projectId || !binding.threadId)
-        return { exitCode: 1, stderr: "Set projectId and threadId in the plugin settings." };
+      if (!own.projectId || !own.threadId)
+        return { exitCode: 1, stderr: "No owner conversation: the bridge names none and projectId/threadId are not set in the plugin settings." };
       if (argv[0] === "doctor") {
         const rows = await bb.sdk.threads.list({
-          threadIds: [binding.threadId], archived: false, includeHidden: true, limit: 1, signal: ctx.signal,
+          threadIds: [own.threadId], archived: false, includeHidden: true, limit: 1, signal: ctx.signal,
         });
-        if (!rows.some(row => matches(row.projectId, row.id)))
+        if (!rows.some(row => ownerOf(row.projectId, row.id)))
           return { exitCode: 1, stderr: "The configured project has no active coordinator with this thread ID." };
-        return { exitCode: 0, stdout: `Coordinator and project verified.\n${tracesStatus(casesRoot(binding.projectId))}` };
+        return { exitCode: 0, stdout: `Coordinator and project verified.\n${tracesStatus(casesRoot(own.projectId))}` };
       }
-      if (!matches(ctx.projectId, ctx.threadId))
+      if (!ownerOf(ctx.projectId, ctx.threadId))
         return { exitCode: 1, stderr: "Open this command in the registered coordinator thread." };
       const tasks = await bb.sdk.threads.list({
-        parentThreadId: binding.threadId, archived: false, includeHidden: false, limit: 100, signal: ctx.signal,
+        parentThreadId: own.threadId, archived: false, includeHidden: false, limit: 100, signal: ctx.signal,
       });
       return { exitCode: 0, stdout: tasks.map(t => `${t.status}\t${t.title || t.id}`).join("\n") ||
         "No open child threads." };

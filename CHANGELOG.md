@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- С141: the owner's conversation comes from the bridge (`ownerConversation`, bridge 0.9.106+): after /new in the owner's
+  private chat the new thread is the owner's for the agent's settings, the subscriptions, cases, traces and the
+  commands, without changing the plugin's `threadId`. An older bridge, an error, no answer within 2 s or no paired
+  chat — the setting, as before. Asked when needed and kept for 15 s; a silent bridge does not hold a command.
+
 ## 0.4.50
 
 - The vendored name library (`deploy/vendor/pytrovich`, used by `vallis-commitments`) is plain files again, not
