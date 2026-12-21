@@ -93,7 +93,7 @@ def configure_conversation_folders(folders, rules):
     return True
 
 
-def configure_bridge(kind, inbox, machine=None):
+def configure_bridge(kind, inbox, machine=None, in_copy=False):
     """The kind of installation, the folder for received files and the machine files are handed to; existing
     settings stay."""
     config = bb("plugin", "config", "telegram-projects")
@@ -110,6 +110,10 @@ def configure_bridge(kind, inbox, machine=None):
     # Д8: approved people may request access to an employee's private chat out of the box (С62).
     if kind == "employee" and "employeePrivateRequests" in values and values.get("employeePrivateRequests") is not True:
         bb("plugin", "config", "telegram-projects", "set", "employeePrivateRequests", "true")
+    # С135: an employee whose folder lies inside the organization's copy: new bridge threads open in that folder, not in
+    # a worktree of the repository's root (where its rules and skills are not seen). A bridge without the setting: as before.
+    if in_copy and "newThreadsInCheckout" in values and values.get("newThreadsInCheckout") is not True:
+        bb("plugin", "config", "telegram-projects", "set", "newThreadsInCheckout", "true")
     # Voice of the bridge goes through the server's speech service when it is installed (a path that no longer
     # exists, e.g. a retired local recognizer, is replaced; a working custom router stays).
     router = VOICE_ROUTER
@@ -750,7 +754,8 @@ def main():
         raise SystemExit("Update Telegram Bridge through BB Settings → Updates, then rerun setup. "
                          "Transferring coordinator instructions requires stable Telegram Bridge 0.9.21 or later.")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    configure_bridge(args.kind, (args.inbox or root.parent / "telegram-inbox").expanduser().resolve(), args.machine)
+    configure_bridge(args.kind, (args.inbox or root.parent / "telegram-inbox").expanduser().resolve(), args.machine,
+                     in_copy=clone is not None)
     configure_image_gen(args.kind, args.machine, {p["id"]: p for p in bb("plugin", "list")["plugins"]})
     if clone is not None:
         configure_curators(description, employee)

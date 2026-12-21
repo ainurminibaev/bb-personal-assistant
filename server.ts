@@ -21,7 +21,7 @@ import { pauseControl } from "./pause";
 import { autoCases } from "./auto-case";
 import { formatRegistry, organizationOf, organizationPeople, registry } from "./team";
 import { formatUsage, usage } from "./usage";
-import { organizationRoot, turnRules } from "./turn-rules";
+import { checkoutRule, organizationRoot, turnRules } from "./turn-rules";
 import { registerServerSpeech } from "./server-speech";
 import { telegramClientConfig } from "./integrations/client-config.ts";
 import { registerTelegramIntegrationTools } from "./integrations/tools.ts";
@@ -203,6 +203,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     [contact.instructions(threadId), accessLine(), watchLine(), common,
       kindLine(matches(projectId, threadId) ? "owner" : conversationKind(guardPath(), folders.get(projectId), threadId)),
       turnRules(folders.get(projectId), "")?.text ?? null,
+      checkoutRule(folders.get(projectId)),
       openCasesHint(casesRoot(projectId))]
       .filter(Boolean).join("\n\n") || null);
   const platformTools = livePlatformTools(bb.agents as never, threadId =>

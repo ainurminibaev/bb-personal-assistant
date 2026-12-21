@@ -48,10 +48,11 @@ class Expected(unittest.TestCase):
         self.assertNotIn("knowledge-base", states)                       # not for an employee
         asked = [q["name"] for q in completeness.questions(FULL, states)]
         self.assertEqual(sorted(asked), ["agent-mail", "employee-gh", "google-connect", "google-workspace",
-                                         "telegram-integration"])
+                                         "telegram-integration", "vpn-egress"])
 
     def test_answers_close_the_questions(self):
         modules = {"agent-mail": "no", "employee-gh": "no", "google-connect": "yes", "google-workspace": "no",
+                   "vpn-egress": "no",
                    "telegram-integration": {"answer": "later", "until": datetime.date(2027, 1, 10), "why": "нет адреса"},
                    "telegram-bot-api": {"answer": "later", "at": TODAY, "until": datetime.date(2026, 12, 24),
                                         "why": "ждём ключи приложения"}}
@@ -141,7 +142,7 @@ class Result(unittest.TestCase):
 
     def test_complete_with_later_is_the_owners_decision(self):
         modules = {n: "no" for n in ("agent-mail", "employee-gh", "google-connect", "google-workspace",
-                                     "telegram-integration")}
+                                     "telegram-integration", "vpn-egress")}
         modules["backup"] = {"answer": "later", "at": TODAY, "until": datetime.date(2026, 12, 26), "why": "нет цели"}
         states = states_of(modules)
         standing = {name: "1" for name in states}
@@ -240,7 +241,8 @@ class Installer(unittest.TestCase):
 
     def test_answered_but_a_service_missing_is_refused_before_any_change(self):
         with tempfile.TemporaryDirectory() as folder:
-            for name in ("claude-code", "agent-mail", "google-workspace", "telegram-integration", "private-history"):
+            for name in ("claude-code", "agent-mail", "google-workspace", "telegram-integration", "private-history",
+                         "vpn-egress"):
                 completeness.write_answer(Path(folder) / "ws" / completeness.ANSWERS, name, "no", today=TODAY)
             fake = type("F", (), {"probe": lambda self, name, tool: (None if name == "pdf" else "1", "")})()
             runner = FakeRunner({})

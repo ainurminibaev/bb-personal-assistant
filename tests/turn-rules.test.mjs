@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { organizationRoot, roleEssence, turnRules } from "../turn-rules.ts";
+import { checkoutRule, organizationRoot, roleEssence, turnRules } from "../turn-rules.ts";
 
 function org() {
   const root = mkdtempSync(join(tmpdir(), "org-"));
@@ -80,4 +80,17 @@ test("a conversation folder of its own (С76 marker) takes the rules and the rol
   writeFileSync(join(conv, ".vallis-conversation.json"), JSON.stringify({ installation: "/nowhere" }));
   utimesSync(join(conv, ".vallis-conversation.json"), new Date(), new Date(Date.now() + 5000));   // a later edit
   assert.match(turnRules(conv, "Общее правило.").text, /^### Общие правила платформы\nОбщее правило\.$/);   // a broken marker: platform only
+});
+
+test("С135: an employee inside the organization's copy is told to make subthreads and schedules in its own folder", () => {
+  const root = mkdtempSync(join(tmpdir(), "org-"));
+  writeFileSync(join(root, "organization.yml"), "name: example\n");
+  const own = join(root, "employees", "agent-one");
+  mkdirSync(own, { recursive: true });
+  const rule = checkoutRule(own);
+  assert.match(rule, /--environment .*agent-one/);
+  assert.match(rule, /bb automation create/);
+  assert.equal(checkoutRule(root), null);                       // the organization's own folder: nothing to say
+  assert.equal(checkoutRule(mkdtempSync(join(tmpdir(), "solo-"))), null);   // not an organization: as before
+  assert.equal(checkoutRule(undefined), null);
 });

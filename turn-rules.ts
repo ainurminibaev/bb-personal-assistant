@@ -40,6 +40,17 @@ export function organizationRoot(folder: string) {
   return undefined;
 }
 
+/** С135: an employee whose folder lies inside the organization's copy works only there. A subthread or a schedule made
+ * without an environment opens in a copy of the repository's root (BB 0.52), where its rules and skills are not seen. */
+export function checkoutRule(folder?: string) {
+  const root = folder ? organizationRoot(folder) : undefined;
+  if (!folder || !root || root === folder) return null;
+  return `Твоя папка — ${folder}, внутри общей копии организации. Подтред и расписание создавай в ней: ` +
+    `\`bb thread spawn … --environment ${folder}\`, \`bb automation create … --environment ${folder}\` ` +
+    `(или \`--target-thread\` своего треда). Без \`--environment\` BB откроет копию от корня репозитория, где не видно ` +
+    `твоих правил, навыков и файлов (С135).`;
+}
+
 export function roleEssence(role: string) {
   const out: string[] = [];
   let keep = false;

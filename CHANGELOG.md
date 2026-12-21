@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- С135: an employee whose folder lies inside the organization's copy works only in it. Its rules say to make a subthread or a schedule with `--environment <its folder>` (BB 0.52 opens one made without it in a copy of the repository's root, where the employee's rules and skills are not seen), and the installer turns on the bridge's `newThreadsInCheckout` (telegram-projects 0.9.101+) so that `/new` and a new group open there too.
 - The installer started by the BB server also gets the server's address (`BB_SERVER_URL` from `BB_SERVER_PORT`): the server names only its port, and bb went to the default one — on a server shared by several installations that is another installation (refused by its isolation), so the list of tools was not checked again after an update there.
 - The agent's own browser presses what a script makes clickable: the snapshot lists such blocks (a div or span
   with onclick, tabindex or the pointer cursor, short text) as `clickable` with a `[ref]`, and `vallis-browser click
