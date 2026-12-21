@@ -202,6 +202,33 @@ class WatchHubTests(unittest.TestCase):
             res = self.run_(self.held(bad, (CHAT_A, 10)))
             self.assertEqual(res["error"]["code"], "invalid_wait", bad)
 
+    # С29, 21.12: the owner's own forum of topics (only he and bots) reads his personal Telegram like his private chat.
+    def group_caller(self, chat: int, owner: bool = True) -> dict:
+        return {**caller(), "chatKind": "group", "chatId": chat, "topicId": 7,
+                "telegramUserId": OWNER if owner else PERSON, "isOwner": owner, "isAdmin": owner}
+
+    def test_the_owners_own_forum_subscribes_and_reads_like_his_private_chat(self) -> None:
+        OWN, SHARED, BOT = -1007001, -1007002, 30001
+        self.backend.people[OWN] = [(OWNER, False), (BOT, True)]
+        self.backend.people[SHARED] = [(OWNER, False), (BOT, True), (PERSON, False)]
+        ask = lambda action, who, params: self.run_(self.dispatcher.dispatch_raw({"action": action, "caller": who, "params": params}))
+        poll = {"mode": "personal", "chats": [{"chat_id": CHAT_A, "after": 0}]}
+
+        own = ask("watch_poll", self.group_caller(OWN), poll)
+        self.assertTrue(own["ok"], own)
+        hist = ask("read_history", self.group_caller(OWN), {"mode": "personal", "chat_id": CHAT_A})
+        self.assertTrue(hist["ok"], hist)
+        self.assertEqual(self.backend.requests.count(f"chat_people:{OWN}"), 1, "checked once, then remembered")
+
+        shared = ask("watch_poll", self.group_caller(SHARED), poll)
+        self.assertEqual(shared["error"]["code"], "personal_dm_only", "a group with someone else stays a group")
+        guest = ask("watch_poll", self.group_caller(OWN, owner=False), poll)
+        self.assertFalse(guest["ok"])
+        self.assertNotIn(f"chat_people:{OWN}", self.backend.requests[-1:], "a non-owner turn never asks")
+        unknown = ask("read_history", self.group_caller(-1007003), {"mode": "personal", "chat_id": CHAT_A})
+        self.assertEqual(unknown["error"]["code"], "personal_dm_only", "members not known — not promoted")
+        self.assertTrue(any(r.get("action") == "owner_group" and r.get("chat_id") == OWN for r in self.audit_rows()))
+
 
 class FloodGuardTests(unittest.TestCase):
     def test_guard_logs_each_wait_once_and_blocks_until_it_passes(self) -> None:

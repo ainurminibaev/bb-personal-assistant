@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import socket
@@ -67,6 +68,10 @@ def telegram_unavailable(exc: BaseException) -> bool:
         exc = exc.__cause__ or exc.__context__  # type: ignore[assignment]
     return False
 
+
+# Reading actions the owner's own group may use like his private chat (С29, 21.12); writes and permissions stay there.
+OWN_GROUP_READS = frozenset({"list_chats", "list_topics", "read_history", "search_messages", "dump_messages",
+                             "download_media", "watch_poll"})
 
 class TelegramIntegrationDispatcher:
     """Core service dispatcher enforcing caller identity, isolation, and metadata-only auditing."""
@@ -139,6 +144,10 @@ class TelegramIntegrationDispatcher:
             handler = self._handlers.get(action)
             if handler is None:
                 raise ServiceError("unknown_action", f"Unknown action: {action}")
+            if (action in OWN_GROUP_READS and caller.chat_kind == "group" and clean_params.get("mode", "personal") == "personal"
+                    and self.reader is not None and await self.reader.owners_own_group(caller)):
+                # The owner's own forum of topics (only he and bots) reads his personal Telegram like his private chat.
+                caller = dataclasses.replace(caller, chat_kind="owner")
             result = await handler(caller, clean_params)
             return {"ok": True, "result": result}
         except ServiceError as err:

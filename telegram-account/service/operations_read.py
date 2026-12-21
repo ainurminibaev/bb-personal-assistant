@@ -11,6 +11,9 @@ from .client_adapter import ClientFactory, SessionRevokedError, TgMessage
 from .crypto_store import EncryptedConnectionStore
 from .models import ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller
 
+OWN_GROUP_TTL = 600     # seconds a confirmed «only the owner and bots» is trusted
+OWN_GROUP_MEMBERS = 20  # members asked for; a bigger group is not the owner's own
+
 DEFAULT_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB
 MAX_LIMIT = 200
 DIALOGS_TTL = 120.0  # an all-chats connection lists Telegram dialogs at most once in this many seconds
@@ -76,6 +79,39 @@ class ReadOperations:
         self.download_root = Path(download_root).resolve()
         self.max_download_bytes = max_download_bytes
         self._dialogs: dict[str, tuple[float, list[Any]]] = {}
+        self._own_groups: dict[tuple[int, int], tuple[float, bool]] = {}
+
+    async def owners_own_group(self, caller: TrustedCaller) -> bool:
+        """The owner's own group (only he and bots: his forum of topics) is his conversation for reading (С29, 21.12).
+
+        Checked with his own account: one request for the members, remembered for OWN_GROUP_TTL (a «no» for a minute).
+        A group with anybody else in it stays a group: personal chats are not read there.
+        """
+        uid = caller.telegram_user_id
+        if caller.chat_kind != "group" or not caller.is_owner or not caller.has_bot_access or not uid or caller.chat_id >= 0:
+            return False
+        key, now = (uid, caller.chat_id), time.monotonic()
+        hit = self._own_groups.get(key)
+        if hit and now - hit[0] < (OWN_GROUP_TTL if hit[1] else 60):
+            return hit[1]
+        rec = self.store.load("personal", uid)
+        if rec is None or rec.owner_user_id != uid:
+            return False
+        client = self.client_factory(rec.session_string)
+        try:
+            await client.connect()
+            total, members = await client.chat_people(caller.chat_id, OWN_GROUP_MEMBERS)
+        except Exception:
+            return False  # not checked (FLOOD_WAIT, no access): the group is not promoted, the usual refusal follows
+        finally:
+            await client.disconnect()
+        own = (total == len(members) and any(i == uid for i, _ in members)
+               and all(i == uid or bot for i, bot in members))
+        self._own_groups[key] = (now, own)
+        if own:
+            self.audit.record(actor_user_id=uid, mode="personal", connection_id=rec.connection_id,
+                              action="owner_group", chat_id=caller.chat_id, outcome="ok")
+        return own
 
     def _resolve_readable_connection(self, caller: TrustedCaller, mode: IntegrationMode) -> ConnectionRecord:
         uid = caller.require_user()

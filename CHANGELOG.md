@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The owner's own forum of topics (only he and bots in it, checked with his account and remembered for 10 minutes) reads his personal Telegram like his private chat: a topic there can read and subscribe to his personal chats (it was refused with `personal_dm_only`); later looks of such a subscription go with the rights of his own conversation. Groups with anybody else stay refused; sending from the personal account stays in his private chat.
 - Subscriptions are the instant channel: the «Мой Telegram» service holds the plugin's `watch_poll` (`wait_seconds`, up to 10 s) and answers on the Telegram event, so the person's first message wakes the thread within seconds (was 30 s polling plus a 25 s quiet window: 40 s to 5 min). Further messages wait until the thread reads (`watch read`): five messages in a row give one notice. The skill and the rule: the subscription is the main channel; a safety check, if any, is one and rare (in an hour or by the deadline).
 
 ## 0.4.43

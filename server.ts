@@ -270,7 +270,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     ownerThread: () => binding.threadId || undefined,
     callerOf: async threadId => {
       const caller = await resolveCaller(threadId);
-      return caller ? { isOwner: Boolean(caller.isOwner) } : null;
+      return caller ? { isOwner: Boolean(caller.isOwner), chatKind: caller.chatKind } : null;
     },
   });
   bb.background.service("people-watch", {

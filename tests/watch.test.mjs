@@ -28,11 +28,13 @@ function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { i
   };
   let failOnce = null;
   const polls = [];
+  const readers = [];
   const holds = [];
   const reader = {
     // Like the service's watch_poll: messages after `seen`, from memory; held while nothing is new when asked to.
     async poll(w, holdSeconds) {
       polls.push(w.id);
+      readers.push(w.reader ?? w.creator);
       if (holdSeconds) holds.push(holdSeconds);
       if (failOnce) { const e = failOnce; failOnce = null; return e; }
       if (denied.has(w.chat)) return { ok: false, code: "chat_access_denied", message: "Access to this chat is not enabled.", fatal: true };
@@ -61,7 +63,7 @@ function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { i
   const slept = [];
   const at = async seconds => { clock.now = T0 + seconds * 1000; await api.tick(); };
   const release = () => { for (const answer of [...held]) answer(); };
-  return { api, clock, chats, denied, sent, archived, say, at, polls, holds, slept, held, release, failNext: r => { failOnce = r; } };
+  return { api, clock, chats, denied, sent, archived, say, at, polls, readers, holds, slept, held, release, failNext: r => { failOnce = r; } };
 }
 
 const idOf = res => res.stdout.split("\n")[0];
@@ -343,6 +345,24 @@ test("the plugin: the skill and the line for every thread; a look goes to the se
     server.close();
     delete process.env.VALLIS_TG_SOCKET;
   }
+});
+
+test("the owner's own forum: the topic subscribes itself; later looks go with the rights of his conversation", async () => {
+  const w = world({ callers: { "owner-chat": { isOwner: true, chatKind: "owner" }, "calendar-topic": { isOwner: true, chatKind: "group" },
+    "guest-topic": { isOwner: false, chatKind: "group" } } });
+  const add = await w.api.run(["add", "--chat", String(CHAT), "--until", "2h"], { threadId: "calendar-topic" });
+  assert.equal(add.exitCode, 0, add.stderr);
+  w.say(1, { at: T0 + 1000 });
+  await w.at(1);
+  assert.equal(w.sent.length, 1);
+  assert.equal(w.sent[0].threadId, "calendar-topic", "the topic itself is woken");
+  assert.deepEqual(w.readers.slice(-1), ["owner-chat"], "the look after the turn goes with the owner's conversation");
+
+  const guest = await w.api.run(["add", "--chat", String(CHAT), "--until", "2h"], { threadId: "guest-topic" });
+  assert.equal(guest.exitCode, 0, "the fake service does not refuse; the real one refuses personal mode in any other group");
+  w.say(2, { at: T0 + 2000 });
+  await w.at(2);
+  assert.ok(w.readers.includes("guest-topic"), "a guest group is never read with the owner's rights");
 });
 
 test("a chat that comes without a title (a forum on the stand, 21.12) is still named", async () => {

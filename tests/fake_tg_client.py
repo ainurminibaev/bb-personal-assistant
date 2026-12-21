@@ -40,6 +40,7 @@ class FakeTelegramBackend:
         self.requests: list[str] = []                            # every call that would reach Telegram
         self.flood_next: int | None = None                       # the next request gets FLOOD_WAIT of this many s
         self.listeners: list[tuple[str, Any]] = []               # (session, callback) of on_new_message
+        self.people: dict[int, list[tuple[int, bool]]] = {}      # group chat_id -> members (id, is_bot)
 
     def push(self, session_string: str, msg: TgMessage) -> None:
         """A new message arrives in the account's chat: stored, and pushed to that account's connected clients."""
@@ -95,6 +96,11 @@ class FakeTelegramClient:
 
     def on_new_message(self, callback: Any) -> None:
         self.backend.listeners.append((self.session_string, callback))
+
+    async def chat_people(self, chat_id: int, limit: int = 20) -> tuple[int, list[tuple[int, bool]]]:
+        self.backend.request(f"chat_people:{chat_id}")
+        members = self.backend.people.get(chat_id, [])
+        return len(members), members[:limit]
 
     async def get_me(self) -> TgUser | None:
         self.backend.request("get_me")

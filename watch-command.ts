@@ -28,7 +28,7 @@ export interface WatchDeps {
   /** The owner's coordinator conversation of this installation, if any. */
   ownerThread(): string | undefined;
   /** «Мой Telegram»: the conversation's Telegram caller (null — not bound to Telegram). */
-  callerOf(threadId: string): Promise<{ isOwner: boolean } | null>;
+  callerOf(threadId: string): Promise<{ isOwner: boolean; chatKind?: "owner" | "person" | "group" } | null>;
   now?: () => number;
   /** Waits `ms` or until the signal aborts (tests replace it). */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -97,9 +97,15 @@ export function watches(deps: WatchDeps) {
     // The first look checks the right to read this chat now and fixes the window when --after is not given.
     const first = await deps.reader.poll(probe);
     if (!first.ok) return { exitCode: 1, stderr: `Читать этот чат нельзя: ${first.message} (${first.code}).` };
+    // A group conversation knows who is talking only during a turn started by a message there. The owner's own
+    // forum passed the service's check just now (personal mode is refused in any other group); later looks go
+    // with the rights of his own conversation, so the subscription lives on between turns.
+    const owner = deps.ownerThread();
+    const reader = mode === "personal" && caller.chatKind === "group" && caller.isOwner && owner && owner !== threadId ? owner : undefined;
     const newest = first.messages.reduce((m, x) => Math.max(m, x.id), 0);
     const w: Watch = {
       ...probe,
+      ...(reader ? { reader } : {}),
       title: flag(argv, "--title") || first.title || probe.title,  // a forum may come without a title
       ...(after === undefined ? { after: newest, seen: newest } : {}),
     };

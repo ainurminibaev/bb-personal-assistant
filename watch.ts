@@ -29,7 +29,8 @@ export interface Watch {
   after: number;          // the subscriber's window: messages with a greater id
   seen: number;           // the newest message id already looked at
   thread: string;         // the subscribed thread
-  creator: string;        // the conversation whose rights read the chat
+  creator: string;        // the conversation that made the subscription (its rights were checked then)
+  reader?: string;        // whose rights read it later, when not the creator: the owner's conversation for his own forum
   until: number;
   caseId?: string;
   createdAt: number;
@@ -58,7 +59,7 @@ export type ReadResult =
   | { ok: true; title?: string; messages: WatchMessage[] }
   | { ok: false; code: string; message: string; fatal: boolean };
 
-type Target = Pick<Watch, "source" | "mode" | "chat" | "topic" | "creator" | "seen">;
+type Target = Pick<Watch, "source" | "mode" | "chat" | "topic" | "creator" | "reader" | "seen">;
 
 export interface WatchReader {
   /**
@@ -205,7 +206,7 @@ export function serviceReader(
   call: (caller: unknown, action: string, params: Record<string, unknown>) => Promise<ServiceResult>,
 ): WatchReader {
   const ask = async (w: Target, action: string, params: Record<string, unknown>): Promise<ServiceResult | ReadResult> => {
-    const caller = await resolveCaller(w.creator).catch(() => null);
+    const caller = await resolveCaller(w.reader ?? w.creator).catch(() => null);
     if (!caller) return { ok: false, code: "caller_not_bound", message: "the conversation that made the subscription is no longer bound to Telegram", fatal: true };
     const res = await call(caller, action, { mode: w.mode, ...params })
       .catch(e => ({ ok: false as const, error: { code: "service_unavailable", message: (e as Error).message } }));
@@ -228,7 +229,7 @@ export function serviceReader(
       return { ok: true, title: typeof r.chat_title === "string" ? r.chat_title : undefined, messages: toMessages(r.messages) };
     },
     async download(w, messageId) {
-      const caller = await resolveCaller(w.creator).catch(() => null);
+      const caller = await resolveCaller(w.reader ?? w.creator).catch(() => null);
       if (!caller) return { ok: false, message: "the conversation that made the subscription is no longer bound to Telegram" };
       const res = await call(caller, "download_media", { mode: w.mode, chat_id: w.chat, message_id: messageId })
         .catch(e => ({ ok: false as const, error: { message: (e as Error).message } }));
