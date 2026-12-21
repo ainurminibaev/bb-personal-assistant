@@ -121,6 +121,8 @@ written for each agent:
   `employees/<name>/capabilities.yml`:
 
   ```yaml
+  name: Ника                        # how it names itself; absent — the passport's name
+  about: ИИ-помощница отдела        # the words after the name; absent — the passport's position
   capabilities:
     - id: tracker
       title: Задачи в трекере
@@ -133,8 +135,8 @@ written for each agent:
   ```
 - Setup writes them together into the presentation folder: `capabilities.json` for the bridge and the «Что я умею» PDF
   `what-i-can-auto.pdf` (made by `vallis-pdf`; no `vallis-pdf` — no PDF, the rest works). Both are installation files,
-  kept out of git; run setup again after changing `capabilities.yml`. The name and the first line come from the
-  passport (`name`, `position`).
+  kept out of git; run setup again after changing `capabilities.yml`. The name and the words after it come from
+  `name` and `about` of `capabilities.yml`, else from the passport (`name`, `position`).
 - In «только этот чат» the bridge shows only the abilities offered there, each with a few words, without a button. In
   the other two — the list of titles and the button «Основные возможности», which sends the full list with examples
   and the PDF. The line how to address the agent is added by the bridge from its own settings: a bot that sees all

@@ -60,8 +60,17 @@ class CapabilitiesTest(unittest.TestCase):
         self.assertEqual(lines[1]["title"], "Контроль договорённостей с поставщиками")
         self.assertEqual(problems, [])
 
+    def test_the_agent_names_itself_by_capabilities_yml_else_by_the_passport(self):
+        passport = {"name": "Вероника", "position": "цифровой сотрудник"}
+        self.assertEqual(capabilities.heading(self.folder, passport, organization.load_yaml),
+                         ("Вероника", "цифровой сотрудник"))
+        self.own("name: Ника\nabout: ИИ-помощница отдела\ncapabilities: []\n")
+        self.assertEqual(capabilities.heading(self.folder, passport, organization.load_yaml),
+                         ("Ника", "ИИ-помощница отдела"))
+
     def test_wrong_lines_are_said_and_skipped(self):
-        self.own("""capabilities:
+        self.own("""colour: blue
+capabilities:
   - id: one
     title: Одна
     chats: [internal, everyone]
@@ -77,6 +86,7 @@ class CapabilitiesTest(unittest.TestCase):
         self.assertIn("one.colour: unknown field", text)
         self.assertIn("needs id and title", text)
         self.assertIn("ability one: named twice", text)
+        self.assertIn("capabilities.yml colour: unknown field", text)
 
     def test_write_gives_the_bridge_file_and_the_pdf(self):
         lines, _ = self.collect()
@@ -91,7 +101,7 @@ class CapabilitiesTest(unittest.TestCase):
         original = capabilities.pdf_command
         capabilities.pdf_command = lambda: "vallis-pdf"
         try:
-            note = capabilities.write(presentation, {"name": "Ника", "position": "помощник отдела закупок"}, lines, run)
+            note = capabilities.write(presentation, "Ника", "помощник отдела закупок", lines, run)
         finally:
             capabilities.pdf_command = original
         data = json.loads((presentation / capabilities.OUT_FILE).read_text(encoding="utf-8"))
@@ -108,7 +118,7 @@ class CapabilitiesTest(unittest.TestCase):
         presentation.mkdir()
         for name in (capabilities.OUT_FILE, capabilities.PDF_FILE):
             (presentation / name).write_text("old", encoding="utf-8")
-        note = capabilities.write(presentation, {}, [])
+        note = capabilities.write(presentation, "", "", [])
         self.assertIn("не описаны", note)
         self.assertEqual(sorted(p.name for p in presentation.iterdir()), [])
 

@@ -13,7 +13,9 @@ One ability (capabilities.yml has them under `capabilities:`):
       example: «следи за обещаниями в этом чате»
       chats: [internal, insiders, chat]   # the chat's data access values where it is offered; absent — everywhere
       on_request: true                    # switched on by a request in the chat
-An employee line with the id of a module line replaces it; `hidden: true` removes it.
+An employee line with the id of a module line replaces it; `hidden: true` removes it. `name` and `about` at the top of
+capabilities.yml say how the agent names itself («Я **Ника** — ИИ-помощница отдела»); without them — the passport's
+`name` and `position`.
 """
 
 import json
@@ -62,13 +64,28 @@ def _line(item, where, problems):
     return line
 
 
+def _own(folder, load_yaml):
+    path = Path(folder) / OWN_FILE
+    data = load_yaml(path) if path.is_file() else None
+    return data if isinstance(data, dict) else ({} if data is None else {"capabilities": None})
+
+
+def heading(folder, passport, load_yaml):
+    """How the agent names itself: capabilities.yml name/about, else the passport's name/position."""
+    own = _own(folder, load_yaml)
+    name = str(own.get("name") or (passport or {}).get("name") or "").strip()
+    about = str(own.get("about") or (passport or {}).get("position") or "").strip()
+    return name[:60], about[:200]
+
+
 def collect(registry, decisions, folder, load_yaml):
     """The abilities of this installation: the employee's own first, then those of the installed modules.
     registry — tools.yml lines; decisions — tools.select (name → (selected, level, reason)); folder — the employee's."""
     problems, own = [], []
-    path = Path(folder) / OWN_FILE
-    if path.is_file():
-        data = load_yaml(path)
+    if (Path(folder) / OWN_FILE).is_file():
+        data = _own(folder, load_yaml)
+        for key in sorted(set(data) - {"name", "about", "capabilities"}):
+            problems.append(f"{OWN_FILE} {key}: unknown field, not used")
         items = data.get("capabilities")
         if not isinstance(items, list):
             problems.append(f"{OWN_FILE}: capabilities: with a list of abilities")
@@ -120,11 +137,10 @@ def pdf_command():
     return shutil.which("vallis-pdf") or next((p for p in ("/usr/local/bin/vallis-pdf",) if os.access(p, os.X_OK)), None)
 
 
-def write(presentation, passport, lines, run=subprocess.run):
+def write(presentation, name, about, lines, run=subprocess.run):
     """capabilities.json and the PDF into the presentation folder. Returns one readiness line."""
     folder = Path(presentation)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    name, about = str(passport.get("name") or "").strip(), str(passport.get("position") or "").strip()
     target = folder / OUT_FILE
     if not lines:
         target.unlink(missing_ok=True)

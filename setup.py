@@ -253,7 +253,8 @@ def configure_capabilities(folder, employee, decisions):
     lines, problems = capabilities.collect(REGISTRY, decisions, folder, organization.load_yaml)
     for problem in problems:
         print(f"Возможности агента: {problem}", flush=True)
-    print(capabilities.write(Path(folder) / "presentation", employee, lines), flush=True)
+    name, about = capabilities.heading(folder, employee, organization.load_yaml)
+    print(capabilities.write(Path(folder) / "presentation", name, about, lines), flush=True)
 
 
 def avatar_file(folder, employee):
