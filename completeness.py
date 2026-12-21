@@ -162,7 +162,9 @@ def standing(registry, states, facts):
             found[name] = UNCHECKED
             continue
         try:
-            found[name] = facts.probe(name, tool)[0]
+            fact, note = facts.probe(name, tool)
+            # a plugin stands when BB runs it: one that is disabled or failed to start is not there for the agents
+            found[name] = None if probe == "bb-plugin" and ("disabled" in note or "not running" in note) else fact
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
             found[name] = None
         if found[name] is None and tool.get("scope") == "server" and os.geteuid() != 0 and _closed(tool):

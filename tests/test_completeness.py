@@ -257,6 +257,22 @@ class Probes(unittest.TestCase):
         from updates import observe
         return observe.Facts({"workspace": str(workspace)}, self.NoBB(), FULL)
 
+    def test_plugin_stands_only_when_running(self):
+        class Facts:
+            def __init__(self, plugins):
+                self.plugins = plugins
+
+            def probe(self, name, tool):
+                from updates import observe
+                return observe.Facts.probe(self, name, tool)
+        line = {"probe": "bb-plugin", "kind": "plugin"}
+        states = {"design-studio": ("expected", "")}
+        for plugin, expected in (({"version": "0.1.0", "status": "running"}, "0.1.0"),
+                                 ({"version": "0.1.0", "status": "failed"}, None),
+                                 ({"version": "0.1.0", "status": "running", "enabled": False}, None)):
+            found = completeness.standing({"design-studio": line}, states, Facts({"design-studio": plugin}))
+            self.assertEqual(found["design-studio"], expected, plugin)
+
     def test_mcp_moved_to_the_catalog_file(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / ".bb").mkdir()

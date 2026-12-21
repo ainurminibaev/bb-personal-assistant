@@ -190,6 +190,8 @@ class Facts:
             if not plugin:
                 return None, ""
             note = "" if plugin.get("enabled", True) else "disabled"
+            if plugin.get("status") and plugin["status"] != "running":
+                note = (note + "; " if note else "") + f"not running: {plugin['status']}"
             if str(plugin.get("source", "")).startswith("path:"):
                 note = (note + "; " if note else "") + "source is a folder"
             return str(plugin.get("version") or "?"), note
