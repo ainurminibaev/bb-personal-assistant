@@ -1,3 +1,4 @@
+import os
 import sys
 import tempfile
 import unittest
@@ -55,10 +56,15 @@ class SetupLanguageTest(unittest.TestCase):
                 argv = ["setup.py", "--workspace", str(Path(work) / "ws"), "--machine", "host", "--yes", *requested]
                 # Account tools (context-mode, skills, hooks) are tested in test_tools.py without a network.
                 browsers = []
+                # С139: the installer edits the account's Codex config; here it is a folder of the test, never the real one.
+                codex_home = Path(work) / "codex-home"
                 with patch.object(sys, "argv", argv), patch.object(setup, "bb", cli), \
                         patch.object(setup, "REGISTRY", PLUGINS), \
+                        patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}), \
+                        patch.object(setup.shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}"), \
                         patch.object(setup.tools, "install_browser", lambda tool, data: browsers.append(data)):
                     setup.main()
+                    self.assertIn("apps = false", (codex_home / "config.toml").read_text())
                     # The browser is put into the data folder of this BB, also when the plugin came with BB.
                     self.assertEqual(browsers[-1], Path(work) / "bb-data")
                     self.assertIn("knowledge-base", plugins)
