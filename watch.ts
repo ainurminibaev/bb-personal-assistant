@@ -5,14 +5,17 @@ import { randomBytes } from "node:crypto";
  * rights of the conversation that created the subscription; when the other side answered, the subscribed thread gets
  * ONE message — however many messages and files came — and reads them itself with `watch read`.
  *
- * The subscription is the instant channel (owner, 21.12): the person's first message wakes the thread at once — the
- * service holds the plugin's look (`watch_poll` with `wait_seconds`) and answers on the Telegram event. Then nothing
- * more is sent until the thread reads with `watch read`, so a person writing five messages in a row gives one notice.
+ * The service hands a message over at once (it holds the plugin's look, `watch_poll` with `wait_seconds`, until the
+ * Telegram event). The thread is woken when the person has been quiet QUIET_MS after the last message, and no later
+ * than CAP_MS after the first one of the series: one notice for the whole series (owner, 21.12: «дать 1–2 минуты,
+ * чтобы человек дописал»). Then nothing more is sent until the thread reads with `watch read`.
  * Nothing here reads the meaning of a message: only ids, authors and dates. Docs: ai_agents docs/tasks/people-messages.md.
  */
 
 export const HOLD_SECONDS = 10;         // the service holds one look this long when nothing is new (its maximum)
 export const POLL_MS = 5_000;           // looks never come more often than this when the service cannot hold them
+export const QUIET_MS = 60_000;         // a series closes when the person has written nothing this long…
+export const CAP_MS = 120_000;          // …or this long after its first message, if they keep writing
 export const MAX_LIFE_MS = 86_400_000;      // at most a day (owner, 20.12): then the thread decides whether to wait on
 export const FAILURES_TO_STOP = 20;     // ~10 minutes of reads failing for a reason that may pass
 
@@ -98,9 +101,9 @@ function dateOf(m: WatchMessage, now: number): number {
 }
 
 /**
- * One read applied to a subscription. Returns the updated subscription and the notice to send: at once for the
- * person's first message, nothing more while that notice is unread. Own messages (the owner wrote in the chat himself)
- * move the window but never wake the thread.
+ * One read applied to a subscription. Returns the updated subscription and the notice to send when the person's
+ * series is complete (quiet QUIET_MS, or CAP_MS from its first message); nothing while a notice is unread. Own
+ * messages (the owner wrote in the chat himself) move the window but never wake the thread.
  */
 export function step(w: Watch, messages: WatchMessage[], now: number): { watch: Watch; notice: { count: number; files: number } | null } {
   const next: Watch = { ...w, pending: [...w.pending], failures: 0, lastError: undefined };
@@ -114,9 +117,16 @@ export function step(w: Watch, messages: WatchMessage[], now: number): { watch: 
     next.firstAt = next.firstAt === undefined ? at : Math.min(next.firstAt, at);
     next.lastAt = next.lastAt === undefined ? at : Math.max(next.lastAt, at);
   }
-  if (!next.pending.length || next.unread) return { watch: next, notice: null };
+  if (!next.pending.length || next.unread || next.firstAt === undefined || next.lastAt === undefined) return { watch: next, notice: null };
+  if (now - next.lastAt < QUIET_MS && now - next.firstAt < CAP_MS) return { watch: next, notice: null };
   const notice = { count: next.pending.length, files: next.pendingFiles };
   return { watch: next, notice };
+}
+
+/** When the series of a subscription closes (ms since the epoch), if one is waiting to be announced. */
+export function dueAt(w: Watch): number | undefined {
+  if (!w.pending.length || w.unread || w.firstAt === undefined || w.lastAt === undefined) return undefined;
+  return Math.min(w.lastAt + QUIET_MS, w.firstAt + CAP_MS);
 }
 
 /** After the notice is delivered: the batch counts as announced. */
@@ -175,7 +185,7 @@ export function expiredText(w: Watch): string {
 
 export function describe(w: Watch): string {
   return `${w.id}\t«${w.title}» (чат ${w.chat}${w.topic ? `, тема ${w.topic}` : ""})\tтред ${w.thread}\tдо ${when(w.until)}`
-    + `\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут уведомления"})` : ""}${w.lastError ? `\tошибка чтения: ${w.lastError}` : ""}`;
+    + `\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут, пока человек допишет"})` : ""}${w.lastError ? `\tошибка чтения: ${w.lastError}` : ""}`;
 }
 
 export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number, string>): string {

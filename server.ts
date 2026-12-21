@@ -99,7 +99,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
   };
   // С29: subscriptions need «Мой Telegram»; without it the line would send threads to a command that cannot read.
   const watchLine = () => telegramIntegrationSkills().length
-    ? "Ждёшь ответа человека в Telegram — подписка, а не частые проверки: `bb personal-assistant watch add …` (себе или треду, для которого отправил сообщение); ответ придёт сразу, за секунды, одним уведомлением до `watch read`; страховка — одна редкая проверка своим решением (через час или к сроку); снять — `watch cancel` (С29, навык people-messages)." : null;
+    ? "Ждёшь ответа человека в Telegram — подписка, а не частые проверки: `bb personal-assistant watch add …` (себе или треду, для которого отправил сообщение); ответ придёт одним уведомлением на серию — через минуту тишины, не позже 2 минут от первого сообщения (код входа — держи страницу ввода живой); следующее — после `watch read`; страховка — одна редкая проверка своим решением (через час или к сроку); снять — `watch cancel` (С29, навык people-messages)." : null;
   // Commitments between people and the daily digest (С91, С92): only the owner's conversation reads the groups.
   // A group's or a person's conversation gets only «что я обещал?» (my-commitments): its own chat, the person's own promises.
   const commitmentSkills = (owner = true) => (process.env.PATH ?? "").split(":").some(dir => dir && existsSync(join(dir, "vallis-commitments")))

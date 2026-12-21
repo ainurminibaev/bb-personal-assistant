@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exampleUntil, watches } from "../watch-command.ts";
-import { HOLD_SECONDS, POLL_MS, step } from "../watch.ts";
+import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, step } from "../watch.ts";
 
 // С29: a thread subscribes to a person's answer in one Telegram chat. Invented chats, people and threads only.
 const CHAT = -1001234, OTHER_CHAT = -1009999;
@@ -68,66 +68,84 @@ function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { i
 
 const idOf = res => res.stdout.split("\n")[0];
 
-test("the first answer wakes the thread at once; more messages wait for its read; after the read the next one wakes it", async () => {
+test("the person's series wakes the thread once, a minute after they went quiet; more wait for its read; then the next series wakes it", async () => {
   const w = world();
   w.say(100, { own: true });                                  // the question, sent from the owner's account
   const add = await w.api.run(["add", "--chat", String(CHAT), "--after", "100", "--thread", "project-thread", "--until", "24h"], { threadId: "owner-chat" });
   assert.equal(add.exitCode, 0, add.stderr);
   const id = idOf(add);
-  w.say(101, { at: T0 + 60_000 });
-  await w.at(60);
-  assert.equal(w.sent.length, 1, "woken by the first message, no quiet window");
+  w.say(101, { at: T0 + 60_000 }); await w.at(60);
+  w.say(102, { at: T0 + 70_000 }); await w.at(70);
+  await w.at(129);
+  assert.equal(w.sent.length, 0, "the person may still be writing");
+  await w.at(130);
+  assert.equal(w.sent.length, 1, "a minute of quiet after the last message");
   assert.equal(w.sent[0].threadId, "project-thread");
-  assert.match(w.sent[0].text, /Ответили в переписке «Пётр»: 1 сообщение\./);
+  assert.match(w.sent[0].text, /Ответили в переписке «Пётр»: 2 сообщения\./);
   assert.match(w.sent[0].text, new RegExp(`watch read ${id}`));
   assert.match(w.sent[0].text, /Пока не прочитаешь, новых уведомлений по этой переписке не будет/);
 
-  w.say(102, { at: T0 + 62_000 }); w.say(103, { at: T0 + 64_000, file: "смета.pdf" });
-  for (const s of [62, 64, 90, 300]) await w.at(s);
+  w.say(103, { at: T0 + 140_000, file: "смета.pdf" });
+  for (const s of [140, 300]) await w.at(s);
   assert.equal(w.sent.length, 1, "nothing more until the thread reads");
-  assert.match((await w.api.run(["list"], { threadId: "project-thread" })).stdout, /\(\+2 после уведомления, ещё не прочитаны\)/);
+  assert.match((await w.api.run(["list"], { threadId: "project-thread" })).stdout, /\(\+1 после уведомления, ещё не прочитаны\)/);
 
   const read = await w.api.run(["read", id], { threadId: "project-thread" });
   assert.equal(read.exitCode, 0, read.stderr);
   assert.doesNotMatch(read.stdout, /^№100 /m, "the window starts after the question");
   assert.match(read.stdout, /№101 .* Пётр: сообщение 101/);
   assert.match(read.stdout, /\[файл: смета\.pdf → \/downloads\/103\.pdf\]/);
-  await w.at(310);
+  await w.at(400);
   assert.equal(w.sent.length, 1, "what the thread read does not wake it again");
-  assert.match((await w.api.run(["list"], { threadId: "project-thread" })).stdout, /ответов: 3\t|ответов: 3$/m);
 
   w.say(104, { at: T0 + 400_000 });
-  await w.at(400);
-  assert.equal(w.sent.length, 2, "after the read the next message wakes the thread");
+  await w.at(459);
+  assert.equal(w.sent.length, 1);
+  await w.at(460);
+  assert.equal(w.sent.length, 2, "after the read the next series wakes the thread");
   assert.match(w.sent[1].text, /1 сообщение\./);
 });
 
-test("a series of five messages in a row gives one notice", async () => {
+test("a series of five messages in a row gives one notice; one writing without a break is told about within two minutes", async () => {
   const w = world();
   await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
   for (let i = 1; i <= 5; i += 1) { w.say(i, { at: T0 + i * 1000 }); await w.at(i); }
+  await w.at(5 + QUIET_MS / 1000);
   assert.equal(w.sent.length, 1, `notices: ${w.sent.length}`);
+  assert.match(w.sent[0].text, /5 сообщений/);
+
+  const busy = world();
+  await busy.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
+  let first;
+  for (let s = 10; s <= 300 && !busy.sent.length; s += 10) {
+    busy.say(s, { at: T0 + s * 1000 }); first ??= s;
+    await busy.at(s);
+  }
+  assert.equal(busy.sent.length, 1);
+  assert.ok(busy.clock.now - (T0 + first * 1000) <= CAP_MS, "no later than two minutes from the first message");
 });
 
-test("between passes the service holds the look: a message wakes the thread within a second, not on a timer", async () => {
+test("between passes the service holds the look: a message reaches the plugin within a second; the wait ends when the series closes", async () => {
   const w = world();
   await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
   await w.api.tick();
   const started = Date.now();
   const waiting = w.api.wait();
-  setTimeout(() => w.say(1), 50);
+  setTimeout(() => w.say(1, { at: T0 }), 50);
   await waiting;
-  await w.api.tick();
-  assert.equal(w.sent.length, 1);
-  assert.ok(Date.now() - started < 1000, `woken in ${Date.now() - started} ms`);
+  assert.ok(Date.now() - started < 1000, `the event reached the plugin in ${Date.now() - started} ms`);
   assert.deepEqual(w.holds, [HOLD_SECONDS]);
   assert.deepEqual(w.slept, [], "no timer when the service answered on the event");
+  await w.api.tick();
+  assert.equal(w.sent.length, 0, "the person may still be writing");
 
-  // Nothing comes: the held look ends with nothing new — the next pass starts at once, without a timer.
-  const quiet = w.api.wait();
-  setTimeout(() => w.release(), 20);
-  await quiet;
-  assert.equal(w.held.size, 0);
+  // The next wait ends when the series closes — a minute after the message — not on the next held look.
+  await w.api.wait();
+  assert.deepEqual(w.slept, [QUIET_MS]);
+  w.clock.now = T0 + QUIET_MS;
+  await w.api.tick();
+  assert.equal(w.sent.length, 1);
+  w.release();
 });
 
 test("a held look still pending is reused by the next wait, not doubled; a service that cannot hold is asked every POLL_MS", async () => {
@@ -184,7 +202,7 @@ test("at most a day; at the end the thread itself is told how to subscribe again
   const w = world();
   const id = idOf(await w.api.run(["add", "--chat", String(CHAT), "--until", "24h"], { threadId: "owner-chat" }));
   w.say(5, { at: T0 + 1000 });
-  await w.at(60);
+  await w.at(1 + QUIET_MS / 1000);
   assert.equal(w.sent.length, 1, "the answer is announced");
   await w.at(86_400 + 40);
   assert.equal(w.sent.length, 2);
@@ -234,7 +252,8 @@ test("FLOOD_WAIT: the subscription waits without counting failures and goes on a
   assert.equal(w.sent.length, 0, "no end line: waiting is not a failure");
   assert.match((await w.api.run(["list"], { threadId: "project-thread" })).stdout, /FLOOD_WAIT/);
   w.say(7, { at: T0 + 1230_000 });
-  await w.at(1260);
+  await w.at(1230);
+  await w.at(1230 + QUIET_MS / 1000);
   assert.equal(w.sent.length, 1);
   assert.match(w.sent[0].text, /1 сообщение/);
 });
@@ -255,13 +274,16 @@ test("an archived thread drops its subscription silently; a closed chat ends it 
   assert.match(w.sent[0].text, /читать её больше нельзя — Access to this chat is not enabled/);
 });
 
-test("step: the first message of the person makes the notice; nothing while a notice is unread", () => {
+test("step: quiet window and cap; nothing while a notice is unread", () => {
   const base = { id: "w-1", source: "telegram", mode: "personal", chat: CHAT, title: "Пётр", after: 0, seen: 0, thread: "t", creator: "c",
     until: T0 + 86_400_000, createdAt: T0, pending: [], answered: 0, files: 0, pendingFiles: 0, notices: 0, failures: 0 };
   const m = (id, at, own = false) => ({ id, date: new Date(at).toISOString(), text: "", own });
-  assert.deepEqual(step(base, [m(1, T0)], T0).notice, { count: 1, files: 0 });
-  assert.equal(step(base, [m(1, T0, true)], T0).notice, null, "own messages never wake");
-  assert.equal(step({ ...base, unread: true }, [m(1, T0)], T0).notice, null);
+  assert.equal(step(base, [m(1, T0)], T0 + QUIET_MS - 1).notice, null);
+  assert.deepEqual(step(base, [m(1, T0)], T0 + QUIET_MS).notice, { count: 1, files: 0 });
+  const { watch } = step(base, [m(1, T0)], T0 + 1000);
+  assert.deepEqual(step(watch, [m(2, T0 + CAP_MS - 1000)], T0 + CAP_MS).notice, { count: 2, files: 0 }, "the cap closes a running series");
+  assert.equal(step(base, [m(1, T0, true)], T0 + CAP_MS).notice, null, "own messages never wake");
+  assert.equal(step({ ...base, unread: true }, [m(1, T0)], T0 + CAP_MS).notice, null);
 });
 
 test("the plugin: the skill and the line for every thread; a look goes to the service's watch_poll, one notice", async () => {
@@ -353,7 +375,7 @@ test("the owner's own forum: the topic subscribes itself; later looks go with th
   const add = await w.api.run(["add", "--chat", String(CHAT), "--until", "2h"], { threadId: "calendar-topic" });
   assert.equal(add.exitCode, 0, add.stderr);
   w.say(1, { at: T0 + 1000 });
-  await w.at(1);
+  await w.at(1 + QUIET_MS / 1000);
   assert.equal(w.sent.length, 1);
   assert.equal(w.sent[0].threadId, "calendar-topic", "the topic itself is woken");
   assert.deepEqual(w.readers.slice(-1), ["owner-chat"], "the look after the turn goes with the owner's conversation");

@@ -1,5 +1,5 @@
 import {
-  announced, describe, endText, FAILURES_TO_STOP, formatRead, HOLD_SECONDS, isFloodWait, newId, noticeText, parseUntil,
+  announced, describe, dueAt, endText, FAILURES_TO_STOP, formatRead, HOLD_SECONDS, isFloodWait, newId, noticeText, parseUntil,
   POLL_MS, readUpTo, step, type ReadResult, type Watch, type WatchReader,
 } from "./watch.ts";
 
@@ -111,7 +111,7 @@ export function watches(deps: WatchDeps) {
     };
     await locked(async () => save([...(await load()), w]));
     wake();
-    return { exitCode: 0, stdout: `${w.id}\nПодписка на ответ в «${w.title}» после сообщения №${w.after}: тред ${w.thread} получит уведомление сразу, как ответят (следующее — после \`watch read\`), до ${new Date(w.until).toISOString().slice(0, 16).replace("T", " ")} UTC.` };
+    return { exitCode: 0, stdout: `${w.id}\nПодписка на ответ в «${w.title}» после сообщения №${w.after}: тред ${w.thread} получит одно уведомление на серию ответов — через минуту тишины после последнего сообщения, не позже 2 минут от первого (следующее — после \`watch read\`), до ${new Date(w.until).toISOString().slice(0, 16).replace("T", " ")} UTC.` };
   }
 
   async function list(argv: string[], threadId: string): Promise<Result> {
@@ -202,13 +202,16 @@ export function watches(deps: WatchDeps) {
 
   /**
    * Between passes: the service holds one look per subscription (HOLD_SECONDS) and answers on the Telegram event, so
-   * this returns within a second of the person's message. A look still held from the last wait is reused, not doubled.
-   * A service that cannot hold (or refuses) answers at once: then the passes come every POLL_MS.
+   * this returns within a second of the person's message; it also returns when a waiting series closes (QUIET_MS /
+   * CAP_MS), so the notice is not late. A look still held from the last wait is reused, not doubled. A service that
+   * cannot hold (or refuses) answers at once: then the passes come every POLL_MS.
    */
   async function wait(signal?: AbortSignal): Promise<void> {
     const sleep = deps.sleep ?? realSleep;
     const started = Date.now();
     const live = (await load()).filter(w => w.until > now());
+    const due = live.map(dueAt).filter((t): t is number => t !== undefined);
+    const dueIn = due.length ? Math.max(0, Math.min(...due) - now()) : undefined;
     const news = live.map(w => {
       let look = inflight.get(w.id);
       if (!look) {
@@ -219,14 +222,17 @@ export function watches(deps: WatchDeps) {
       }
       return look;
     });
+    const stop = new AbortController();  // ends the series timer once this wait is over
     const heard = await new Promise<boolean>(resolve => {
       wakeUp = () => resolve(true);
       signal?.addEventListener("abort", () => resolve(true), { once: true });
       for (const look of news) void look.then(got => { if (got) resolve(true); });
+      if (dueIn !== undefined) void sleep(dueIn, signal ? AbortSignal.any([signal, stop.signal]) : stop.signal).then(() => resolve(true));
       void Promise.all(news).then(() => resolve(false));
       if (!news.length) resolve(false);
     });
     wakeUp = null;
+    stop.abort();
     const left = POLL_MS - (Date.now() - started);
     if (!heard && left > 0) await sleep(left, signal);
   }
