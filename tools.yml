@@ -431,7 +431,7 @@ tools:
     class: choice
     question: «Мой Telegram» — агент работает с личным или общим аккаунтом Telegram (QR-вход, права по чатам)?
     recommended: false
-    preconditions: [https-address, tg-app-keys]
+    preconditions: [https-address, tg-app-keys, egress]
     scope: server
     where: /opt/vallis-integrations/telegram-releases    # выпуски службы; /usr/local/bin/vallis-tg-status
     latest: platform

@@ -73,7 +73,8 @@ preconditions:
     check: пробный запрос из учётки к каждому адресу; через прокси — curl -x <прокси> https://api.telegram.org → 302
     who: server-admin
     default_from: прокси сервера — закрытый файл /etc/vallis-proxy/<имя>.env (root, 600); BB и decide берут из него
-      HTTPS_PROXY, HTTP_PROXY и NO_PROXY=127.0.0.1,localhost,::1, местный Bot API — PROXY_URL
+      HTTPS_PROXY, HTTP_PROXY и NO_PROXY=127.0.0.1,localhost,::1, местный Bot API — PROXY_URL; служба «Моего Telegram»
+      ходит через тот же redsocks (deploy/telegram-local.sh egress --host-user vallis-tg-<экземпляр>)
 
   https-address:
     what: внешний HTTPS-адрес сервера — для «Моего Telegram»
