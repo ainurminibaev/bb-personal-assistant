@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.41
 
 - Subscriptions: the example moment in the `--until` refusal is built from the current time (a few hours ahead, in UTC) instead of a fixed date that had already passed; the usage line and the people-messages skill show the format instead.
 - Tool catalog: the repository is public since 21.12 — the line installs it over https from `^0.4.1`, no read key; the `catalog-key` precondition is gone.
