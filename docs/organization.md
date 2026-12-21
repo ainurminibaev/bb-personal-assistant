@@ -108,8 +108,11 @@ The texts and the PDF are the employee's, in `employees/<name>/presentation/`:
   `> quote`, lines starting with `- `), no HTML, at most 3500 characters; the bridge sends the text as it is, in one
   message. Do not write how to address the bot: when people cannot just write in the group (the bot does not see all
   messages, or answers only on a mention) the bridge adds that line itself.
-- The button «Что я умею» is under the introduction only when `what-i-can.pdf` is there (a PDF up to 20 MB). Whoever
-  taps it in the group gets the PDF there as a reply to the introduction; a repeat within a minute is told it is above.
+- The button «Что я умею» is under the «Рабочий чат» introduction only, when `what-i-can.pdf` is there (a PDF up to
+  20 MB); «Общий вид» has no button — the list of skills is not shown there. Whoever taps it in the group gets the PDF
+  there as a reply to the introduction; a repeat within a minute is told it is above.
+- Removed from a group and added again, the bot asks the owner again and introduces itself again; the group's
+  conversation and settings stay as they were. This is also how to repeat the introduction.
 - Files are read when used: updating them needs no restart or reinstall. No text for the chosen mode — the agent
   introduces itself in its own words (short for «Общий вид»), without the button.
 - Setup writes the folder into the bridge's setting `presentationDir` (only when it is empty); another folder can be
