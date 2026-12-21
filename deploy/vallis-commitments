@@ -894,7 +894,7 @@ def facts(item, t, date, titles, tail=None):
         else:
             out.append(t["no_due"])
     if item.get("for"):
-        out.append(f"{t['for']} {item['for']}")
+        out.append(f"→ {item['for']}")       # «для Анна Лебедева» needs the right case; an arrow needs none
     if titles:
         out.append(titles.get(item["chat"]) or item["chat"])
     if item["opened"] == date and item["state"] == OPEN:

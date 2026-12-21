@@ -194,7 +194,7 @@ class Commitments(unittest.TestCase):
                                         "За день: новых 2 · договорённостей 1 · уточнить 1\n"), text)
         # No PDF here: the rest goes in the text. Bold number and the item as a link, a grey line under it.
         self.assertIn("⚪ **Остальное открытое**\nБорис Орлов\n"
-                      f"**1.** [прислать смету по складу](https://t.me/c/{CHAT[4:]}/102)\n*до 12.03 · для Анна Лебедева · новое*\n"
+                      f"**1.** [прислать смету по складу](https://t.me/c/{CHAT[4:]}/102)\n*до 12.03 · → Анна Лебедева · новое*\n"
                       "Вера Сомова\n**2.** [посмотреть договор с подрядчиком]", text)
         self.assertIn("⚪ **Уточнить: поручение ли это**\nГлеб Юдин\n**3.** [глянуть логи]", text)
         self.assertNotIn("2026-", text)                                    # dates as people write them
@@ -242,7 +242,7 @@ class Commitments(unittest.TestCase):
         self.out("update", dogovor, "--due", "2026-03-14", "--by", "Вера Сомова", "--date", "2026-03-10")
         text = self.digest("--date", "2026-03-13")
         self.assertIn("🔴 **Просрочено**\nБорис Орлов\n**1.** [прислать смету по складу]", text)
-        self.assertIn("*до 12.03 · просрочено на 1 день · для Анна Лебедева*", text)
+        self.assertIn("*до 12.03 · просрочено на 1 день · → Анна Лебедева*", text)
         self.assertIn("🟡 **Срок сегодня и завтра**\nВера Сомова\n**2.** [посмотреть договор", text)
         self.assertEqual(text.count("**1.**"), 1)                          # one commitment — one line
 
@@ -267,7 +267,7 @@ class Commitments(unittest.TestCase):
         self.out("update", smeta, "--due", "2026-03-13", "--by", "Борис Орлов", "--message", 111, "--date", "2026-03-11")
         full = self.full("--date", "2026-03-11")
         self.assertIn("## Изменено за день\n\n**1.** [прислать смету по складу]", full)
-        self.assertIn("до 13.03 · для Анна Лебедева · было срок: 12.03", full)
+        self.assertIn("до 13.03 · → Анна Лебедева · было срок: 12.03", full)
         item = next(i for i in self.out("list", "--json") if i["id"] == smeta)
         self.assertEqual(item["history"][-1]["link"], f"https://t.me/c/{CHAT[4:]}/111")
 
@@ -406,7 +406,7 @@ class Commitments(unittest.TestCase):
         text = self.run_tool("mine", "--person", 9002, env=boris).stdout
         self.assertIn("**Ваши открытые поручения**", text)
         self.assertIn("**1.** [прислать смету по складу]", text)
-        self.assertIn("для Анна Лебедева · Команда «Ромашка»*", text)
+        self.assertIn("→ Анна Лебедева · Команда «Ромашка»*", text)
         self.assertNotIn("Вера", text)                                     # not other people's
         self.assertNotIn("остатки", text)                                  # not from a chat he is not in
         for other in ("9003", "9005", "7777"):                             # not someone else's list by naming their ID
@@ -589,7 +589,7 @@ class Commitments(unittest.TestCase):
         self.first_day()
         text = self.digest("--date", "2026-03-10")
         self.assertIn("**Commitments — 10 March**", text)
-        self.assertIn("*due 12.03 · for Анна Лебедева · new*", text)
+        self.assertIn("*due 12.03 · → Анна Лебедева · new*", text)
 
 
 if __name__ == "__main__":

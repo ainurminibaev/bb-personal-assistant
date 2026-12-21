@@ -7,7 +7,7 @@
   открытых — в PDF», and the PDF (vallis-pdf) has the full list by people and dates with numbers, dates and links,
   plus what was closed, changed and agreed today. Without vallis-pdf the whole list goes as text. An item is a bold
   number and its wording as the link to the message, with a grey line under it: «до 21.12, 12:00 · просрочено на
-  1 день · для …» — no ISO dates, no chains of dashes. One person in the chat — no names on the lines, else grouped
+  1 день · → Анна Лебедева» (an arrow, not «для» with a name in the wrong case) — no ISO dates, no chains of dashes. One person in the chat — no names on the lines, else grouped
   by people. The title is «Поручения — 21 декабря».
 - Numbers are short and every chat has its own: 1, 2, 3… in the order of the digest; a closed item gives its number
   back. «3 сделано» means number 3 of the last digest or list that chat got: `close 3 --in owner` (or a group's or a
