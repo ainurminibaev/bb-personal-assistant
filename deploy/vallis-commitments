@@ -209,13 +209,20 @@ def home():
     return Path(os.environ["VALLIS_COMMITMENTS_HOME"])
 
 
-def hand_over(argv):
-    """Run in a conversation: pass the arguments to the plugin, which does the work on the server's side."""
+def hand_over(argv, local_too=False):
+    """Run in a conversation: pass the arguments to the plugin, which does the work on the server's side with the
+    copy of this program from its own package. So the agent's command, whatever copy of it the installer once put on
+    the PATH, always works as the installed release of the plugin does. `local_too`: the guide and the help, which keep
+    nothing, are answered by this copy when there is no BB or no plugin to answer them."""
     command = [os.environ.get("BB_CLI") or "bb", "personal-assistant", "commitments", *argv]
     try:
         done = subprocess.run(command, text=True, capture_output=True)
     except OSError as error:
+        if local_too:
+            return
         fail(f"cannot reach BB ({error.strerror}): the list of commitments is kept by the platform's plugin")
+    if local_too and done.returncode:
+        return
     sys.stdout.write(done.stdout)
     sys.stderr.write(done.stderr)
     sys.exit(done.returncode)
@@ -1386,9 +1393,10 @@ def cmd_guide(args):
 
 def main(argv=None):
     given = sys.argv[1:] if argv is None else argv
-    # The help and the guide keep nothing: they answer on the spot. Everything else is done on the server's side.
-    if not os.environ.get("VALLIS_COMMITMENTS_HOME") and given[:1] != ["guide"] and not {"-h", "--help"} & set(given):
-        hand_over(given)
+    # In a conversation everything is done on the server's side by the plugin's own copy — the guide and the help too,
+    # so an older copy on the PATH never shows older words; with no BB or plugin they are answered here.
+    if not os.environ.get("VALLIS_COMMITMENTS_HOME"):
+        hand_over(given, local_too=given[:1] == ["guide"] or bool({"-h", "--help"} & set(given)))
     parser = argparse.ArgumentParser(prog="vallis-commitments", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `vallis-commitments` on the PATH hands the guide and the help to the plugin too, as it already did every other
+  command: the agent's command and the plugin run the plugin's own copy, so an older copy the installer once put on
+  the PATH (a plugin update does not touch it) never shows older words. With no BB or plugin the guide and the help
+  are answered by the copy itself. The copy on the PATH has to be renewed once more to carry this.
 - The daily run of commitments says which part is read: the chats only; the list of commitments is the agent's to
   change. «read only» in its first line made an agent take the list's folder for read-only and stop.
 - С141: the owner's conversation comes from the bridge (`ownerConversation`, bridge 0.9.106+): after /new in the owner's

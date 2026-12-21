@@ -603,6 +603,22 @@ class Commitments(unittest.TestCase):
         self.assertIn("unknown command commitments", done.stderr)
         self.assertIn("vallis-commitments collect", self.run_tool("guide").stdout)   # the guide and the help need no plugin
 
+    def test_the_agents_command_and_the_plugin_run_one_file(self):
+        # An older copy on the PATH (the installer put it there once; a plugin update does not touch it) shows the
+        # guide and the help of the plugin's own copy: the agent and the plugin read the same words.
+        old = self.tmp / "old-vallis-commitments"
+        old.write_text(TOOL.read_text(encoding="utf-8").replace('GUIDE = """The daily run:', 'GUIDE = """OLD COPY. The daily run:'),
+                       encoding="utf-8")
+        run = lambda *a: subprocess.run([sys.executable, str(old), *a], capture_output=True, text=True, env=self.env)
+        self.assertIn("OLD COPY", subprocess.run([sys.executable, str(old), "guide"], capture_output=True, text=True,
+                                                 env={**self.env, "VALLIS_COMMITMENTS_HOME": str(self.store)}).stdout)
+        guide = run("guide")
+        self.assertEqual(guide.returncode, 0, guide.stderr)
+        self.assertNotIn("OLD COPY", guide.stdout)
+        self.assertEqual(guide.stdout, self.run_tool("guide").stdout)
+        self.assertNotIn("OLD COPY", run("--help").stdout)
+        self.assertEqual(json.loads(run("list", "--json").stdout), self.out("list", "--json"))
+
     def test_unwritable_folder_is_said_in_words_not_worked_around(self):
         blocked = self.tmp / "blocked"
         blocked.mkdir()
