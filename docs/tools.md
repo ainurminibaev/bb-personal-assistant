@@ -48,9 +48,16 @@ tools:
   `needs_setup` (a program or a key is missing), `needs_login` (no login yet), `installed`. Google Drive, Docs and
   Sheets (`google-workspace`, off by default; skill `google-workspace` for the login) is such a line.
   A line with `check` is a plain command of the package: it is copied and must answer `<command> <check>`
-  (`commitments`: `vallis-commitments guide`, see `docs/commitments.md`).
+  (`commitments`: `vallis-commitments guide`, see `docs/commitments.md`). `work_check` — one real action after the
+  check (`persistent-browser`: a page opens in its own tab `status-check`); it fails → `needs_setup`.
 - `setting` — what has to be configured after installation (`env` variable or `file` in the installation's closed
-  folder); without it the line is `needs_setup`.
+  folder); without it the line is `needs_setup`. `probe_url` — one harmless call of the service with the key
+  (`Authorization: Bearer`): refused (401/403) → `needs_setup`, budget exhausted (429) or no answer → `error`.
+
+**«Installed» means it works (С134).** `setup.py completeness`, the installer's last pass and the acceptance take the
+state of every line from `tools status` and count a line as standing only when it is `installed`: a skill whose key
+is missing or refused stands, but does not work — the report shows the columns «стоит» and «работает» and the
+installation is incomplete. When `tools status` cannot be read the report says that only the presence was checked.
 
 **Everything the platform puts on a server has a line (С134).** Lines of the kinds `bb`, `agent-cli`, `runtime`,
 `container`, `backup`, `apt`, `description` and `config` are only described: BB, the server setup or a script of

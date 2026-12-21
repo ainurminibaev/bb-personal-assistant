@@ -1,12 +1,15 @@
 """Completeness of an installation (С134, update-architecture §13): expected set, questions, answers, preconditions
 before installing and the loud result after."""
 import datetime
+import io
+import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -129,6 +132,10 @@ class Result(unittest.TestCase):
         self.assertEqual([r["name"] for r in report["later"]], ["telegram-bot-api"])
         text = completeness.render(report)
         self.assertIn("УСТАНОВКА НЕПОЛНАЯ", text)
+        # С134: «стоит» and «работает» apart — the line is there, its check did not pass
+        self.assertIn("не стоит 1, стоит, но не работает 1", text)
+        self.assertRegex(text, r"image-gen\s+да\s+нет\s+войти в Codex")
+        self.assertRegex(text, r"pdf\s+нет\s+нет\s+не стоит")
         self.assertIn("позже: telegram-bot-api — 2026-12-24: ждём ключи", text)
         self.assertEqual(acceptance.check_composition(report)["state"], acceptance.FAIL)
 
@@ -145,6 +152,52 @@ class Result(unittest.TestCase):
         self.assertTrue(completeness.render(report).startswith("Установка полная"))
         self.assertEqual(acceptance.check_composition(report)["state"], acceptance.OWNER)
         self.assertEqual(acceptance.check_composition(None)["state"], acceptance.UNCHECKED)
+
+
+class WorksNotJustStands(unittest.TestCase):
+    """С134: `setup.py completeness` and the acceptance count a line as standing only when `tools status` says it
+    works — a mailbox skill with no accepted key stood «28 из 28» before."""
+
+    def test_completeness_takes_the_state_of_the_tools(self):
+        states = states_of({})
+        standing = {name: "1" for name in states}
+        rows = [{"id": "agent-mail", "state": "needs_setup", "reason": "no ключ почтового сервиса", "action": "x"}]
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(completeness, "describe", return_value=("employee", {}, {}, Path(folder) / "e.yml")), \
+                patch.object(completeness, "expected", return_value=(states, [])), \
+                patch.object(completeness, "facts_of", return_value=(MagicMock(), None)), \
+                patch.object(completeness, "standing", return_value=standing), \
+                patch.object(completeness, "tool_rows", return_value=rows) as asked, \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            code = completeness.main(["completeness", "--workspace", folder])
+        asked.assert_called_once()
+        self.assertEqual(code, completeness.INCOMPLETE)
+        self.assertRegex(out.getvalue(), r"agent-mail\s+да\s+нет\s+no ключ почтового сервиса")
+
+    def test_without_the_state_it_says_only_presence_was_checked(self):
+        states = states_of({})
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(completeness, "describe", return_value=("employee", {}, {}, Path(folder) / "e.yml")), \
+                patch.object(completeness, "expected", return_value=(states, [])), \
+                patch.object(completeness, "facts_of", return_value=(MagicMock(), None)), \
+                patch.object(completeness, "standing", return_value={n: "1" for n in states}), \
+                patch.object(completeness, "tool_rows", return_value=None), \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            completeness.main(["completeness", "--workspace", folder, "--json"])
+        self.assertIn("проверено только наличие", json.loads(out.getvalue())["problems"][0])
+
+    def test_the_updates_executor_is_found_by_its_command(self):
+        self.assertIn("/usr/local/bin/vallis-updates", FULL["updates-executor"]["check_commands"])
+
+    def test_the_agent_mail_key_is_a_precondition_checked_before(self):
+        self.assertIn("agentmail-key", completeness.BEFORE)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENTMAIL_API_KEY", None)
+            account = MagicMock(home=Path("/nonexistent"), which=lambda p: None)
+            with patch.object(completeness.tools, "Account", return_value=account):
+                wrong = completeness.check_precondition("agentmail-key", ["agent-mail"], FULL, None,
+                                                        {"catalog": completeness.catalog()})
+        self.assertIn("нет ключа AGENTMAIL_API_KEY", wrong)
 
 
 class Installer(unittest.TestCase):

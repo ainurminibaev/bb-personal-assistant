@@ -632,6 +632,13 @@ def _cli_state(name, tool, level, account):
         if done.returncode:
             return _row(name, tool, level, "needs_setup",
                         f"{program} {' '.join(tool['check'])}: {(done.stderr or done.stdout).strip()[-200:]}", RERUN)
+        if tool.get("work_check"):  # С134: the program present is not yet the program working — one real action
+            done = account.run(program, *tool["work_check"], timeout=180)
+            if tool.get("work_after"):
+                account.run(program, *tool["work_after"], timeout=60)
+            if done.returncode:
+                return _row(name, tool, level, "needs_setup", f"{program} {' '.join(tool['work_check'])} does not work: "
+                            f"{(done.stderr or done.stdout).strip()[-200:]}", RERUN)
         return _row(name, tool, level, "installed", tool.get("check_note", ""))
     key = account.home / ".config" / "vallis" / "age.key"
     missing = [p for p in tool.get("requires", []) if not account.which(p)]
@@ -950,9 +957,56 @@ def tool_state(name, tool, decision, account, plugins, bb_home, errors, data_dir
             where = " or ".join(x for x in (env and f"the store ({env})", env and f"the {env} variable", file) if x)
             row.update(state="needs_setup", reason=f"no {setting.get('what', 'setting')}: {where}",
                        action=f"put it into {where} (not into a repository)")
+        elif setting.get("probe_url"):
+            # С134: a key that is there is not yet a key that works — one harmless call of the service says so
+            said = probe_setting(setting, account, stored)
+            if said:
+                row.update(state=said[0], reason=said[1], action=said[2])
     if row["state"] != "installed" and name in errors and row["state"] != "error":
         row.update(state="error", reason=errors[name], action=f"fix the reason, then {RERUN}")
     return row
+
+
+def _setting_value(setting, account, stored):
+    """The value of a line's key for one probe call (never printed): the environment, the store, then the file."""
+    env, file = setting.get("env"), setting.get("file")
+    if env and os.environ.get(env, "").strip():
+        return os.environ[env].strip()
+    if stored:
+        done = account.run("vallis-secret", "run", env, "--", "printenv", env, timeout=30)
+        if done.returncode == 0 and done.stdout.strip():
+            return done.stdout.strip()
+    if file:
+        try:
+            return (account.home / file.removeprefix("~/")).read_text(encoding="utf-8").strip().removeprefix(f"{env}=")
+        except OSError:
+            return None
+    return None
+
+
+def probe_setting(setting, account, stored, opener=None):
+    """None when the service accepts the key, else (state, reason, action): refused → needs_setup, no answer → error."""
+    import urllib.error
+    import urllib.request
+    what = setting.get("what", "setting")
+    value = _setting_value(setting, account, stored)
+    if not value:
+        return "needs_setup", f"{what}: the value is empty", "put the key again (not into a repository)"
+    request = urllib.request.Request(setting["probe_url"], headers={"Authorization": f"Bearer {value}"})
+    try:
+        with (opener or urllib.request.urlopen)(request, timeout=20) as answer:
+            code = answer.status
+    except urllib.error.HTTPError as error:
+        code = error.code
+    except (OSError, ValueError) as error:
+        return "error", f"{what}: the service did not answer ({_err(error)})", "check the way out to the service (egress)"
+    if code in (401, 403):
+        return "needs_setup", f"{what}: the service refused the key (HTTP {code})", "put a valid key"
+    if code == 429:
+        return "error", f"{what}: the key is accepted, the budget is exhausted (HTTP 429)", "top the budget up"
+    if code >= 400:
+        return "error", f"{what}: the service answered HTTP {code}", "check the service"
+    return None
 
 
 def install_tool(name, tool, account, plugins, bb, cache, source=None, admins=()):
@@ -1458,6 +1512,22 @@ def split_problems(problems):
     return blocking, [p for p in problems if p.endswith(UNKNOWN_FIELD)]
 
 
+def workspace_status(registry, root, bb, kind, name, description, employee, problems=()):
+    """The state of every line of an assistant's or an employee's installation folder (`tools status`): the same
+    report the installer prints and the completeness counts with (С134: a line stands only when it works)."""
+    decisions, _ = select(registry, kind, description, employee)
+    servers, mcp_problems = mcp_servers(description, employee, name) if name else ({}, [])
+    keys, _, secret_problems = described_secrets(description, employee, name) if name else ({}, [], [])
+    account = Account()
+    errors = read_errors(root / STATE_FILE)
+    rows = states(registry, decisions, account, plugin_list(bb), account.home, errors["tools"],
+                  root, servers, errors["mcp"], bb_data_dir(bb), keys=keys)
+    spaces, space_problems = described_spaces(description, employee, name) if name else ({}, [])
+    space_list = space_rows(spaces, rows, root.parent.parent if name else None, description, employee)
+    return report(kind, rows, list(problems) + mcp_problems + secret_problems + space_problems, name,
+                  spaces=space_list, accesses=access_rows(account))
+
+
 def settings_form(root):
     """The form of the installation's settings: field names of its description files, no values (for the report)."""
     import organization as org
@@ -1683,16 +1753,7 @@ def main(argv=None):
             else:
                 print(f"{args.only}: installed")
             return 0
-        servers, mcp_problems = mcp_servers(description, employee, name) if name else ({}, [])
-        keys, _, secret_problems = described_secrets(description, employee, name) if name else ({}, [], [])
-        account = Account()
-        errors = read_errors(root / STATE_FILE)
-        rows = states(registry, decisions, account, plugin_list(bb), account.home, errors["tools"],
-                      root, servers, errors["mcp"], bb_data_dir(bb), keys=keys)
-        spaces, space_problems = described_spaces(description, employee, name) if name else ({}, [])
-        space_list = space_rows(spaces, rows, root.parent.parent if name else None, description, employee)
-        data = report(kind, rows, problems + more + mcp_problems + secret_problems + space_problems, name,
-                      spaces=space_list, accesses=access_rows(account))
+        data = workspace_status(registry, root, bb, kind, name, description, employee, problems + more)
         save_report(root, data)
     if args.json:
         json.dump(data, sys.stdout, ensure_ascii=False, indent=2)

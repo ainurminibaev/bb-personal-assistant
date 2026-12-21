@@ -255,8 +255,8 @@ def check_composition(report):
     if report["missing"] or report["questions"]:
         parts = [f"{m['name']} ({m['why'] or m['state']})" for m in report["missing"]]
         parts += [f"{q['name']} (нет ответа)" for q in report["questions"]]
-        return _row("composition", FAIL, f"состав неполный: стоит {report['expected'] - len(report['missing'])} из "
-                    f"{report['expected']}; не хватает: " + ", ".join(parts),
+        return _row("composition", FAIL, f"состав неполный: работает {report['expected'] - len(report['missing'])} из "
+                    f"{report['expected']}; не стоит или не работает: " + ", ".join(parts),
                     "поставить недостающее или записать «позже» с датой и причиной (setup.py completeness)")
     if report["later"]:
         return _row("composition", OWNER, f"состав полный, кроме отложенного: " + ", ".join(
@@ -272,7 +272,8 @@ def composition(root, data_dir):
         kind, organization_, employee, _ = completeness.describe(root)
         states, _ = completeness.expected(registry, kind, organization_, employee)
         facts, _ = completeness.facts_of(completeness.profile(root, data_dir), registry)
-        return completeness.result(registry, states, completeness.standing(registry, states, facts))
+        return completeness.result(registry, states, completeness.standing(registry, states, facts),
+                                   completeness.tool_rows(root))
     except (OSError, ValueError, KeyError, RuntimeError, SystemExit):
         return None
 

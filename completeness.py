@@ -27,7 +27,7 @@ INCOMPLETE = 3                            # exit code of the installer when the 
 # Preconditions a person or the server must meet before the installer may start; the others (a login, a key the
 # agent asks for) are states the installer reports at the end, after putting everything else.
 BEFORE = ("root", "node-version", "user-manager", "cgroup2", "egress", "tg-app-keys", "openai-key",
-          "python-pdf", "https-address")
+          "python-pdf", "https-address", "agentmail-key")
 EGRESS_HOSTS = ("https://api.telegram.org", "https://api.openai.com", "https://github.com", "https://registry.npmjs.org")
 WHO = {"installer": "установщик", "platform": "платформа", "server-admin": "администратор сервера",
        "organization-admin": "администратор организации", "owner": "владелец установки"}
@@ -227,6 +227,25 @@ def check_precondition(name, rows, registry, runner, context):
                 closed.append(url.split("//", 1)[1])
         return None if not closed else ("нет выхода к " + ", ".join(closed) +
                                         " — прокси сервера (/etc/vallis-proxy/<имя>.env, docs/egress.md)")
+    if name == "agentmail-key":
+        # the line's own setting: the key is somewhere the agent finds it and the service accepts it (С134)
+        account = tools.Account()
+        for row in rows:
+            setting = registry[row].get("setting") or {}
+            env, file = setting.get("env"), setting.get("file")
+            stored = False
+            if env and account.which("vallis-secret"):
+                listed = account.run("vallis-secret", "list", "--json", timeout=30)
+                try:
+                    stored = any(r["name"] == env for r in json.loads(listed.stdout)["secrets"])
+                except (ValueError, KeyError, TypeError):
+                    stored = False
+            if not (stored or (env and os.environ.get(env)) or (file and (account.home / file.removeprefix("~/")).is_file())):
+                return f"нет ключа {env or file}: " + context["catalog"].get(name, {}).get("what", name)
+            said = tools.probe_setting(setting, account, stored) if setting.get("probe_url") else None
+            if said:
+                return said[1]
+        return None
     if name in ("tg-app-keys", "openai-key", "https-address", "python-pdf"):
         # needed by lines of the server or of «My Telegram»: they are put by root with the keys; a line that does not
         # stand is already listed under root, the key is named here so the administrator brings both at once
@@ -269,7 +288,8 @@ def result(registry, states, standing_, tool_rows=None):
             if standing_.get(name) == UNCHECKED:
                 unchecked.append(name)
             elif row and row.get("state") not in (None, "installed"):
-                missing.append({"name": name, "state": row["state"], "why": row.get("action") or row.get("reason") or ""})
+                missing.append({"name": name, "state": row["state"],
+                                "why": " → ".join(x for x in (row.get("reason"), row.get("action")) if x)})
             elif not standing_.get(name):
                 missing.append({"name": name, "state": "absent", "why": "не стоит"})
         elif state == "later":
@@ -285,11 +305,17 @@ def render(report):
     lines = []
     total, missing = report["expected"], report["missing"]
     if missing:
-        lines.append(f"УСТАНОВКА НЕПОЛНАЯ: стоит {total - len(missing)} из {total}")
+        # С134: «стоит» — строка есть; «работает» — её проверка прошла (ключ принят, программа отвечает, плагин запущен)
+        absent = [row for row in missing if row["state"] == "absent"]
+        lines.append(f"УСТАНОВКА НЕПОЛНАЯ: работает {total - len(missing)} из {total}"
+                     + (f", не стоит {len(absent)}" if absent else "")
+                     + (f", стоит, но не работает {len(missing) - len(absent)}" if len(missing) > len(absent) else ""))
+        lines.append(f"  {'строка':<24} {'стоит':<6} {'работает':<9} почему")
         for row in missing:
-            lines.append(f"  {row['name']:<24} {row['state']:<12} {row['why']}")
+            stands = "нет" if row["state"] == "absent" else "да"
+            lines.append(f"  {row['name']:<24} {stands:<6} {'нет':<9} {row['why']}")
     else:
-        lines.append(f"Установка полная: {total} из {total}")
+        lines.append(f"Установка полная: {total} из {total}, все работают")
     if report.get("unchecked"):
         lines.append("  не проверено этой учёткой (видно от root, setup.py completeness): " + ", ".join(report["unchecked"]))
     for row in report["later"]:
@@ -403,6 +429,21 @@ def server_modules(argv):
 
 # --- commands -------------------------------------------------------------------------------------------------
 
+def tool_rows(root):
+    """The state of every installable line (`tools status`: plugin running, key accepted, program answers its check),
+    or None when this BB cannot be asked here. С134: the completeness counts a line as standing only when it works."""
+    root = Path(root).expanduser().resolve()
+    try:
+        bb = tools.bb_command(["bb"])
+        kind, name, description, employee, problems = tools.describe_folder(root)
+        if kind is None:
+            config = bb("plugin", "config", "telegram-projects")
+            kind = config.get("values", config).get("installKind") or "assistant"
+        return tools.workspace_status(tools.load(), root, bb, kind, name, description, employee)["tools"]
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError, SystemExit):
+        return None
+
+
 def describe(root):
     """(kind, organization, employee, answers file) of an installation folder."""
     root = Path(root).expanduser().resolve()
@@ -459,8 +500,12 @@ def main(argv):
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, SystemExit):
         pass
     facts, _ = facts_of(profile(args.workspace.expanduser().resolve(), data_dir), registry)
-    report = result(registry, states, standing(registry, states, facts))
-    report["problems"] = [str(p) for p in problems]
+    rows = tool_rows(args.workspace)
+    report = result(registry, states, standing(registry, states, facts), rows)
+    if rows is None:
+        report["problems"] = ["состояние инструментов не прочитано (BB этой установки не ответил): "
+                              "проверено только наличие, не работа"]
+    report["problems"] = report.get("problems", []) + [str(p) for p in problems]
     if args.json:
         print(json.dumps(report, ensure_ascii=False))
     else:

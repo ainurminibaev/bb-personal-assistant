@@ -207,6 +207,7 @@ tools:
       what: ключ почтового сервиса (настройка организации или владельца)
       env: AGENTMAIL_API_KEY
       file: ~/.secrets/agentmail.key
+      probe_url: https://api.agentmail.to/v0/inboxes   # С134: ключ принят сервисом — список ящиков отвечает
     installs: [assistant, employee, agents]
 
   claude-md-guard:
@@ -290,8 +291,9 @@ tools:
     rollback: snapshot
     approval: auto
     path: deploy/persistent-browser/vallis-browser   # навык persistent-browser приходит с плагином платформы
-    check: [--check]
-    check_note: браузер не запускается; нужна сборка web-reading-browsers и vallis-secret для паролей
+    check: [--check]                                 # установка без запуска браузера
+    work_check: [open, --tab, status-check, https://example.com]   # С134: настоящий запуск в своей вкладке
+    check_note: браузер открывает страницу; пароли — из vallis-secret
     requires: [vallis-web]                           # общая сборка Patchright и Chromium из web-reading-browsers
     installs: [assistant, employee]
 
@@ -754,6 +756,7 @@ tools:
     class: required
     preconditions: [root]
     kind: service
+    check_commands: [/usr/local/bin/vallis-updates]
     check_units: [vallis-updates.timer]
     units: [vallis-updates.service]
     names: [vallis-updates]

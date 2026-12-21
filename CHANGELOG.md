@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Completeness (С134): «installed» now means «works». `setup.py completeness` and the acceptance take `tools status` like the installer's last pass, so a line that is there but fails its check (no key, a key the service refuses, a program that does not answer, a plugin not running) counts as missing; the report has the columns «стоит» and «работает» and shows the reason with the action. Without `tools status` it says only the presence was checked.
+- agent-mail: the key is tried with one call of the mail service (`setting.probe_url`); refused → `needs_setup`, 429 → `error`. The key is now a precondition checked before the installation (`agentmail-key`: in the store, the variable or the file, and accepted).
+- persistent-browser: `work_check` opens a page in its own tab `status-check`; the misleading note «браузер не запускается» (printed on success) is replaced.
+- updates-executor: the line finds `/usr/local/bin/vallis-updates` (`check_commands`); `tools status` said «the service of the server is not installed» everywhere before.
+
 ## 0.4.41
 
 - Subscriptions: the example moment in the `--until` refusal is built from the current time (a few hours ahead, in UTC) instead of a fixed date that had already passed; the usage line and the people-messages skill show the format instead.

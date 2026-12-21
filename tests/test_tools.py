@@ -1,7 +1,7 @@
 """Platform tools: selection by the description, MCP connections, and one state for every line of the list."""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, unittest, urllib.error
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import tools  # noqa: E402
@@ -227,6 +227,27 @@ class States(unittest.TestCase):
                                                               '[{"command": "python3 claude_md_guard.py"}]}]}}')
         self.assertEqual(self.state("claude-md-guard")["state"], "installed")
 
+    def test_the_persistent_browser_must_open_a_page(self):
+        """С134: `--check` looks at the installation without a browser; the line works only when a page opens —
+        in its own tab, so an agent's page is not taken away."""
+        calls = []
+
+        def run(*args, **kwargs):
+            calls.append(args)
+            failed = args[1] == "open" and self.broken
+            return subprocess.CompletedProcess(args, 1 if failed else 0, "", "Chrome did not start" if failed else "")
+        self.account.programs.add("vallis-browser")
+        self.account.run = run
+        self.broken = False
+        row = self.state("persistent-browser")
+        self.assertEqual(row["state"], "installed")
+        self.assertNotIn("не запускается", row["reason"])
+        self.assertIn(("vallis-browser", "open", "--tab", "status-check", "https://example.com"), calls)
+        self.broken = True
+        row = self.state("persistent-browser")
+        self.assertEqual(row["state"], "needs_setup")
+        self.assertIn("Chrome did not start", row["reason"])
+
     def test_mail_needs_its_key(self):
         platform = {"personal-assistant": {"id": "personal-assistant", "enabled": True}}
         with patch.dict(os.environ, {}, clear=False):
@@ -236,7 +257,25 @@ class States(unittest.TestCase):
             self.assertIn("AGENTMAIL_API_KEY", row["reason"])
             (self.home / ".secrets").mkdir()
             (self.home / ".secrets" / "agentmail.key").write_text("k")
-            self.assertEqual(self.state("agent-mail", platform)["state"], "installed")
+            seen = []
+
+            def answer(code):
+                def urlopen(request, timeout=None):
+                    seen.append(request.get_header("Authorization"))
+                    if code >= 400:
+                        raise urllib.error.HTTPError(request.full_url, code, "", {}, None)
+                    return MagicMock(status=code, __enter__=lambda s: s, __exit__=lambda s, *a: False)
+                return urlopen
+            # С134: a key that is there must also be accepted — the service's list of mailboxes answers
+            with patch("urllib.request.urlopen", answer(200)):
+                self.assertEqual(self.state("agent-mail", platform)["state"], "installed")
+            self.assertEqual(seen, ["Bearer k"])
+            with patch("urllib.request.urlopen", answer(401)):
+                row = self.state("agent-mail", platform)
+            self.assertEqual(row["state"], "needs_setup")
+            self.assertIn("refused the key", row["reason"])
+            with patch("urllib.request.urlopen", side_effect=OSError("no route")):
+                self.assertEqual(self.state("agent-mail", platform)["state"], "error")
         self.assertEqual(self.state("agent-mail")["reason"], "the personal-assistant plugin is not installed")
 
     def test_service_reads_its_own_state(self):
