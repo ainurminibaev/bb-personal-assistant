@@ -217,8 +217,12 @@ def probe(x, s):
     with os.fdopen(fd, "w") as f:
         json.dump(test_config(x, int(s["test_port"])), f)
     env = dict(os.environ, XRAY_LOCATION_ASSET=s["assets"])
-    proc = subprocess.Popen([s["xray"], "run", "-c", cfg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            env=env)
+    try:
+        proc = subprocess.Popen([s["xray"], "run", "-c", cfg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                env=env)
+    except OSError:
+        os.remove(cfg)                 # the temporary config never outlives a failed start
+        raise
     try:
         for _ in range(25):
             try:
