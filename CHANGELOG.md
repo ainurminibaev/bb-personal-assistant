@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.39
 
 - Completeness of an installation (С134), step 1: every line of `tools.yml` is `required`, `choice` (with the question an installation is asked once) or a `dependency`, and names its `preconditions` from the new catalog `preconditions.yml` (what, how to check, who provides it, where a default value lies). The release check refuses a line without a class, a choice without its question, an unknown or unused precondition and a Node pin below a line's `node_min`. Answers `yes / no / later` live in `modules:` of `organization.yml` and `employee.yml`; a required line cannot be «no» and waits «later» 7 days at most. The pinned Node is 24.22.3: context-mode 2.2.1 needs 24.15 or newer, so a new server got it without context-mode.
 - Completeness of an installation (С134), step 2: the installer asks the open questions of the modules (`--ask`, or `setup.py questions` / `setup.py answer`), checks the preconditions of every expected line before any change (a new installation does not start: `УСТАНОВКА НЕ НАЧАТА` with the line, the reason and who fixes it) and every expected line at the end (`УСТАНОВКА НЕПОЛНАЯ`, exit code 3). `setup.py completeness` repeats the check; acceptance has the row «состав». `deploy/server-setup.sh` ends with `setup.py server-modules`: the shared services of the server for the new account, a loud list when a key is missing.
