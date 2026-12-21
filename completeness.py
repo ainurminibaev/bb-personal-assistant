@@ -26,7 +26,7 @@ ANSWERS = Path("local") / "modules.yml"   # an assistant has no description: its
 INCOMPLETE = 3                            # exit code of the installer when the installation is not complete
 # Preconditions a person or the server must meet before the installer may start; the others (a login, a key the
 # agent asks for) are states the installer reports at the end, after putting everything else.
-BEFORE = ("root", "node-version", "user-manager", "cgroup2", "egress", "catalog-key", "tg-app-keys", "openai-key",
+BEFORE = ("root", "node-version", "user-manager", "cgroup2", "egress", "tg-app-keys", "openai-key",
           "python-pdf", "https-address")
 EGRESS_HOSTS = ("https://api.telegram.org", "https://api.openai.com", "https://github.com", "https://registry.npmjs.org")
 WHO = {"installer": "установщик", "platform": "платформа", "server-admin": "администратор сервера",
@@ -227,15 +227,6 @@ def check_precondition(name, rows, registry, runner, context):
                 closed.append(url.split("//", 1)[1])
         return None if not closed else ("нет выхода к " + ", ".join(closed) +
                                         " — прокси сервера (/etc/vallis-proxy/<имя>.env, docs/egress.md)")
-    if name == "catalog-key":
-        for row in rows:
-            source = str(registry[row].get("source", ""))
-            url = source.removeprefix("git:").rsplit("@", 1)[0] if source.startswith("git:ssh://") else ""
-            if url:
-                done = _run(runner, "git", "ls-remote", "--heads", url, timeout=30)
-                if done.returncode != 0:
-                    return (f"нет доступа на чтение к {url} — ключ на чтение (deploy key) у учётки")
-        return None
     if name in ("tg-app-keys", "openai-key", "https-address", "python-pdf"):
         # needed by lines of the server or of «My Telegram»: they are put by root with the keys; a line that does not
         # stand is already listed under root, the key is named here so the administrator brings both at once

@@ -68,11 +68,6 @@ preconditions:
     check: AGENTMAIL_API_KEY есть в хранилище доступов (vallis-secret), пробный список ящиков отвечает
     who: organization-admin
 
-  catalog-key:
-    what: ключ на чтение закрытого репозитория каталога инструментов (deploy key, без записи)
-    check: git ls-remote репозитория каталога под учёткой BB
-    who: organization-admin
-
   egress:
     what: выход в сеть к Telegram, OpenAI, GitHub, npm и Docker Hub (С132); где они закрыты — через прокси сервера
     check: пробный запрос из учётки к каждому адресу; через прокси — curl -x <прокси> https://api.telegram.org → 302
