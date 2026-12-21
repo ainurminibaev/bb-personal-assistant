@@ -15,6 +15,7 @@ employees/
     employee.yml          this employee
     AGENTS.md             role and rules (CLAUDE.md: one line @AGENTS.md)
     skills/<skill>/       own skills
+    presentation/         how it introduces itself in a new group (see below)
     plans/, knowledge/    working documents of the team
 RUN.md                    how employees are installed, updated and rolled back; where secrets live (names only)
 ```
@@ -89,6 +90,30 @@ The owner pauses an employee with words in his private chat with it («оста�
 «включи» → `resume`), or in a terminal of the server. While paused every turn of its BB — groups, people's chats,
 schedule runs — waits in BB's queue (`message.dispatch`, «wait») and runs after the start; the owner's private chat
 passes. Nothing is dropped and no data is touched. `pause-status` tells the state.
+
+## Introduction in a new group and «Что я умею»
+
+When the employee is added to a group, the owner's card in its private chat asks how to introduce itself there:
+**Рабочий чат** (the full introduction: what it helps with and can do) or **Общий вид** (short, without the list of
+skills — e.g. a chat with suppliers). The choice approves the group's settings; the bot then posts the introduction.
+The texts and the PDF are the employee's, in `employees/<name>/presentation/`:
+
+| File | What it is |
+|---|---|
+| `intro-work.md` | introduction for «Рабочий чат» |
+| `intro-general.md` | introduction for «Общий вид» |
+| `what-i-can.pdf` | «Что я умею»: the PDF sent by the button under the introduction |
+
+- Texts are Markdown as in the agent's Telegram replies (`**bold**`, `*italic*`, `[link](https://…)`, `` `code` ``,
+  `> quote`, lines starting with `- `), no HTML, at most 3500 characters; the bridge sends the text as it is, in one
+  message. Do not write how to address the bot: when people cannot just write in the group (the bot does not see all
+  messages, or answers only on a mention) the bridge adds that line itself.
+- The button «Что я умею» is under the introduction only when `what-i-can.pdf` is there (a PDF up to 20 MB). Whoever
+  taps it in the group gets the PDF there as a reply to the introduction; a repeat within a minute is told it is above.
+- Files are read when used: updating them needs no restart or reinstall. No text for the chosen mode — the agent
+  introduces itself in its own words (short for «Общий вид»), without the button.
+- Setup writes the folder into the bridge's setting `presentationDir` (only when it is empty); another folder can be
+  set there by hand.
 
 ## How shared rules and skills reach an employee
 

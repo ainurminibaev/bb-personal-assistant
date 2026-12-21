@@ -232,6 +232,16 @@ def configure_curators(description, employee):
         bb("plugin", "config", "telegram-projects", "set", "leadsChatsByDefault", "yes" if lead else "no")
 
 
+def configure_presentation(folder):
+    """С113: how the employee introduces itself in a new group — the texts intro-work.md / intro-general.md and the
+    «Что я умею» PDF what-i-can.pdf in <employee folder>/presentation. The bridge reads them when it introduces itself;
+    without them the agent says it in its own words. Written once, only into a bridge that has the setting."""
+    values = bb("plugin", "config", "telegram-projects")
+    values = values.get("values", values)
+    if "presentationDir" in values and not str(values.get("presentationDir") or "").strip():
+        bb("plugin", "config", "telegram-projects", "set", "presentationDir", str(Path(folder) / "presentation"))
+
+
 def avatar_file(folder, employee):
     """The bot's picture from the employee's folder: the passport's `avatar`, else avatar.png / avatar.jpg."""
     names = [employee.get("avatar")] if (employee or {}).get("avatar") else ["avatar.png", "avatar.jpg"]
@@ -744,6 +754,7 @@ def main():
     configure_image_gen(args.kind, args.machine, {p["id"]: p for p in bb("plugin", "list")["plugins"]})
     if clone is not None:
         configure_curators(description, employee)
+        configure_presentation(root)
         configure_agent_bots(description, args.employee, employee, clone)
     try:
         with (root / "projects.md").open("x", encoding="utf-8") as registry:

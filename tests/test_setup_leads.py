@@ -72,3 +72,21 @@ class IdleSessions(unittest.TestCase):
         self.assertEqual(self.run_with("assistant", 30), [])
         self.assertEqual(self.run_with("employee", 45), [])
         self.assertEqual(self.run_with("employee", 10), [])
+
+
+class Presentation(unittest.TestCase):
+    def run_with(self, values):
+        calls = []
+        def bb(*args):
+            calls.append(args)
+            return {"values": dict(values)} if args == ("plugin", "config", "telegram-projects") else {}
+        with patch.object(setup, "bb", bb):
+            setup.configure_presentation(Path("/srv/demo/employees/demo"))
+        return [c[4:] for c in calls if c[:4] == ("plugin", "config", "telegram-projects", "set")]
+
+    def test_the_employee_folder_goes_to_the_bridge(self):
+        self.assertEqual(self.run_with({"presentationDir": ""}), [("presentationDir", "/srv/demo/employees/demo/presentation")])
+
+    def test_a_set_folder_or_an_older_bridge_is_left_alone(self):
+        self.assertEqual(self.run_with({"presentationDir": "/elsewhere"}), [])
+        self.assertEqual(self.run_with({}), [])
