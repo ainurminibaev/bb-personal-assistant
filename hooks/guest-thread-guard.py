@@ -386,13 +386,27 @@ WORK_TOOLS_REASON = ("Working tools are switched off for this group: the tool ca
                      "Images, reactions, messages and the group's commitments are still available.")
 
 
+# С136: the chat's data access, chosen by the owner in the bridge. «chat» — only this chat's context for everyone;
+# «insiders» — data only in a turn where everyone writing has access (the bridge knows who wrote).
+DATA_CHAT_REASON = ("This chat's data access is «Есть внешние: только этот чат»: the tool catalog, browser and knowledge base "
+                    "are unavailable here for everyone, the owner too. Answer from this chat's context; offer to ask in a private chat. "
+                    "Images, reactions, messages and the chat's commitments are still available.")
+DATA_INSIDERS_REASON = ("This chat's data access is «Есть внешние: своим — всё»: data (catalog, browser, knowledge base) only when "
+                        "everyone writing in this turn has access to you. Answer in the general view or offer to ask in a private chat.")
+
+
 def working_tools_enabled(thread, data_dir, bb):
-    """Use live group settings for both the group thread and children; no guest-cache delay."""
+    return group_data_access(thread, data_dir, bb)[0]
+
+
+def group_data_access(thread, data_dir, bb):
+    """(working tools on, the chat's data access or None, whether the thread is the group's own conversation).
+    Use live group settings for both the group thread and children; no guest-cache delay."""
     if not thread or not bb or not data_dir:
-        return False
+        return False, None, False
     con = open_ro(os.path.join(data_dir, "plugins", "telegram-projects", "data.db"))
     if not con:
-        return True  # Not a Telegram installation.
+        return True, None, False  # Not a Telegram installation.
 
     def get(key):
         row = con.execute("select value from state where key=?", (key,)).fetchone()
@@ -409,13 +423,29 @@ def working_tools_enabled(thread, data_dir, bb):
                 if type(chat) is int and chat < 0 and not policy.get("privateChat"):
                     bot = policy.get("botId") or get("bot:id")
                     settings = (get(f"rights:{bot}:group:{chat}") if type(bot) is int else None) or {}
+                    data = settings.get("data") if settings.get("data") in ("internal", "insiders", "chat") else None
+                    own = len(seen) == 1 and policy.get("threadId") == thread
+                    if data == "chat":
+                        return False, data, own
+                    if data:
+                        return True, data, own
                     value = settings.get("workingTools")
-                    return value if type(value) is bool else settings.get("who", "access") == "access"
+                    return (value if type(value) is bool else settings.get("who", "access") == "access"), None, own
             row = bb.execute("select parent_thread_id from threads where id=?", (thread,)).fetchone()
             thread = row[0] if row else None
-        return thread is None
+        return thread is None, None, False
     finally:
         con.close()
+
+
+def insiders_turn(thread):
+    """The bridge says whether everyone writing in this conversation's current turn has access."""
+    try:
+        check = subprocess.run([os.environ.get("BB_CLI") or "bb", "telegram-projects", "check-data-access"],
+                               capture_output=True, timeout=5, env={**os.environ, "BB_THREAD_ID": thread})
+        return check.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def catalog_tool(tool):
@@ -429,6 +459,12 @@ def catalog_tool(tool):
     server = parts[1].replace("-", "_")
     # The unified search/get entries do not carry the family prefix in BB's shared namespace.
     return server in {"tool_catalog", "bb_tool_catalog"} or (server in {"bb", "bb_bridge"} and name in {"search", "get", "machine_status"})
+
+
+def knowledge_tool(tool):
+    """The owner's knowledge base (kb_*): closed by the chat's data access, not by the working tools switch."""
+    parts = tool.lower().split("__")
+    return len(parts) >= 3 and parts[0] == "mcp" and parts[1].replace("-", "_") in {"bb", "bb_bridge"} and parts[-1].startswith("kb_")
 
 
 def working_tools_call(commands, event):
@@ -884,19 +920,24 @@ def main():
     tool_input = event.get("tool_input") or {}
     commands, paths = commands_of(tool_input), paths_of(tool_input)
     work_tools = working_tools_call(commands, event)
-    if not commands and not paths and not work_tools:
+    knowledge = knowledge_tool(str(event.get("tool_name") or ""))
+    if not commands and not paths and not work_tools and not knowledge:
         return 0
     try:
         guest, data_dir, thread, bb = is_guest(event)
     except Exception:
         guest, data_dir, thread, bb = True, data_dir_setting(), None, None
-    if work_tools:
+    if work_tools or knowledge:
         try:
-            enabled = working_tools_enabled(thread, data_dir, bb)
+            enabled, data, own = group_data_access(thread, data_dir, bb)
         except (OSError, sqlite3.Error, ValueError, AttributeError):
-            enabled = False
-        if not enabled:
-            print(WORK_TOOLS_REASON, file=sys.stderr)
+            enabled, data, own = False, None, False
+        if data == "chat" or (work_tools and not enabled):
+            print(DATA_CHAT_REASON if data == "chat" else WORK_TOOLS_REASON, file=sys.stderr)
+            return 2
+        # A subthread is the agent's own work: its result comes back through the group's conversation, where the rule holds.
+        if data == "insiders" and own and not insiders_turn(thread):
+            print(DATA_INSIDERS_REASON, file=sys.stderr)
             return 2
     problem = (secrets_problem(commands, paths, guest) or browser_problem(commands, paths, guest)
                or commitments_place_problem(commands)

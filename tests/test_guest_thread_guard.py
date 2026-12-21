@@ -414,6 +414,42 @@ class GuestGuard(unittest.TestCase):
             self.assertEqual(self.run_hook(session,{"command":["bash", "-lc", "bb tools get fixture"]},tool="exec_command"),2)
         self.assertEqual(self.run_hook("s-owner", {}, tool="mcp__bb__search"), 0)
 
+    def test_chat_data_access_closes_data_for_everyone_or_for_outsiders_turns(self):
+        # С136: «только этот чат» — catalog, browser and knowledge base closed for everyone; «своим — всё» — open only
+        # in a turn of the group's conversation where the bridge confirms that everyone writing has access.
+        def set_group(**settings):
+            with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+                con.execute("update state set value=? where key=?", (json.dumps({"memory": "separate", **settings}), "rights:5:group:-100"))
+                con.execute("update state set value=? where key=?",
+                            (json.dumps({"chatId": -100, "topicId": 3, "botId": 5, "threadId": "thr_group"}), "group:policy:-100:3"))
+        stub = os.path.join(self.dir, "bb")
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\n[ "$1 $2" = "telegram-projects check-data-access" ] || exit 1\n'
+                    '[ "$BB_THREAD_ID" = thr_group ] || exit 1\n[ "$FIXTURE_INSIDERS" = yes ]\n')
+        os.chmod(stub, 0o700)
+        catalog = {"command": "bb tools search fixture"}
+        kb = "mcp__bb-bridge__kb_search"
+        for fixture, data, group, child in (("no", "chat", 2, 2), ("yes", "chat", 2, 2), ("no", "insiders", 2, 0),
+                                            ("yes", "insiders", 0, 0), ("no", "internal", 0, 0)):
+            with self.subTest(data=data, insiders=fixture), \
+                 patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", ""), "FIXTURE_INSIDERS": fixture}):
+                set_group(who="access", **({"workingTools": data != "chat"}), data=data)
+                for session, expected in (("s-group", group), ("s-child", child)):
+                    self.assertEqual(self.run_hook(session, catalog), expected, session)
+                    self.assertEqual(self.run_hook(session, {"query": "x"}, tool=kb), expected, session)
+                    self.assertEqual(self.run_hook(session, {}, tool="mcp__bb__catalog_search"), expected, session)
+                    self.assertEqual(self.run_hook(session, {"command": "vallis-commitments list"}), 0, "the chat's own commitments")
+                result = self.hook_result("s-group", catalog)
+                if data == "chat":
+                    self.assertIn("только этот чат", result.stderr)
+                elif data == "insiders" and fixture == "no":
+                    self.assertIn("своим — всё", result.stderr)
+                out = subprocess.check_output([sys.executable, self.hook, "--working-tools", "thr_group", self.data], text=True)
+                self.assertEqual(out.strip(), "denied" if data == "chat" else "allowed")
+        set_group(who="access", workingTools=False)
+        self.assertEqual(self.run_hook("s-group", {"query": "x"}, tool=kb), 0, "the knowledge base follows the data access, not the old switch")
+        self.assertEqual(self.run_hook("s-owner", {"query": "x"}, tool=kb), 0)
+
     def test_bound_schedule_mutations_require_bridge_authorization(self):
         with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
             con.execute("insert into state values(?,?)", ("schedule:req:5:thr_group:auto_mine", "102"))

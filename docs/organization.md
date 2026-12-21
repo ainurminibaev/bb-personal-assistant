@@ -93,23 +93,39 @@ passes. Nothing is dropped and no data is touched. `pause-status` tells the stat
 
 ## Introduction in a new group and «Что я умею»
 
-When the employee is added to a group, the owner's card in its private chat asks how to introduce itself there:
-**Рабочий чат** (the full introduction: what it helps with and can do) or **Общий вид** (short, without the list of
-skills — e.g. a chat with suppliers). The choice approves the group's settings; the bot then posts the introduction.
+When the employee is added to a group, the owner's card in its private chat asks for the chat's **data access** —
+one setting, the same for every agent (С136):
+
+| Value | Who gets what | Introduction |
+|---|---|---|
+| **Только свои** | an internal chat: full context and tools | full, with «Что я умею» |
+| **Есть внешние: своим — всё** | people with access get everything (data, tasks, tools, other chats) in a turn where only they write; a turn with anyone else gets the general view | full, with «Что я умею» |
+| **Есть внешние: только этот чат** | everyone, the owner too, gets only this chat's context; the chat's commitments, summary and deadlines still work | short, without the button |
+
+The choice approves the group's settings; the bot then posts the introduction. The value is changed later in
+«Поменять настройки» → «Доступ к данным»; it replaces the former «Рабочие инструменты» switch. Every group turn
+names the value to the agent; with none chosen the agent judges by who is in the chat and, in doubt, brings no data.
+The guest guard closes the tool catalog, the browser and the knowledge base for everyone in «только этот чат», and in
+«своим — всё» for any turn of the group's conversation where someone without access writes (the bridge's
+`check-data-access` tells). A subthread is the agent's own work: its result comes back through the group's
+conversation, where the rule holds. The agent's own notes in files are closed by its rule, not by the guard: the same
+files hold its skills. Chats whose introduction was chosen before (bridge 0.9.97–0.9.100) get the value once:
+«Рабочий чат» — «Только свои», «Общий вид» — «только этот чат».
+
 The texts and the PDF are the employee's, in `employees/<name>/presentation/`:
 
 | File | What it is |
 |---|---|
-| `intro-work.md` | introduction for «Рабочий чат» |
-| `intro-general.md` | introduction for «Общий вид» |
+| `intro-work.md` | introduction for «Только свои» and «своим — всё» |
+| `intro-general.md` | introduction for «только этот чат» |
 | `what-i-can.pdf` | «Что я умею»: the PDF sent by the button under the introduction |
 
 - Texts are Markdown as in the agent's Telegram replies (`**bold**`, `*italic*`, `[link](https://…)`, `` `code` ``,
   `> quote`, lines starting with `- `), no HTML, at most 3500 characters; the bridge sends the text as it is, in one
   message. Do not write how to address the bot: when people cannot just write in the group (the bot does not see all
   messages, or answers only on a mention) the bridge adds that line itself.
-- The button «Что я умею» is under the «Рабочий чат» introduction only, when `what-i-can.pdf` is there (a PDF up to
-  20 MB); «Общий вид» has no button — the list of skills is not shown there. Whoever taps it in the group gets the PDF
+- The button «Что я умею» is under the full introduction only, when `what-i-can.pdf` is there (a PDF up to
+  20 MB); «только этот чат» has no button — the list of skills is not shown there. Whoever taps it in the group gets the PDF
   there as a reply to the introduction; a repeat within a minute is told it is above.
 - Removed from a group and added again, the bot asks the owner again and introduces itself again; the group's
   conversation and settings stay as they were. This is also how to repeat the introduction.
