@@ -45,7 +45,9 @@ A digital employee is the same platform with the `employee` setting: its own ser
      --workspace-repo <git-url> --provider codex --model <model-id> --inbox ~/telegram-inbox --allow-guest-guard
    ```
 
-   `--provider` and `--model` start one short check in the project; BB remembers them for new conversations. `--allow-guest-guard` allows the guest thread guard in Codex without the BB interface.
+   `--provider` and `--model` start one short check in the project; BB remembers them for new conversations. `--allow-guest-guard` allows the guest thread guard in Codex without the BB interface. The installer also turns off Codex's built-in ChatGPT apps for the account (`[features] apps = false`): their
+   scheduled tasks run in ChatGPT's cloud, past the server and Telegram, and their mail, calendar and drive bypass the
+   platform's guards; schedules go through `bb automation`. Back: `python3 setup.py codex-apps-off --remove`.
 4. Optional, for files up to 2 GB: one local Telegram server per machine, shared by every bot on it. As root:
    `deploy/telegram-local.sh install --credentials <file with TELEGRAM_API_ID and TELEGRAM_API_HASH>` (reuses a server
    that already runs), then for each bot `deploy/telegram-local.sh switch --bb-user <user> --bb-url http://127.0.0.1:<port>

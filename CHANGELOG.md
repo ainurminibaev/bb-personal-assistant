@@ -2,6 +2,11 @@
 
 ## 0.4.46
 
+- С139: the installer turns off Codex's built-in ChatGPT apps for the account (`[features] apps = false`, one marked
+  line, also inside an existing `[features]` table) whatever the main provider: Codex signed in with ChatGPT offered the
+  agent scheduled tasks in ChatGPT's cloud (past the server and Telegram) and the ChatGPT account's Gmail, Calendar,
+  Drive, a terminal and a browser. Schedules go only through `bb automation`. A hand-set `apps` is left as it is;
+  `setup.py codex-apps-off [--remove]` does it alone.
 - С136: the chat's data access closes data in the guest guard. «Есть внешние: только этот чат» — the tool catalog,
   browser and knowledge base are closed in the group and its subthreads for everyone, the owner too; «Есть внешние:
   своим — всё» — in the group's conversation they open only when the bridge confirms that everyone writing in this

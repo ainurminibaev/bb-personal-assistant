@@ -491,6 +491,11 @@ def codex_vallis_policy(path, *, remove=False):
             del checked["mcp_servers"]
     if checked != unchanged:
         raise ValueError("the Vallis guest MCP policy would change other Codex settings")
+    return _replace_codex_config(path, original, updated)
+
+
+def _replace_codex_config(path, original, updated):
+    """Write the account's Codex config atomically, only if nobody changed it meanwhile."""
     if updated.encode("utf-8") == original:
         return False
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -528,6 +533,72 @@ def configure_codex_vallis(*, remove=False, workspace=None):
             raise ValueError("the workspace overrides the reserved Vallis guest MCP name")
     changed = codex_vallis_policy(home / "config.toml", remove=remove)
     return ("Vallis guest MCP policy removed." if remove else "Vallis guest MCP policy installed.") if changed else "Vallis guest MCP policy unchanged."
+
+
+# С139: Codex signed in with ChatGPT gets the account's apps through its built-in `codex_apps` server: scheduled
+# tasks («automations» run in ChatGPT's cloud, past the server and Telegram), the ChatGPT account's Gmail, Calendar,
+# Drive and contacts, a remote terminal, a browser, site publishing. Nothing of it goes through the platform, its guest
+# guard or its credentials, so the installer turns the apps off: `[features] apps = false` (checked on Codex 0.179 —
+# the model sees no codex_apps tools; per-app `[apps.<id>]` ids are not the names the model sees). Schedules go only
+# through `bb automation`.
+CODEX_APPS_MARK = "# Vallis: ChatGPT apps off, schedules only via bb automation (managed by setup.py)"
+
+
+def codex_apps_off(path, *, remove=False):
+    """Set `features.apps = false` with one marked line; never touch a value someone else wrote."""
+    import tomllib
+
+    path = Path(path)
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("review the Codex account configuration path")
+    original = path.read_bytes() if path.exists() else b""
+    text = original.decode("utf-8")
+    before = tomllib.loads(text)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    line = f"apps = false  {CODEX_APPS_MARK}"
+    ours = list(re.finditer(rf"^{re.escape(line)}\r?(\n|$)", text, re.M))
+    if len(ours) > 1 or text.count(CODEX_APPS_MARK) != len(ours):
+        raise ValueError("review the installer's features.apps line in the Codex config")
+    features = before.get("features", {})
+    if not isinstance(features, dict):
+        raise ValueError("review the Codex [features] setting")
+    if ours:
+        if not remove:
+            return False
+        updated = text[:ours[0].start()] + text[ours[0].end():]
+        expected = {**before, "features": {k: v for k, v in features.items() if k != "apps"}}
+    else:
+        if remove or features.get("apps") is False:
+            return False
+        if "apps" in features:
+            raise ValueError("features.apps = true is set by hand in the Codex config; the installer does not override it")
+        header = list(re.finditer(r"^\[features\][ \t]*(#[^\r\n]*)?(?=\r?$)", text, re.M))
+        if "features" in before and len(header) != 1:
+            raise ValueError("review the Codex [features] setting")
+        if header:
+            end = header[0].end()
+            at = end + len(newline) if text[end:].startswith(newline) else end
+            updated = text[:at] + ("" if at > end else newline) + line + newline + text[at:]
+        else:
+            updated = (text + (newline if text and not text.endswith("\n") else "")
+                       + f"[features]{newline}{line}{newline}")
+        expected = {**before, "features": {**features, "apps": False}}
+    if tomllib.loads(updated) != expected:
+        raise ValueError("changing features.apps would change other Codex settings")
+    return _replace_codex_config(path, original, updated)
+
+
+def configure_codex_apps(*, remove=False):
+    if sys.version_info < (3, 11):
+        return "No change: editing the Codex settings needs Python 3.11 or later."
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    if not remove and not shutil.which("codex") and not (home / "config.toml").exists():
+        return "No change: Codex is not installed for this account."
+    changed = codex_apps_off(home / "config.toml", remove=remove)
+    if remove:
+        return "Codex ChatGPT apps setting removed." if changed else "Codex ChatGPT apps setting unchanged."
+    return ("Codex ChatGPT apps turned off (schedules only via bb automation)." if changed
+            else "Codex ChatGPT apps already off.")
 
 
 def telegram_host_setup(*args, elevate=False):
@@ -569,6 +640,16 @@ def main():
             print(configure_codex_vallis(remove=args.remove, workspace=args.workspace))
         except (OSError, UnicodeError, ValueError, subprocess.SubprocessError):
             raise SystemExit("Codex Vallis guest policy not changed; check the account and workspace config, Codex CLI, and BB version.") from None
+        return
+    if sys.argv[1:2] == ["codex-apps-off"]:
+        parser = argparse.ArgumentParser(description="Turn Codex's built-in ChatGPT apps off for this account "
+                                         "(schedules only via bb automation), or put the setting back with --remove.")
+        parser.add_argument("--remove", action="store_true")
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            print(configure_codex_apps(remove=args.remove))
+        except (OSError, UnicodeError, ValueError) as error:
+            raise SystemExit(f"Codex settings not changed: {error}") from None
         return
     if sys.argv[1:2] == ["acceptance"]:
         sys.exit(acceptance_main(sys.argv[2:]))
@@ -844,6 +925,10 @@ def main():
             print(configure_codex_vallis(workspace=root))
         except (OSError, UnicodeError, ValueError, subprocess.SubprocessError):
             print("Codex Vallis guest policy not changed; check the account and workspace config, Codex CLI, and BB version.")
+    try:  # С139: whatever the main provider, Codex of this account (subthreads, tests) gets no ChatGPT apps.
+        print(configure_codex_apps())
+    except (OSError, UnicodeError, ValueError) as error:
+        print(f"Codex ChatGPT apps not turned off: {error}. Fix the Codex config and rerun the installer.")
     mcp_errors.update(tools.write_catalog(root, to_catalog))
     for name in processes:
         if name in mcp_errors:
