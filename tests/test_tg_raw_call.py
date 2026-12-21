@@ -142,6 +142,16 @@ class RawCallTest(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["result"]["chats"], sorted([FRIEND, GROUP]))
 
+    def test_a_nested_type_without_fields_is_built(self) -> None:
+        # ChannelParticipantsRecent, InputMessagesFilterEmpty…: no fields of their own (stand 21.12).
+        res = self.call("messages.Search", {"peer": FRIEND, "q": "", "filter": {"_": "InputMessagesFilterEmpty"},
+                                            "min_date": None, "max_date": None, "offset_id": 0, "add_offset": 0,
+                                            "limit": 1, "max_id": 0, "min_id": 0, "hash": 0})
+        self.assertTrue(res["ok"], res)
+        self.refused(self.call("messages.Search", {"peer": FRIEND, "q": "", "filter": {"_": "InputMessagesFilterEmpty", "x": 1},
+                                                   "min_date": None, "max_date": None, "offset_id": 0, "add_offset": 0,
+                                                   "limit": 1, "max_id": 0, "min_id": 0, "hash": 0}), "invalid_params")
+
     def test_a_read_over_the_whole_account_needs_every_chat_open(self) -> None:
         params = {"offset_date": None, "offset_id": 0, "offset_peer": {"_": "InputPeerEmpty"}, "limit": 5, "hash": 0}
         self.assertTrue(self.call("messages.GetDialogs", params)["ok"])

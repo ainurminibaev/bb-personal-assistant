@@ -127,7 +127,9 @@ class _Builder:
         if not isinstance(params, dict):
             raise ServiceError("invalid_params", f"{cls.__name__}: expected an object of parameters.")
         sig = inspect.signature(cls.__init__)
-        accepted = {p.name: p for p in sig.parameters.values() if p.name != "self"}
+        # A type with no fields of its own (ChannelParticipantsRecent…) shows only the generic *args/**kwargs.
+        accepted = {p.name: p for p in sig.parameters.values() if p.name != "self"
+                    and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)}
         unknown = sorted(set(params) - set(accepted) - {"_"})
         if unknown:
             raise ServiceError("invalid_params", f"{cls.__name__} has no parameter {', '.join(unknown)}; "
