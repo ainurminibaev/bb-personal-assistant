@@ -10,9 +10,9 @@
     whole list goes as text in the same blocks. One person in the chat — no names.
   - «для Анны Лебедевой»: the name is declined by the petrovich rules (pytrovich 0.2.1, MIT, vendored in
     `deploy/vendor`) only when the gender is known for sure; otherwise «→ Анна Лебедева».
-  - The PDF is a compact landscape table per part (🔴 / 🟡 / ⚪ / to clarify, coloured dots): № · who · what (the link) ·
-    due · status (how late, today, tomorrow, new, changed and what it was) · chat (when there are several) · for whom;
-    then what was closed and agreed today. 20–30 items a page.
+  - The PDF uses a compact A5 list grouped by urgency. Each numbered task links to its message, with the people
+    and short chat name underneath and the deadline on the right. Today's deadlines, overdue tasks, and changes
+    stand out. The list ends with items closed or agreed that day.
   - `render --png PATH`: the picture for a group — the same parts as a table: № · who · what · due or how late.
 - Numbers are short and every chat has its own: 1, 2, 3… in the order of the digest; a closed item gives its number
   back. «3 сделано» means number 3 of the last digest or list that chat got: `close 3 --in owner` (or a group's or a

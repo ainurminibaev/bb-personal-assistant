@@ -182,7 +182,8 @@ class Commitments(unittest.TestCase):
                          ["прислать смету по складу", "посмотреть договор с подрядчиком", "глянуть логи"])
         full = self.full("--date", "2026-03-10")
         self.assertIn("Договорённости дня <small>· 1</small>", full)
-        self.assertIn(f'<td style="width:14%">Анна Лебедева</td><td><a href="https://t.me/c/{CHAT[4:]}/7/104">релиз переносим на 20 марта</a></td>', full)
+        self.assertIn(f'<a href="https://t.me/c/{CHAT[4:]}/7/104">релиз переносим на 20 марта</a></div>'
+                      '<div class="g">Анна Лебедева</div>', full)
         self.assertNotIn("релиз", self.digest("--date", "2026-03-10"))     # an agreement is not an open item of the text
 
     # ── the digest ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -266,8 +267,8 @@ class Commitments(unittest.TestCase):
                  "--note", "подрядчик сам исправил", "--date", "2026-03-11")
         full = self.full("--date", "2026-03-11")
         self.assertIn("Закрыто и снято за день <small>· 1</small>", full)
-        self.assertIn(">посмотреть договор с подрядчиком</a></td>", full)
-        self.assertIn("снято, отметил Вера Сомова: подрядчик сам исправил", full)
+        self.assertIn(">посмотреть договор с подрядчиком</a></div>"
+                      '<div class="g">Вера Сомова · снято, отметил Вера Сомова: подрядчик сам исправил</div>', full)
         self.assertNotIn(dogovor, [i["id"] for i in self.out("list", "--json")])
         self.assertNotIn("договор", self.digest("--date", "2026-03-11"))   # closed: not in the text, freed number
         self.assertNotIn("договор", self.full("--date", "2026-03-12"))     # the next day it is gone
@@ -276,7 +277,9 @@ class Commitments(unittest.TestCase):
         smeta, _, _ = self.first_day()
         self.out("update", smeta, "--due", "2026-03-13", "--by", "Борис Орлов", "--message", 111, "--date", "2026-03-11")
         full = self.full("--date", "2026-03-11")
-        self.assertIn('>прислать смету по складу</a></td><td class="one">13.03</td><td class="muted">изменено, было 12.03</td>', full)
+        self.assertIn('>прислать смету по складу</a></div>'
+                      '<div class="g">Борис Орлов → Анне Лебедевой</div></div>'
+                      '<div class="r"><div class="when">13.03</div><div class="mark">изменено, было 12.03</div>', full)
         item = next(i for i in self.out("list", "--json") if i["id"] == smeta)
         self.assertEqual(item["history"][-1]["link"], f"https://t.me/c/{CHAT[4:]}/111")
 
@@ -313,6 +316,17 @@ class Commitments(unittest.TestCase):
         self.assertIn("**1. Обновить прайс**", one)                         # its own numbers, from 1
         self.assertNotIn("Продажи", one)
         self.assertNotIn("смету", one)
+
+    def test_pdf_shows_short_chat_names_beside_people(self):
+        self.run_tool("chats", "add", CHAT, "--title", "Команда «Ромашка»")
+        self.run_tool("chats", "add", OTHER, "--title", "Продажи «Ромашка»")
+        self.first_day()
+        self.out("add", "--chat", OTHER, "--who", "Дина Котова", "--who-id", 9005, "--what", "обновить прайс",
+                 "--due", "2026-03-10T12:00", "--message", 201, "--date", "2026-03-10")
+        full = self.full("--date", "2026-03-10")
+        self.assertIn('Борис Орлов → Анне Лебедевой · <span class="chat">Команда</span>', full)
+        self.assertIn('Дина Котова · <span class="chat">Продажи</span></div></div>'
+                      '<div class="r"><div class="when today">10.03, 12:00</div><div class="today">сегодня</div>', full)
 
     # ── the digest for the chat itself and the PDF ───────────────────────────────────────────────────────────────
 
