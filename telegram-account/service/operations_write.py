@@ -254,6 +254,7 @@ class WriteOperations:
             if (not isinstance(delete_ids, list) or not delete_ids or len(delete_ids) > MAX_DELETE
                     or any(type(i) is not int or i <= 0 for i in delete_ids)):
                 raise ServiceError("message_ids_required", f"delete_messages requires 1–{MAX_DELETE} positive message_ids.")
+            delete_ids = list(dict.fromkeys(delete_ids))
 
         text = str(params.get("text") or params.get("new_text") or "")
         if "file_path" in params:
@@ -353,11 +354,32 @@ class WriteOperations:
                 assert isinstance(delete_ids, list)
                 # Only the account's own messages: someone else's words are not ours to take back.
                 found = await client.iter_messages(target_chat_id, ids=delete_ids, limit=len(delete_ids))
-                foreign = [m.id for m in found if m is not None and m.sender_id != rec.telegram_user_id]
-                if foreign:
-                    raise ServiceError("not_own_message", "Only the account's own messages can be deleted.",
-                                       details={"message_ids": foreign})
-                result_meta["deleted"] = await client.delete_messages(target_chat_id, delete_ids)
+                # In private chats and basic groups message ids run across the whole account: an id from another
+                # chat would delete there. Every id must be found in this very chat (С140).
+                present = {m.id for m in found if m is not None}
+                not_found = [i for i in delete_ids if i not in present]
+                not_own = [m.id for m in found if m is not None and m.sender_id != rec.telegram_user_id]
+                # Every answer names each id: deleted / not found in this chat / not the account's own.
+                if not_found or not_own:
+                    details = {"deleted_ids": [], "not_found_ids": not_found, "not_own_ids": not_own}
+                    if not_found:
+                        raise ServiceError("message_not_in_chat",
+                                           "Some messages are not in this chat; nothing was deleted.", details=details)
+                    raise ServiceError("not_own_message",
+                                       "Only the account's own messages can be deleted; nothing was deleted.",
+                                       details=details)
+                count = await client.delete_messages(target_chat_id, delete_ids)
+                left: set[int] = set()
+                if count != len(delete_ids):
+                    # Telegram took fewer than asked: look again which of them are still there.
+                    again = await client.iter_messages(target_chat_id, ids=delete_ids, limit=len(delete_ids))
+                    left = {m.id for m in again if m is not None}
+                result_meta["deleted"] = len(delete_ids) - len(left)
+                result_meta["deleted_ids"] = [i for i in delete_ids if i not in left]
+                result_meta["not_found_ids"] = []
+                result_meta["not_own_ids"] = []
+                if left:
+                    result_meta["not_deleted_ids"] = [i for i in delete_ids if i in left]
         except SessionRevokedError as exc:
             raise ServiceError(
                 "session_revoked",

@@ -292,6 +292,34 @@ export function registerTelegramIntegrationTools(
   });
 
   registerTool({
+    name: "tg_account_delete",
+    mcpAnnotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    description:
+      "Delete the account's own messages in one named chat (С140): private chats, groups, supergroups and channels alike, for everyone. " +
+      "The service first checks that every id is in this chat and was sent by the account; otherwise nothing is deleted " +
+      "(message_not_in_chat / not_own_message). Every answer names each id: deleted_ids, not_found_ids (not in this chat), " +
+      "not_own_ids, and not_deleted_ids if Telegram took fewer. Someone else's messages are never deleted. Needs write permission on the chat; " +
+      "in personal mode only from the connection owner's private chat. Do this only on the owner's request.",
+    parameters: z.object({
+      mode: modeSchema.optional(),
+      chat_id: z.number().int(),
+      message_ids: z.array(z.number().int().positive()).min(1).max(100).describe("Ids of the account's own messages in chat_id"),
+    }),
+    async execute(args, ctx) {
+      const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);
+      const clean = stripCallerSpoofing(args);
+      if (caller.chatKind === "group" && clean.mode !== "shared") {
+        return finishAction(caller, {ok: false, error: {
+          code: "personal_dm_only", message: "Continue with the bot in your private chat.",
+          ...(caller.telegramUserId && caller.hasBotAccess && {needs_setup: true, mode: "personal", can_setup: true}),
+        }});
+      }
+      return finishAction(caller, await telegram.callAction(caller, "execute_write",
+        {...clean, action_kind: "delete_messages"}));
+    },
+  });
+
+  registerTool({
     name: "tg_account_raw_call",
     mcpAnnotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     description:

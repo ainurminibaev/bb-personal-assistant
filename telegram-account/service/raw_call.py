@@ -269,6 +269,11 @@ async def run(adapter: Any, rec: Any, method: str, params: dict[str, Any]) -> tu
         raise ServiceError("raw_call_read_closed_chats",
                            "Some chats are closed for reading; raw_call reads only on a connection with none closed.")
     if kind == "change" and not places:
+        if name == "messages.DeleteMessages":
+            # In private chats and basic groups the method names no chat (С140); the checked way has one.
+            raise ServiceError("raw_call_no_place",
+                               "messages.DeleteMessages names no chat. Delete own messages with tg_account_delete "
+                               "(chat_id + message_ids): the service checks they are in that chat and are the account's own.")
         raise ServiceError("raw_call_no_place",
                            f"{name} changes the account without naming a chat; there is no right to allow it.")
     for chat in places:

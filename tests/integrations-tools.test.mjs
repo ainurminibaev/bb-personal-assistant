@@ -93,6 +93,7 @@ test("registerTelegramIntegrationTools registers 8 clean tools, enforces caller 
   assert.deepEqual(registry.list().map((p) => p.id), ["telegram"]);
   assert.deepEqual([...tools.keys()].sort(), [
     "tg_account_connect",
+    "tg_account_delete",
     "tg_account_disconnect",
     "tg_account_download",
     "tg_account_permissions",
@@ -270,4 +271,25 @@ test("tg_account_raw_call goes to the service only from the owner's conversation
   assert.equal(res.ok, true);
   assert.deepEqual(calls.map(c => [c.action, c.caller.telegramUserId, c.params]),
     [["raw_call", 10001, { method: "messages.GetHistory", params: { peer: 7001, limit: 5 }, mode: "personal" }]]);
+});
+
+test("tg_account_delete sends delete_messages with the named chat; a guest group gets nothing deleted (С140)", async () => {
+  const tools = new Map();
+  const calls = [];
+  const callerFor = (chatKind) => ({ threadId: `thr_${chatKind}`, rootThreadId: `thr_${chatKind}`, chatKind,
+    chatId: chatKind === "group" ? -100777 : 10001, topicId: 0, telegramUserId: 10001, isOwner: chatKind === "owner",
+    isAdmin: false, hasBotAccess: false, installKind: "assistant" });
+  registerTelegramIntegrationTools({ registerTool: (def) => tools.set(def.name, def) }, {
+    resolveCaller: async (threadId) => callerFor(threadId.replace("thr_", "")),
+  }, { async call(action, caller, params) { calls.push({ action, params }); return { ok: true, result: { deleted: 1 } }; } });
+  const tool = tools.get("tg_account_delete");
+  assert.throws(() => tool.parameters.parse({ chat_id: 7001, message_ids: [] }));
+  assert.throws(() => tool.parameters.parse({ message_ids: [5] }));
+  const args = tool.parameters.parse({ chat_id: 7001, message_ids: [5], action_kind: "send_text" });
+  const refused = JSON.parse(await tool.execute(args, { threadId: "thr_group" }));
+  assert.equal(refused.error.code, "personal_dm_only");
+  assert.equal(calls.length, 0);
+  const res = JSON.parse(await tool.execute(args, { threadId: "thr_owner" }));
+  assert.equal(res.ok, true);
+  assert.deepEqual(calls, [{ action: "execute_write", params: { mode: "personal", chat_id: 7001, message_ids: [5], action_kind: "delete_messages" } }]);
 });

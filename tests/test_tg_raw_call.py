@@ -203,6 +203,9 @@ class RawCallTest(unittest.TestCase):
             with self.subTest(method=method):
                 self.refused(self.call(method, params), "raw_call_no_place")
         self.assertEqual(self.sent, [])
+        # Deleting own messages has its own action with a named chat; the refusal points there (С140).
+        hint = self.call("messages.DeleteMessages", {"id": [1], "revoke": True})
+        self.assertIn("tg_account_delete", hint["error"]["message"])
 
     # Refusals whatever the rights
 

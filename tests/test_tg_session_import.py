@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "telegram-account"))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from fake_tg_client import FakeTelegramBackend  # noqa: E402
+from fake_tg_client import FakeTelegramBackend, FakeTelegramClient  # noqa: E402
 from service import import_session as importer  # noqa: E402
 from service.audit import AuditLogger  # noqa: E402
 from service.client_adapter import TelethonAdapter, TgDialog, TgMessage, TgUser, _Account  # noqa: E402
@@ -190,6 +190,8 @@ class InstallationScriptsThroughTheServiceTest(unittest.TestCase):
         for mid, sender, text in ((1, FRIEND_CHAT, "hello"), (2, OWNER, "mine"), (3, FRIEND_CHAT, "bye")):
             self.backend.add_message(TgMessage(id=mid, chat_id=FRIEND_CHAT, date_iso=f"2026-12-19T10:0{mid}:00+00:00",
                                                sender_id=sender, sender_name="x", text=text))
+        self.backend.add_message(TgMessage(id=50, chat_id=GROUP_CHAT, date_iso="2026-12-19T10:05:00+00:00",
+                                           sender_id=OWNER, sender_name="x", text="own in group"))
         self.store.save(ConnectionRecord(connection_id=f"personal-{OWNER}", mode="personal", owner_user_id=OWNER,
                                          telegram_user_id=OWNER, session_string="sess_owner", all_chats=True,
                                          imported=True))
@@ -217,6 +219,24 @@ class InstallationScriptsThroughTheServiceTest(unittest.TestCase):
                 path.parent.rmdir() if path.parent.exists() and not any(path.parent.iterdir()) else None
         return asyncio.run(main())
 
+    def test_when_telegram_deletes_fewer_the_answer_names_which_stayed(self) -> None:
+        self.backend.add_message(TgMessage(id=4, chat_id=FRIEND_CHAT, date_iso="2026-12-19T10:04:00+00:00",
+                                           sender_id=OWNER, sender_name="x", text="mine too"))
+        original = FakeTelegramClient.delete_messages
+
+        async def only_first(client, chat_id, message_ids):
+            return await original(client, chat_id, message_ids[:1])
+
+        async def scenario(call):
+            with patch.object(FakeTelegramClient, "delete_messages", only_first):
+                res = await call("execute_write", {"chat_id": FRIEND_CHAT, "action_kind": "delete_messages",
+                                                   "message_ids": [2, 4]})
+            self.assertTrue(res["ok"], res)
+            self.assertEqual((res["result"]["deleted"], res["result"]["deleted_ids"],
+                              res["result"]["not_deleted_ids"]), (1, [2], [4]))
+
+        self.run_with_socket(scenario)
+
     def test_scripts_find_read_send_and_delete_through_one_connection(self) -> None:
         async def scenario(call):
             found = await call("list_chats", {"query": "@friend_example"})
@@ -234,12 +254,24 @@ class InstallationScriptsThroughTheServiceTest(unittest.TestCase):
                 {"name": "a.jpg", "data": base64.b64encode(b"A").decode()},
                 {"name": "b.jpg", "data": base64.b64encode(b"B").decode()}]})
             self.assertTrue(album["ok"], album)
+            def ids(res):  # every answer names each id: deleted / not found here / not the account's own (С140)
+                body = res["result"] if res["ok"] else res["error"]
+                return body["deleted_ids"], body["not_found_ids"], body["not_own_ids"]
             refused = await call("execute_write", {"chat_id": FRIEND_CHAT, "action_kind": "delete_messages",
                                                    "message_ids": [1, 2]})
             self.assertEqual(refused["error"]["code"], "not_own_message")
+            self.assertEqual(ids(refused), ([], [], [1]))
+            # An own message from another chat is not "in this chat": nothing is deleted anywhere.
+            elsewhere = await call("execute_write", {"chat_id": FRIEND_CHAT, "action_kind": "delete_messages",
+                                                     "message_ids": [2, 50, 3]})
+            self.assertEqual(elsewhere["error"]["code"], "message_not_in_chat")
+            self.assertEqual(ids(elsewhere), ([], [50], [3]))
+            self.assertEqual([m.id for m in self.backend.messages[GROUP_CHAT]], [50])
+            self.assertEqual([m.id for m in self.backend.messages[FRIEND_CHAT]][:3], [1, 2, 3])
             deleted = await call("execute_write", {"chat_id": FRIEND_CHAT, "action_kind": "delete_messages",
-                                                   "message_ids": [2]})
+                                                   "message_ids": [2, 2]})
             self.assertEqual(deleted["result"]["deleted"], 1)
+            self.assertEqual(ids(deleted), ([2], [], []))
             # The person's words stayed; only the account's own message went.
             self.assertEqual([m.id for m in self.backend.messages[FRIEND_CHAT]], [1, 3])
             self.assertEqual(self.backend.connects, 1)

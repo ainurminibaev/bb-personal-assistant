@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- С140: «Мой Telegram» deletes the account's own messages in a named chat with its own tool `tg_account_delete`
+  (`chat_id` + `message_ids`, for both sides). The service first checks that every id is in this very chat (in private
+  chats and basic groups ids run across the whole account, so an id from another chat used to delete there) and is the
+  account's own; otherwise nothing is deleted. Every answer names each id: `deleted_ids`, `not_found_ids`,
+  `not_own_ids`, and `not_deleted_ids` when Telegram took fewer. `raw_call` `messages.DeleteMessages` without a chat
+  now points to the tool.
 - The completeness row of the VPN exit finds the installed exit by its xray (`/opt/vallis-vpn-egress/xray`): it read the
   node file (host:port) as the service's JSON state and showed a running exit as not installed.
 - С139: the installer turns off Codex's built-in ChatGPT apps for the account (`[features] apps = false`, one marked
