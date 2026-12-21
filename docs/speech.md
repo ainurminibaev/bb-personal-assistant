@@ -43,6 +43,17 @@ of Chrome's 128 kbit/s Opus. The service fits long recordings into that:
   never on disk). If BB gave up on a long recording, «Retry» in the composer gets the text as soon as the first
   attempt finishes, or at once.
 
+## A recording without speech
+
+When every engine returns an empty text, the router measures the recording (`ffmpeg volumedetect`, first 2
+minutes) and logs the reason chain and the level: `ERROR empty transcript (route=… reason='codex failed: empty …')
+level_max=-67dB … silent`. A loudest moment at or below `SPEECH_SILENT_MAX_DB` (−40 dB; speech peaks around −20…−3)
+means the microphone recorded no voice: another input device, muted, no access. If Codex already returned an empty
+text for such a recording, the local models are not started (an answer in ~1 s instead of loading a model). The
+router exits with code 3 and the last stderr line `NO_SPEECH: <message>`; the BB speech service shows that message
+(«В записи тишина — микрофон не записал голос … проверьте микрофон») instead of `speech_service_failed`.
+Language ID on such a recording gives a random language with low confidence (e.g. `jw 0.15`, Russian 0.06).
+
 ## Profiles
 
 | Profile | Model | Disk | Memory while working |

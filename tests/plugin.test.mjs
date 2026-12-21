@@ -289,6 +289,19 @@ test("the BB speech service invokes the router with --source bb", async t => {
   assert.equal(await aiServices[0].transcribe(audio, { signal: new AbortController().signal }), "test transcript");
 });
 
+test("a recording without speech reaches the person as the router's message, not as speech_service_failed", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "server-speech-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const silent = join(dir, "silent"), broken = join(dir, "broken");
+  await writeFile(silent, "#!/bin/sh\necho '[voice-to-text] file=voice.webm ERROR empty transcript' >&2\n"
+    + "echo 'NO_SPEECH: В записи тишина — микрофон не записал голос.' >&2\nexit 3\n", { mode: 0o700 });
+  await writeFile(broken, "#!/bin/sh\necho 'NO_SPEECH: not for exit 1' >&2\nexit 1\n", { mode: 0o700 });
+  const { transcribeWithServerSpeech: transcribe } = await import("../server-speech.ts");
+  const audio = new File(["x"], "voice.webm", { type: "audio/webm" });
+  await assert.rejects(transcribe(audio, undefined, silent), { message: "В записи тишина — микрофон не записал голос." });
+  await assert.rejects(transcribe(audio, undefined, broken), { message: "speech_service_failed" });
+});
+
 test("the bridge asks for the rules in force by project; a project outside an organization has none", async () => {
   const { rpc } = await load({});
   assert.equal(typeof rpc().turnRules, "function");

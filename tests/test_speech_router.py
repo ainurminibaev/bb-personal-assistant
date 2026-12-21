@@ -305,6 +305,33 @@ class RouterTest(unittest.TestCase):
         self.assertEqual(codex.calls, ["/transcribe"])
         self.assertNotIn("pieces=", err)
 
+    def recording(self, source):
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg is needed")
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", source, "-t", "3", "-ac", "1",
+                        "-c:a", "libopus", "-y", str(self.audio)], check=True)
+
+    def test_silent_recording_says_so_without_the_local_models(self):
+        self.recording("anoisesrc=c=white:r=48000:a=0.0003")
+        codex = self.fake({"/transcribe": (200, json.dumps({"text": ""}))})
+        ru, multi = self.models()
+        rc, out, err = self.run_router(codex, ru, multi, source="bb")
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("codex failed: empty", err)
+        self.assertIn(" silent ", err)
+        self.assertRegex(err.strip().splitlines()[-1], r"^NO_SPEECH: В записи тишина — микрофон не записал голос")
+        self.assertEqual(ru.calls + multi.calls, [])
+
+    def test_audible_recording_without_text_keeps_the_reason(self):
+        self.recording("sine=frequency=440")
+        codex = self.fake({"/transcribe": (200, json.dumps({"text": ""}))})
+        ru = self.fake({"/asr": (200, ""), "/detect-language": (200, json.dumps({"language_code": "ru", "ru": 0.9}))})
+        rc, out, err = self.run_router(codex, ru, source="bb", profiles="ru")
+        self.assertEqual((rc, out), (3, ""))
+        self.assertIn("route=ru reason='codex failed: empty", err)
+        self.assertIn("not silent", err)
+        self.assertRegex(err.strip().splitlines()[-1], r"^NO_SPEECH: Речь в записи не распознана")
+
     def test_explicit_tatar(self):
         codex = self.fake({"/transcribe": (200, json.dumps({"text": "из облака"}))})
         ru, multi = self.models()

@@ -3,6 +3,11 @@
 ## Unreleased
 
 - `bb personal-assistant tools` shows the agent's own mailbox to the owner: «Своя почта: <address> — работает» (the address comes from the mail service when the key is accepted, `setting.address_from`); an organization not confirmed by a person says «принимает письма только от привязанного человека, нужно подтверждение организации» (`setting.verified_url`); or what is missing. A guest conversation does not see it.
+- Speech service: a recording without speech (the microphone recorded silence) is reported as such. The router
+  logs why every engine returned an empty text and the recording's level, does not start the local models for a
+  silent recording after an empty Codex answer (~1 s instead of up to 30 s), and exits with code 3 and a message
+  for the person; the BB speech service shows it («В записи тишина — микрофон не записал голос…») instead of
+  `speech_service_failed`.
 
 ## 0.4.42
 

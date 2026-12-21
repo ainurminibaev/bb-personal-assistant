@@ -12,6 +12,13 @@ export const SERVER_SPEECH_ID = "server-speech";
 const EXT: Record<string, string> = { "audio/ogg": ".ogg", "audio/webm": ".webm", "audio/mp4": ".m4a", "audio/mpeg": ".mp3",
   "audio/wav": ".wav", "audio/x-wav": ".wav" };
 
+/** The router found no speech (exit 3): its message for a person — e.g. the recording is silent, check the microphone.
+ * Only this line of stderr is shown; the rest of it stays in the service journal. */
+export function noSpeech(error: { code?: unknown }, stderr: unknown): string | null {
+  if (error.code !== 3) return null;
+  return /^NO_SPEECH: (.+)$/m.exec(String(stderr ?? ""))?.[1]?.trim() || null;
+}
+
 /** One transcription through the router; a failure or an empty text throws (BB then reports it as usual). */
 export async function transcribeWithServerSpeech(audio: Blob & { name?: string }, signal?: AbortSignal,
   router = VOICE_TO_TEXT): Promise<string> {
@@ -22,7 +29,8 @@ export async function transcribeWithServerSpeech(audio: Blob & { name?: string }
     await writeFile(file, Buffer.from(await audio.arrayBuffer()), { mode: 0o600 });
     const text = await new Promise<string>((resolve, reject) =>
       execFile(router, [file, "--source", "bb"], { timeout: 600_000, maxBuffer: 1 << 20, signal },
-        (error, stdout) => error ? reject(new Error("speech_service_failed")) : resolve(String(stdout).trim())));
+        (error, stdout, stderr) => error ? reject(new Error(noSpeech(error, stderr) ?? "speech_service_failed"))
+          : resolve(String(stdout).trim())));
     if (!text) throw new Error("speech_service_empty");
     return text;
   } finally {

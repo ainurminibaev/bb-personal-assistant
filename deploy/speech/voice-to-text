@@ -4,6 +4,8 @@
 BB selects --source bb for Codex first. The Telegram bridge and agents default to bot: with both local
 profiles and automatic language, bots run language ID first and prefer the multilingual model for Turkic speech.
 stdout: the transcript only. stderr + syslog (tag voice-to-text): mode, route, reason and timings.
+Exit 0: text; 3: no speech in the recording (every engine returned an empty text) — the recording's level is logged
+and the last stderr line is "NO_SPEECH: <message for a person>" (silence: check the microphone); 1: engines failed.
 
 Settings — /etc/bb-speech/speech.env (written by deploy/speech/install.sh from the organization file):
   SPEECH_ORDER=codex-first | local-only    codex-first: the source mode chooses the order;
@@ -50,6 +52,10 @@ CODEX_WHOLE_MAX = float(os.environ.get("SPEECH_CODEX_WHOLE_MAX_SEC", "600"))
 CODEX_PIECE = float(os.environ.get("SPEECH_CODEX_PIECE_SEC", "300"))
 CODEX_PARALLEL = int(os.environ.get("SPEECH_CODEX_PARALLEL", "4"))
 QUIET_BUDGET = float(os.environ.get("SPEECH_QUIET_BUDGET_SEC", "3"))     # looking for pauses to cut at
+# Every engine returned an empty text: the recording is measured. Loudest moment at or below this = silence
+# (the microphone recorded no voice: another input device, muted, no access); speech peaks around -20..-3 dB.
+SILENT_MAX_DB = float(os.environ.get("SPEECH_SILENT_MAX_DB", "-40"))
+NO_SPEECH = 3    # exit code: no speech in the recording; the last stderr line "NO_SPEECH: <message for a person>"
 T0 = time.monotonic()
 
 
@@ -356,7 +362,12 @@ def run(conf, path, lang, lid_fields):
     except Fail as e:
         if multi_failure is not None:
             raise Fail(f"multi failed: {multi_failure}; codex failed: {e}") from e
-        return local(conf, path, lang, f"codex failed: {e} after {time.monotonic() - t:.1f}s", lid_fields)
+        why = f"codex failed: {e} after {time.monotonic() - t:.1f}s"
+        if str(e) == "empty":
+            peak, _ = level(path)
+            if peak is not None and peak <= SILENT_MAX_DB:   # no voice at all: the local models would say nothing too
+                return "", f"route=none reason='{why}; silent'"
+        return local(conf, path, lang, why, lid_fields)
     if multi_failure is not None:
         reason = f"'multi failed: {multi_failure}'"
     elif "multi" in profiles and TURKIC_LATIN.search(text) and not CYRILLIC.search(text):
@@ -366,6 +377,34 @@ def run(conf, path, lang, lid_fields):
         reason = "ok"
     pieces = f"pieces={PIECES[0]} " if PIECES[0] > 1 else ""
     return text, f"route=codex reason={reason} attempts={ATTEMPTS[0]} {pieces}codex={time.monotonic() - t:.1f}s"
+
+
+LEVELS = {}
+
+
+def level(path):
+    """Loudest and mean level of the first 2 minutes in dB (ffmpeg volumedetect); (None, None) if unreadable."""
+    if path in LEVELS:
+        return LEVELS[path]
+    LEVELS[path] = None, None
+    try:
+        p = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-t", "120", "-i", path, "-map", "0:a:0",
+                            "-af", "volumedetect", "-f", "null", "-"], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    err = p.stderr.decode(errors="replace")
+    found = [re.search(rf"{k}_volume: (-?[0-9.]+|-inf) dB", err) for k in ("max", "mean")]
+    LEVELS[path] = tuple(None if m is None else (-999.0 if m.group(1) == "-inf" else float(m.group(1))) for m in found)
+    return LEVELS[path]
+
+
+def no_speech_message(peak):
+    if peak is not None and peak <= SILENT_MAX_DB:
+        return (f"В записи тишина — микрофон не записал голос (громкость не выше {peak:.0f} дБ). "
+                "Проверьте, что выбран нужный микрофон и при записи двигается индикатор, и надиктуйте заново.")
+    loud = f" (громкость до {peak:.0f} дБ)" if peak is not None else ""
+    return (f"Речь в записи не распознана: облако и местные модели вернули пустой текст{loud}. "
+            "Надиктуйте ещё раз, ближе к микрофону.")
 
 
 def main(argv):
@@ -389,11 +428,16 @@ def main(argv):
         exit_code = 1
     else:
         if not text:
-            info = "ERROR empty transcript"
-            exit_code = 1
+            peak, mean = level(path)
+            info = (f"ERROR empty transcript ({info}) level_max={peak if peak is not None else '?'}dB "
+                    f"level_mean={mean if mean is not None else '?'}dB "
+                    + ("silent" if peak is not None and peak <= SILENT_MAX_DB else "not silent"))
+            exit_code = NO_SPEECH
     log(" ".join([header, *(lid_fields or []), info, f"order={conf['SPEECH_ORDER']}"]))
     if exit_code == 0:
         print(text)
+    elif exit_code == NO_SPEECH:
+        sys.stderr.write("NO_SPEECH: " + no_speech_message(peak) + "\n")
     return exit_code
 
 
