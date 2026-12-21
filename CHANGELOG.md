@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.45
 
 - Acceptance checks the bot's group privacy (row `bot_privacy`, from `bb telegram-projects check-rights --json`, one call shared with `group_rights`): privacy on fails loudly with the BotFather path (Group Privacy → Turn off, then re-add the bot to its groups); not known yet is «не проверено», not passed.
 - The mailbox line no longer tells an unconfirmed organization that it needs confirmation: when the mailbox has mail received from someone else it says «работает; организация не подтверждена, письма снаружи приходят (последнее <дата>)» (`setting.received_url`), otherwise «организация не подтверждена; приём внешних писем не проверялся».
