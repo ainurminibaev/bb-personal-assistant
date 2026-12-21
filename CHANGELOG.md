@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.42
 
 - Completeness (С134): «installed» now means «works». `setup.py completeness` and the acceptance take `tools status` like the installer's last pass, so a line that is there but fails its check (no key, a key the service refuses, a program that does not answer, a plugin not running) counts as missing; the report has the columns «стоит» and «работает» and shows the reason with the action. Without `tools status` it says only the presence was checked.
 - agent-mail: every installation has its own organization of the mail service (the owner's decision, 21.12). The agent registers it itself (skill agent-mail, «Your own organization»: `POST /v0/agent/sign-up`, the key straight into its store); a key of another installation is never taken. The key is tried with one call of the service (`setting.probe_url`): refused → `needs_setup`, 429 → `error`; no key → the action says how the agent registers. The installation report carries a 16-hex mark of the own key (`setting.own`, never the key), and the summary shows two installations with one key as «не готовы: agent-mail: общий ключ с …».
