@@ -4,8 +4,13 @@ import { isAbsolute, join } from "node:path";
 const LEGACY_SOCKET = "/run/vallis-integrations/telegram.sock";
 const CLIENT_DIR = "/etc/vallis-integrations-clients";
 
+/** Tests point this at an empty folder, so a host with a real binding does not leak into them. */
+function clientDirectory(): string {
+  return process.env.VALLIS_TG_CLIENT_DIR || CLIENT_DIR;
+}
+
 /** Host setup binds one root-owned, secret-free descriptor to the UID running BB. */
-export function telegramClientConfig(uid = process.getuid?.(), directory = CLIENT_DIR): {
+export function telegramClientConfig(uid = process.getuid?.(), directory = clientDirectory()): {
   socketPath: string; publicOrigin?: string;
 } {
   if (uid !== undefined) {

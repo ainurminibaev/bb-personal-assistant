@@ -1,3 +1,4 @@
+import "./host-isolation.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,4 +42,18 @@ test("an installation without a sign-in page (its session moved in) has a socket
   writeFileSync(join(dir, "0.json"), JSON.stringify({socketPath: "/run/vallis-integrations/telegram-pa.sock",
     publicOrigin: "http://plain.example.org"}));
   assert.throws(() => telegramClientConfig(0, dir), /Invalid My Telegram client configuration/);
+});
+
+test("the binding folder comes from VALLIS_TG_CLIENT_DIR, and every test file starts from an empty one", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-bindings-env-"));
+  const before = process.env.VALLIS_TG_CLIENT_DIR;
+  t.after(() => { process.env.VALLIS_TG_CLIENT_DIR = before; rmSync(dir, {recursive: true, force: true}); });
+  process.env.VALLIS_TG_CLIENT_DIR = dir;
+  writeFileSync(join(dir, "50004.json"), JSON.stringify({socketPath: "/run/vallis-integrations/telegram-env.sock", publicOrigin: null}));
+  assert.deepEqual(telegramClientConfig(50004), {socketPath: "/run/vallis-integrations/telegram-env.sock"});
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const here = new URL(".", import.meta.url).pathname;
+  for (const name of readdirSync(here).filter(n => n.endsWith(".test.mjs"))) {
+    assert.match(readFileSync(join(here, name), "utf8").split("\n")[0], /^import "\.\/host-isolation\.mjs";$/, name);
+  }
 });

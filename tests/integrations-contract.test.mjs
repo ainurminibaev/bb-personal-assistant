@@ -1,3 +1,4 @@
+import "./host-isolation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IntegrationRegistry, stripCallerSpoofing } from "../integrations/provider.ts";

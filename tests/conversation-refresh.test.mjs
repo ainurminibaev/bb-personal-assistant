@@ -1,3 +1,4 @@
+import "./host-isolation.mjs";
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import plugin from '../dist/server.js';
