@@ -299,7 +299,7 @@ def main(argv=None):
     servers.sort(key=lambda x: key(x) != cur)          # the current one first: no jumping without need
     for x in servers:
         ok, ms = probe(x, s)
-        log(f"{'OK ' if ok else 'no '} {x['name'][:40]:40} {x['host']} {ms or ''}")
+        log(f"{'OK ' if ok else 'no '} {x['name'][:40]:40} {x['host']} {ms} ms")
         if not ok:
             continue
         if key(x) == cur and os.path.exists(s["live_config"]):
