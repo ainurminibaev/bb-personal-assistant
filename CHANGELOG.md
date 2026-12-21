@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.47
 
 - С136: the installer collects what the agent can do for its introduction: `capabilities` of the tools.yml rows and the
   employee's `employees/<name>/capabilities.yml` (it may also say how the agent names itself) go into
