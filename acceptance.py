@@ -168,17 +168,17 @@ def check_configured(plugin_list_text):
     return _row("configured", OK, "платформа настроена")
 
 
-def check_group_rights(run=subprocess.run):
-    """С117 / С114: verify real bot rights in connected groups via `bb telegram-projects check-rights --json`."""
+def bot_rights_answer(run=subprocess.run):
+    """`bb telegram-projects check-rights --json` once: (answer, None) or (None, the failed row)."""
     env = {k: v for k, v in os.environ.items() if k != "BB_THREAD_ID"}
     try:
         res = run(["bb", "telegram-projects", "check-rights", "--json"],
                   capture_output=True, text=True, timeout=60, env=env)
     except subprocess.TimeoutExpired:
-        return _row("group_rights", FAIL, "проверка прав бота в группах не ответила за 60 с",
+        return None, _row("group_rights", FAIL, "проверка прав бота в группах не ответила за 60 с",
                     "проверить связь с Telegram и повторить приёмку")
     except OSError as exc:
-        return _row("group_rights", FAIL, f"не удалось запустить проверку прав бота в группах ({exc})",
+        return None, _row("group_rights", FAIL, f"не удалось запустить проверку прав бота в группах ({exc})",
                     "проверить наличие bb в PATH и повторить приёмку")
     stdout = (res.stdout or "").strip()
     stderr = (res.stderr or "").strip()
@@ -189,17 +189,25 @@ def check_group_rights(run=subprocess.run):
             and ("usage:" in low or "unknown command" in low or ("unexpected_argument" in low and "check-rights" in low))
         )
         if is_old_bridge:
-            return _row("group_rights", UNCHECKED,
+            return None, _row("group_rights", UNCHECKED,
                         "мост не поддерживает проверку прав в группах (нужен telegram-projects 0.9.84+)",
                         "обновить telegram-projects до 0.9.84+")
         detail = f" ({stderr.splitlines()[0][:120]})" if stderr else ""
-        return _row("group_rights", FAIL, f"права бота в группах не удалось проверить{detail}",
+        return None, _row("group_rights", FAIL, f"права бота в группах не удалось проверить{detail}",
                     "проверить подключение бота и повторить приёмку")
     try:
         data = json.loads(stdout) if stdout else {}
     except ValueError:
-        return _row("group_rights", FAIL, "ответ проверки прав бота в группах не удалось разобрать",
+        return None, _row("group_rights", FAIL, "ответ проверки прав бота в группах не удалось разобрать",
                     "проверить версию и состояние telegram-projects")
+    return data, None
+
+
+def check_group_rights(run=subprocess.run, answer=None):
+    """С117 / С114: verify real bot rights in connected groups via `bb telegram-projects check-rights --json`."""
+    data, failed = answer or bot_rights_answer(run)
+    if failed:
+        return failed
     groups = data.get("groups") if isinstance(data, dict) else None
     if not isinstance(data, dict) or not isinstance(groups, list) or any(not isinstance(g, dict) for g in groups):
         return _row("group_rights", FAIL, "проверка прав бота в группах вернула неожиданный ответ",
@@ -232,6 +240,22 @@ def check_group_rights(run=subprocess.run):
         return _row("group_rights", FAIL, "проверка прав бота в группах сообщила о проблеме",
                     "проверить права бота в подключённых группах")
     return _row("group_rights", OK, f"права бота в подключённых группах ({len(groups)}) в порядке")
+
+
+def check_bot_privacy(answer):
+    """The bot reads every message of its groups (getMe can_read_all_group_messages) — privacy off at creation."""
+    data, failed = answer
+    if failed:
+        return _row("bot_privacy", UNCHECKED, "приватность бота не проверена: мост не ответил", "повторить приёмку")
+    mode = data.get("privacyMode") if isinstance(data, dict) else None
+    if mode is False:
+        return _row("bot_privacy", OK, "приватность бота в группах выключена — бот видит все сообщения")
+    path = "BotFather → /mybots → бот → Bot Settings → Group Privacy → Turn off (или /setprivacy → Disable)"
+    if mode is True:
+        return _row("bot_privacy", FAIL, "приватность бота в группах включена: без отметки бот не видит сообщений и "
+                    "сообщений других ботов", path + "; затем удалить бота из групп и добавить снова")
+    return _row("bot_privacy", UNCHECKED, "мост не сообщил приватность бота (getMe ещё не запрашивался)",
+                "открыть настройки telegram-projects или перезапустить мост, затем " + path + ", если включена")
 
 
 def check_avatar(folder, employee, data_dir):
@@ -306,6 +330,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
     values = bridge_values(bb)
     approved = {p.get("id") for p in (bb("plugin", "rpc", "call", "telegram-projects", "rightsAccess") or [])}
     listing = run(["bb", "plugin", "list"], capture_output=True, text=True).stdout
+    rights = bot_rights_answer(run)
     rows = [
         check_owner_chat(status, project.get("id")),
         check_files(values, machine),
@@ -315,7 +340,8 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_resources(meminfo if meminfo is not None else Path("/proc/meminfo").read_text()),
         check_idle(bb("settings", "show")),
         check_configured(listing),
-        check_group_rights(run),
+        check_group_rights(run, rights),
+        check_bot_privacy(rights),
         check_avatar(root, employee, data_dir),
         check_composition(composition(root, data_dir)),
     ]

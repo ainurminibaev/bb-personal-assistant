@@ -77,6 +77,20 @@ class Checks(unittest.TestCase):
         self.assertEqual(a.summary(rows[:2]), "Приёмка: всё прошло.")
 
 
+    def test_bot_privacy_off_on_and_unknown(self):
+        class R:
+            def __init__(self, rc=0, out="", err=""):
+                self.returncode, self.stdout, self.stderr = rc, out, err
+
+        def privacy(out, rc=0):
+            return a.check_bot_privacy(a.bot_rights_answer(lambda *args, **kw: R(rc, out, "boom")))
+        self.assertEqual(privacy('{"ok": true, "privacyMode": false, "groups": []}')["state"], a.OK)
+        on = privacy('{"ok": true, "privacyMode": true, "groups": []}')
+        self.assertEqual(on["state"], a.FAIL)                      # loud: the bot does not see the group
+        self.assertIn("Group Privacy", on["action"])
+        self.assertEqual(privacy('{"ok": true, "groups": []}')["state"], a.UNCHECKED)
+        self.assertEqual(privacy("", rc=1)["state"], a.UNCHECKED)   # the bridge did not answer — said, not passed
+
     def test_group_rights_all_ok_and_empty(self):
         class R:
             def __init__(self, rc=0, out="", err=""):
