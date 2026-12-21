@@ -14,6 +14,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -129,8 +130,11 @@ def profile(root, data_dir, account=None):
     # and so does the address of this BB (an employee's BB listens on its own port: BB_SERVER_URL, BB_HOST_DAEMON_PORT)
     proxies = {k: v for k, v in os.environ.items()
                if k.upper() in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY") or k.startswith("BB_")}
+    # the probes run with the account's own PATH: name this BB's command by its full path (BB_CLI in a BB shell, else
+    # the bb found now) — an assistant's bb lives in the BB data folder, not on the account's PATH
+    cli = os.environ.get("BB_CLI") or shutil.which("bb") or "bb"
     return {"account": account, "dataDir": str(data_dir or ""), "workspace": str(root),
-            "runtimeDir": str(home / "runtime"), "bbCommand": ["bb"], "bbEnv": proxies}
+            "runtimeDir": str(home / "runtime"), "bbCommand": [cli], "bbEnv": proxies}
 
 
 def facts_of(profile_, registry):

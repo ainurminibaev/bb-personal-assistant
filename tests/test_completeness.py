@@ -229,5 +229,14 @@ class ServerModules(unittest.TestCase):
         self.assertEqual(steps["decide"][2][-2:], ["add-consumer", "tester"])
 
 
+class Profile(unittest.TestCase):
+    def test_bb_command_by_full_path(self):
+        # an assistant's bb lives in the BB data folder, not on the account's PATH that the probes run with
+        with patch.dict("os.environ", {"BB_CLI": "/data/app-versions/1/bb"}):
+            self.assertEqual(completeness.profile(Path("/w"), "/data")["bbCommand"], ["/data/app-versions/1/bb"])
+        with patch.dict("os.environ", {"BB_CLI": ""}), patch("completeness.shutil.which", return_value="/opt/bin/bb"):
+            self.assertEqual(completeness.profile(Path("/w"), "/data")["bbCommand"], ["/opt/bin/bb"])
+
+
 if __name__ == "__main__":
     unittest.main()
