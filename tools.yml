@@ -434,6 +434,25 @@ tools:
     state_file: /var/lib/bb-decide/state.json   # пишет служба: state, reason (какой провайдер действует или чего нет)
     install: служба сервера — deploy/decide/install.sh; провайдеру нужен ключ OpenAI или собственный вход службы
     installs: [assistant, employee, agents]
+  vpn-egress:
+    what: Выход сервера в сеть через VPN-подписку — для серверов, откуда закрыты Telegram, OpenAI или GitHub; живой узел подписки выбирается сам, при обрыве — запасной прокси
+    class: choice
+    question: Сервер выходит в сеть через VPN-подписку организации (вместо или поверх прокси сервера)?
+    recommended: false
+    preconditions: [root, vpn-subscription]
+    scope: server
+    where: /opt/vallis-vpn-egress
+    latest: platform
+    probe: service
+    update: script:deploy/vpn-egress/install.sh
+    units: [vallis-vpn-egress.service, vallis-vpn-egress-refresh.service, vallis-vpn-egress-refresh.timer]
+    rollback: none
+    approval: admin
+    kind: service
+    check_units: [vallis-vpn-egress.service, vallis-vpn-egress-refresh.timer]
+    state_file: /var/lib/vallis-vpn-egress/current   # узел, на котором стоит выход (хост:порт)
+    install: служба сервера — deploy/vpn-egress/install.sh; xray — официальный выпуск с суммой; ссылка подписки — только в хранилище доступов учётки; встаёт на порт прокси сервера с его же логином, прежний прокси переносится на соседний порт и остаётся запасным
+    installs: [assistant, employee, agents]
   telegram-integration:
     what: Интеграция «Мой Telegram» — личный и общий аккаунт Telegram с QR-входом и правами по чатам (С128)
     class: choice

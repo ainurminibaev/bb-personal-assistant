@@ -7,6 +7,10 @@
   with onclick, tabindex or the pointer cursor, short text) as `clickable` with a `[ref]`, and `vallis-browser click
   --text '<visible text>'` presses the visible thing with that text (a part of it, any case; `--exact` — the whole
   text), in any frame; several matches — the first, with a note.
+- Server exit through a VPN subscription (`deploy/vpn-egress/install.sh`, row `vpn-egress`, precondition
+  `vpn-subscription`): xray on the proxy port with the proxy's login, a live server of the subscription chosen every
+  30 minutes (current one kept while it answers, countries in order of preference), the previous proxy as a reserve
+  when the VPN server dies; the link only in the credentials store.
 
 ## 0.4.45
 

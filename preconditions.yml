@@ -79,6 +79,14 @@ preconditions:
       HTTPS_PROXY, HTTP_PROXY и NO_PROXY=127.0.0.1,localhost,::1, местный Bot API — PROXY_URL; служба «Моего Telegram»
       ходит через тот же redsocks (deploy/telegram-local.sh egress --host-user vallis-tg-<экземпляр>)
 
+  vpn-subscription:
+    what: ссылка VPN-подписки организации (узлы VLESS Reality) — для выхода сервера через VPN
+    check: VPN_SUBSCRIPTION_URL есть в хранилище доступов учётки (vallis-secret list); install.sh … --dry-run находит
+      живой узел; после установки curl через прокси сервера https://www.cloudflare.com/cdn-cgi/trace → loc не RU
+    who: organization-admin
+    default_from: ссылка организации, если она уже где-то заведена, — переносится vallis-secret grant/receive без вывода;
+      иначе владелец вносит её в защищённую форму (vallis-secret ask или bb secret request)
+
   https-address:
     what: внешний HTTPS-адрес сервера — для «Моего Telegram»
     check: адрес отвечает с действующим сертификатом

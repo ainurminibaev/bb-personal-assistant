@@ -108,6 +108,16 @@ Speech, the quick decision service and PDF are one per server and are set up by 
   MTProto itself too: after its host step, `sudo deploy/telegram-local.sh egress --host-user vallis-tg-<instance>`
   sends that account's connections through the same redsocks (`--drop-host-user` returns it to direct). PDF installs on both
   Ubuntu 24.04 (Python 3.12) and 26.04 (Python 3.14).
+- **Server exit through a VPN subscription** (row `vpn-egress`, a choice). Where the proxy path is unreliable, the
+  server can go out through the organization's VPN subscription (VLESS Reality servers): `sudo deploy/vpn-egress/install.sh
+  --subscription secret:<account>:VPN_SUBSCRIPTION_URL --auth-from-proxy-env /etc/vallis-proxy/<name>.env --fallback
+  http://127.0.0.1:<reserve port> [--countries "England,Netherlands"] [--exclude "<country>"]`. The link lives only in
+  that account's credentials store. The exit (xray, official release with its checksum) takes the proxy's port and its
+  login, so BB, decide, the local Bot API and My Telegram keep their proxy file; move the previous proxy (a tunnel) to
+  the reserve port first — the exit sends traffic there while the VPN server is dead (checked every 30 s). Every 30
+  minutes the refresh keeps the current server while it answers, otherwise takes the first live one in the order of
+  `--countries`. `--dry-run` only probes the subscription; `status`, `refresh`, `remove`. git on that server is set to
+  send proxy credentials at once (`http.proxyAuthMethod basic`): xray closes the connection after 407.
 - **Credentials store.** `vallis-secret` with `age` and `sops` comes with setup from their pinned releases; no system
   package is needed.
 - **After a plugin update.** `bb personal-assistant tools` checks the tools again when its saved check is older than the
