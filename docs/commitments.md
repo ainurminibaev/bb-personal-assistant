@@ -48,8 +48,13 @@ list. So `vallis-commitments` run in a conversation keeps nothing itself: it han
 - The digest goes to the owner. A group gets a digest only when the owner turned it on for that group
   (`chats add <chat> --post on`), and only of itself, without mentions. The digest of several chats never goes to
   a chat or to another person. Writing to people about their commitments is a later stage.
-- PDF: `render --pdf` (or `set --pdf on` for every day) calls `vallis-pdf`; where it is missing or fails, the answer
-  says so and the digest goes as text.
+- The text is short: the day in two or three lines, then only overdue (🔴) and due today or tomorrow (🟡), at most
+  10 items, and «ещё N открытых — в PDF». `post` always attaches the PDF of the full list (by people and dates, with
+  numbers, dates and links; closed, changed and agreed today); `render --pdf` (or `set --pdf on`) makes it on
+  request. Where `vallis-pdf` is missing or fails, the answer says so and the whole list goes as text.
+- Numbers people see are short and every chat has its own (1, 2, 3… in the order of the digest, kept per chat in
+  `config.json` → `numbers`); a closed item gives its number back. «3 сделано» is resolved by the last digest or list
+  of the chat where it was said (`--in owner|<group>|<person>`); `#12` is the record itself.
 - A day with nothing new, closed, changed, overdue or due is not sent (`"send": false`).
 - Sending is one step with composing: `post --owner | --chat <chat> | --for <ID>` takes the address from the same
   argument as the content, so a chat's digest cannot go to another chat by the agent's mistake. `render` only

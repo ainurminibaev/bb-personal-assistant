@@ -60,7 +60,8 @@ class Commitments(unittest.TestCase):
         # As in a conversation: no folder is given — the command hands over to the plugin (here: the fake bb).
         self.env.update(HOME=str(self.tmp / "home"), PATH=f"{self.bin}:/usr/bin:/bin", FAKE_HISTORY=str(self.history),
                         FAKE_INSTALLATION=str(self.tmp / "installation"),
-                        FAKE_HISTORY_CALLS=str(self.calls), FAKE_SEND_LOG=str(self.tmp / "sent.jsonl"))
+                        FAKE_HISTORY_CALLS=str(self.calls), FAKE_SEND_LOG=str(self.tmp / "sent.jsonl"),
+                        VALLIS_PDF=str(self.tmp / "no-vallis-pdf"))      # no PDF unless a test gives one
         self.run_tool("set", "--timezone", "Europe/Moscow", "--language", "ru")
         self.run_tool("chats", "add", CHAT)
 
@@ -99,6 +100,9 @@ class Commitments(unittest.TestCase):
 
     def digest(self, *args):
         return Path(self.out("render", *args)["digest"]).read_text(encoding="utf-8")
+
+    def full(self, *args):
+        return Path(self.out("render", *args)["full"]).read_text(encoding="utf-8")
 
     # ── reading the day ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -176,7 +180,9 @@ class Commitments(unittest.TestCase):
         self.first_day()
         self.assertEqual([i["what"] for i in self.out("list", "--json")],
                          ["прислать смету по складу", "посмотреть договор с подрядчиком", "глянуть логи"])
-        self.assertIn("### Договорённости дня\n- **3.** Анна Лебедева: релиз переносим на 20 марта", self.digest("--date", "2026-03-10"))
+        full = self.full("--date", "2026-03-10")
+        self.assertIn(f"## Договорённости дня\n\n[релиз переносим на 20 марта](https://t.me/c/{CHAT[4:]}/7/104) Анна Лебедева", full)
+        self.assertNotIn("релиз", self.digest("--date", "2026-03-10"))     # an agreement is not an open item of the text
 
     # ── the digest ───────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -184,16 +190,40 @@ class Commitments(unittest.TestCase):
         self.out("collect", "--date", "2026-03-10")
         self.first_day()
         text = self.digest("--date", "2026-03-10", "--comment", "Обсуждали склад и перенос релиза.")
-        self.assertIn("# Поручения и договорённости — 2026-03-10", text)
-        self.assertIn("## За день\nОбсуждали склад и перенос релиза.", text)
-        self.assertIn("## Команда «Ромашка» · сообщений за день: 5", text)
-        self.assertIn("### Новое за день\n- **1.** Борис Орлов: прислать смету по складу — для Анна Лебедева — срок 2026-03-12 — "
-                      f"[сообщение](https://t.me/c/{CHAT[4:]}/102)", text)
-        self.assertIn("- **2.** Вера Сомова: посмотреть договор с подрядчиком — без срока", text)
-        self.assertIn("### Уточнить: поручение ли это\n- **4.** Глеб Юдин: глянуть логи", text)
-        self.assertNotIn("### Новое за день\n- **4.**", text)              # an uncertain one is not shown as a commitment
-        self.assertIn("Открыто всего: 3", text)
-        self.assertIn("«12 снято»", text)
+        self.assertTrue(text.startswith("**Поручения — 10 марта**\n\nОбсуждали склад и перенос релиза.\n\n"
+                                        "За день: новых 2 · договорённостей 1 · уточнить 1\n"), text)
+        # No PDF here: the rest goes in the text. Bold number and the item as a link, a grey line under it.
+        self.assertIn("⚪ **Остальное открытое**\nБорис Орлов\n"
+                      f"**1.** [прислать смету по складу](https://t.me/c/{CHAT[4:]}/102)\n*до 12.03 · для Анна Лебедева · новое*\n"
+                      "Вера Сомова\n**2.** [посмотреть договор с подрядчиком]", text)
+        self.assertIn("⚪ **Уточнить: поручение ли это**\nГлеб Юдин\n**3.** [глянуть логи]", text)
+        self.assertNotIn("2026-", text)                                    # dates as people write them
+        self.assertNotIn(" — с ", text)
+        self.assertIn("«3 сделано»", text)
+
+    def test_one_person_is_not_named_on_every_line(self):
+        self.add("--who", "Борис Орлов", "--who-id", 9002, "--what", "прислать смету", "--due", "2026-03-10T12:00",
+                 "--message", 102, "--date", "2026-03-09")
+        self.add("--who", "Борис Орлов", "--who-id", 9002, "--what", "сверить склад", "--due", "2026-03-05",
+                 "--message", 106, "--date", "2026-03-01")
+        text = self.digest("--date", "2026-03-10")
+        self.assertNotIn("Борис", text)
+        self.assertIn("🔴 **Просрочено**\n**1.** [сверить склад]", text)
+        self.assertIn("*до 05.03 · просрочено на 5 дней*", text)
+        self.assertIn("🟡 **Срок сегодня и завтра**\n**2.** [прислать смету]", text)
+        self.assertIn("*до 10.03, 12:00*", text)
+
+    def test_dates_read_as_people_write_them(self):
+        import importlib.machinery, importlib.util, datetime as dt
+        loader = importlib.machinery.SourceFileLoader("commitments_tool", str(TOOL))
+        tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("commitments_tool", loader))
+        loader.exec_module(tool)
+        self.assertEqual([tool.days_word(n, "ru") for n in (1, 2, 5, 11, 12, 21, 22, 25)],
+                         ["1 день", "2 дня", "5 дней", "11 дней", "12 дней", "21 день", "22 дня", "25 дней"])
+        ref = dt.date(2026, 12, 21)
+        self.assertEqual(tool.short_date("2026-12-21T12:00", ref), "21.12, 12:00")
+        self.assertEqual(tool.short_date("2027-01-05", ref), "05.01.2027")
+        self.assertEqual(tool.human_day("2026-12-21", "ru"), "21 декабря")
 
     def test_quiet_day_says_so(self):
         text = self.digest("--date", "2026-03-10")
@@ -205,15 +235,15 @@ class Commitments(unittest.TestCase):
         self.digest("--date", "2026-03-10")
         self.digest("--date", "2026-03-11")
         kept = sorted(p.name for p in (self.store / "digests").iterdir())
-        self.assertEqual(kept, ["2026-03-10.md", "2026-03-11.md"])
+        self.assertEqual(kept, ["2026-03-10.full.md", "2026-03-10.md", "2026-03-11.full.md", "2026-03-11.md"])
 
     def test_overdue_and_due_soon(self):
         smeta, dogovor, _ = self.first_day()
         self.out("update", dogovor, "--due", "2026-03-14", "--by", "Вера Сомова", "--date", "2026-03-10")
         text = self.digest("--date", "2026-03-13")
-        self.assertIn("### Просрочено\n- **1.** Борис Орлов: прислать смету по складу", text)
-        self.assertIn("+1 дн.", text)
-        self.assertIn("### Срок сегодня и завтра\n- **2.** Вера Сомова", text)
+        self.assertIn("🔴 **Просрочено**\nБорис Орлов\n**1.** [прислать смету по складу]", text)
+        self.assertIn("*до 12.03 · просрочено на 1 день · для Анна Лебедева*", text)
+        self.assertIn("🟡 **Срок сегодня и завтра**\nВера Сомова\n**2.** [посмотреть договор", text)
         self.assertEqual(text.count("**1.**"), 1)                          # one commitment — one line
 
     # ── closing in words ─────────────────────────────────────────────────────────────────────────────────────────
@@ -222,21 +252,22 @@ class Commitments(unittest.TestCase):
         _, dogovor, _ = self.first_day()
         self.digest("--date", "2026-03-10")
         report = self.out("collect", "--date", "2026-03-11")
-        self.assertIn("2. Вера Сомова: посмотреть договор с подрядчиком — no due date [#103]", report[0]["open"])
+        self.assertIn(f"#{dogovor} Вера Сомова: посмотреть договор с подрядчиком — no due date [message #103]", report[0]["open"])
         self.out("close", dogovor, "--cancelled", "--by", "Вера Сомова", "--message", 110,
                  "--note", "подрядчик сам исправил", "--date", "2026-03-11")
-        text = self.digest("--date", "2026-03-11")
-        self.assertIn("### Закрыто и снято за день\n- **2.** Вера Сомова: посмотреть договор с подрядчиком", text)
-        self.assertIn("снято, отметил Вера Сомова: подрядчик сам исправил", text)
+        full = self.full("--date", "2026-03-11")
+        self.assertIn("## Закрыто и снято за день\n\n[посмотреть договор с подрядчиком]", full)
+        self.assertIn("снято, отметил Вера Сомова: подрядчик сам исправил", full)
         self.assertNotIn(dogovor, [i["id"] for i in self.out("list", "--json")])
-        self.assertNotIn("**2.**", self.digest("--date", "2026-03-12"))    # the next day it is gone
+        self.assertNotIn("договор", self.digest("--date", "2026-03-11"))   # closed: not in the text, freed number
+        self.assertNotIn("договор", self.full("--date", "2026-03-12"))     # the next day it is gone
 
     def test_agreed_otherwise_changes_the_record_and_keeps_what_was(self):
         smeta, _, _ = self.first_day()
         self.out("update", smeta, "--due", "2026-03-13", "--by", "Борис Орлов", "--message", 111, "--date", "2026-03-11")
-        text = self.digest("--date", "2026-03-11")
-        self.assertIn("### Изменено за день\n- **1.** Борис Орлов: прислать смету по складу — для Анна Лебедева — срок 2026-03-13", text)
-        self.assertIn("было срок: 2026-03-12", text)
+        full = self.full("--date", "2026-03-11")
+        self.assertIn("## Изменено за день\n\n**1.** [прислать смету по складу]", full)
+        self.assertIn("до 13.03 · для Анна Лебедева · было срок: 12.03", full)
         item = next(i for i in self.out("list", "--json") if i["id"] == smeta)
         self.assertEqual(item["history"][-1]["link"], f"https://t.me/c/{CHAT[4:]}/111")
 
@@ -251,7 +282,7 @@ class Commitments(unittest.TestCase):
     def test_what_one_person_promised(self):
         self.first_day()
         self.assertEqual([i["what"] for i in self.out("list", "--who", "борис", "--json")], ["прислать смету по складу"])
-        self.assertIn("1. Борис Орлов: прислать смету по складу — для Анна Лебедева — срок 2026-03-12",
+        self.assertIn(f"#1 Борис Орлов: прислать смету по складу — для Анна Лебедева — срок 2026-03-12",
                       self.run_tool("list", "--who", "Орлов").stdout)
 
     def test_every_change_is_journaled(self):
@@ -268,9 +299,10 @@ class Commitments(unittest.TestCase):
         self.out("add", "--chat", OTHER, "--who", "Дина Котова", "--who-id", 9005, "--what", "обновить прайс", "--due", "2026-03-13",
                  "--message", 201, "--date", "2026-03-10")
         whole = self.digest("--date", "2026-03-10")
-        self.assertLess(whole.index("## Продажи «Ромашка»"), whole.index("обновить прайс"))
+        self.assertIn("Дина Котова\n**2.** [обновить прайс](https://t.me/c/9990002222/201)\n*до 13.03 · Продажи «Ромашка» · новое*", whole)
         one = self.digest("--date", "2026-03-10", "--chat", OTHER)         # a digest for the chat itself
-        self.assertIn("обновить прайс", one)
+        self.assertIn("**1.** [обновить прайс]", one)                      # its own numbers, from 1
+        self.assertNotIn("Продажи", one)
         self.assertNotIn("смету", one)
 
     # ── the digest for the chat itself and the PDF ───────────────────────────────────────────────────────────────
@@ -286,11 +318,10 @@ class Commitments(unittest.TestCase):
         text = Path(done["digest"]).read_text(encoding="utf-8")
         self.assertEqual(self.sent(), [{"to": ["--chat", OTHER], "text": text, "file": None}])   # this chat, this text
         self.assertTrue(done["digest"].endswith(f"2026-03-10.{OTHER}.md"))
-        self.assertIn("Дина Котова: обновить прайс", text)
-        for foreign in ("смету", "Борис", "подрядчиком", "Ромашка»"):          # nothing of the other chat, no chat heading
+        self.assertIn("**1.** [обновить прайс]", text)
+        for foreign in ("смету", "Борис", "подрядчиком", "Ромашка»", "Дина"):  # nothing of the other chat; one person — no names
             self.assertNotIn(foreign, text)
-        self.assertIn("напишите об этом здесь обычными словами", text)
-        self.assertNotIn("по номеру", text)
+        self.assertIn("напишите об этом здесь обычными словами, можно по номеру: «3 сделано»", text)
         self.assertNotIn("@", text)                                         # nobody is mentioned
         self.assertNotEqual(self.run_tool("render", "--to-chat", ok=False).returncode, 0)   # no such wording outside post
 
@@ -313,7 +344,7 @@ class Commitments(unittest.TestCase):
         tool = folder / "vallis-pdf"
         tool.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
         tool.chmod(0o755)
-        return {"PATH": f"{folder}:{self.env['PATH']}"}
+        return {"PATH": f"{folder}:{self.env['PATH']}", "VALLIS_PDF": str(tool)}
 
     def test_pdf_is_made_by_the_platform_command(self):
         self.first_day()
@@ -358,11 +389,13 @@ class Commitments(unittest.TestCase):
         self.two_chats()
         here = {"FAKE_HISTORY_CALLER": f"group:{CHAT}"}
         text = self.run_tool("mine", "--chat", CHAT, env=here).stdout
-        self.assertIn("Открытые поручения этого чата:", text)
-        self.assertIn("1. Борис Орлов: прислать смету по складу", text)
-        self.assertIn("4. Глеб Юдин: глянуть логи — без срока [под вопросом]", text)
+        self.assertIn("**Открытые поручения этого чата**", text)
+        self.assertIn("Борис Орлов\n**", text)
+        self.assertIn("⚪ **Уточнить: поручение ли это**\nГлеб Юдин\n**3.** [глянуть логи]", text)
         self.assertNotIn("прайс", text)
-        self.assertEqual(self.run_tool("mine", "--chat", CHAT, "--who", "вера", env=here).stdout.count("\n"), 2)
+        vera = self.run_tool("mine", "--chat", CHAT, "--who", "вера", env=here).stdout
+        self.assertIn("**1.** [посмотреть договор с подрядчиком]", vera)
+        self.assertNotIn("смету", vera)
         refused = self.run_tool("mine", "--chat", OTHER, env=here, ok=False)       # another chat from this conversation
         self.assertNotEqual(refused.returncode, 0)
         self.assertNotIn("прайс", refused.stdout + refused.stderr)
@@ -371,8 +404,9 @@ class Commitments(unittest.TestCase):
         self.two_chats()
         boris = {"FAKE_HISTORY_CALLER": "person:9002"}
         text = self.run_tool("mine", "--person", 9002, env=boris).stdout
-        self.assertIn("Ваши открытые поручения:", text)
-        self.assertIn("1. Борис Орлов: прислать смету по складу — для Анна Лебедева — срок 2026-03-12 (Команда «Ромашка»)", text)
+        self.assertIn("**Ваши открытые поручения**", text)
+        self.assertIn("**1.** [прислать смету по складу]", text)
+        self.assertIn("для Анна Лебедева · Команда «Ромашка»*", text)
         self.assertNotIn("Вера", text)                                     # not other people's
         self.assertNotIn("остатки", text)                                  # not from a chat he is not in
         for other in ("9003", "9005", "7777"):                             # not someone else's list by naming their ID
@@ -380,7 +414,7 @@ class Commitments(unittest.TestCase):
             self.assertNotEqual(refused.returncode, 0)
             self.assertEqual(refused.stdout, "")
         vera = self.run_tool("mine", "--person", 9003, env={"FAKE_HISTORY_CALLER": "person:9003"}).stdout
-        self.assertIn("2. Вера Сомова: посмотреть договор с подрядчиком", vera)
+        self.assertIn("**1.** [посмотреть договор с подрядчиком]", vera)
         self.assertNotIn("Борис", vera)
         # a promise cannot be written down without the person's ID: it could not be shown to them or closed by them
         refused = self.run_tool("add", "--chat", CHAT, "--who", "Глеб Юдин", "--what", "глянуть логи", "--message", 105, ok=False)
@@ -389,15 +423,48 @@ class Commitments(unittest.TestCase):
     def test_person_closes_own_commitment_in_private_and_nobody_elses(self):
         smeta, dogovor, _, _, alien = self.two_chats()
         boris = {"FAKE_HISTORY_CALLER": "person:9002"}
-        for foreign in (dogovor, alien):
+        # «1 сделано» means number 1 of the list this chat last got: before any list there is none.
+        self.assertIn("no number 1", self.run_tool("mine", "--person", 9002, "--done", 1, env=boris, ok=False).stderr)
+        self.run_tool("mine", "--person", 9002, env=boris)                 # he sees: 1 — the estimate
+        for foreign in (2, f"#{dogovor}", f"#{alien}"):                    # no such number here, not his records
             refused = self.run_tool("mine", "--person", 9002, "--done", foreign, env=boris, ok=False)
-            self.assertIn("is not an open commitment of this person", refused.stderr)
-        done = self.run_tool("mine", "--person", 9002, "--done", smeta, env=boris).stdout
+            self.assertNotEqual(refused.returncode, 0)
+        done = self.run_tool("mine", "--person", 9002, "--done", 1, env=boris).stdout
         self.assertEqual(done.strip(), "Отмечено: 1. прислать смету по складу — сделано.")   # the whole answer, nothing to add
         item = next(i for i in self.out("list", "--all", "--json") if i["id"] == smeta)
         self.assertEqual((item["state"], item["history"][-1]["by"]), ("done", "Борис Орлов"))
         self.assertIn("in a group a commitment is closed by the words in the chat",
                       self.run_tool("mine", "--chat", CHAT, "--done", dogovor, ok=False).stderr)
+
+    def test_numbers_are_short_per_chat_and_closed_ones_are_freed(self):
+        smeta, dogovor, logs, price, _ = self.two_chats()
+        self.run_tool("chats", "add", OTHER, "--post", "on")
+        self.assertTrue(self.post("--owner", "--date", "2026-03-13")["sent"])
+        self.assertTrue(self.post("--chat", OTHER, "--date", "2026-03-13")["sent"])
+        owner, sales = self.sent()
+        self.assertIn("**1.** [прислать смету по складу]", owner["text"])  # overdue first
+        self.assertIn("**1.** [обновить прайс]", sales["text"])            # the chat has its own 1
+        # «1 сделано» from the owner is the estimate; in the sales chat it is the price list.
+        self.assertEqual(self.out("close", 1, "--in", "owner", "--by", "владелец", "--date", "2026-03-14")["id"], smeta)
+        self.assertEqual(self.out("update", 1, "--in", OTHER, "--due", "2026-03-20", "--by", "Дина Котова")["id"], price)
+        self.assertIn("no number 9", self.run_tool("close", 9, "--in", "owner", "--by", "владелец", ok=False).stderr)
+        self.assertEqual(self.out("close", f"#{logs}", "--cancelled", "--by", "владелец")["id"], logs)   # the record itself
+        self.assertTrue(self.post("--owner", "--date", "2026-03-14")["sent"])
+        again = self.sent()[-1]["text"]
+        self.assertNotIn("смету", again)                                   # closed: out of the text
+        cfg = json.loads((self.store / "config.json").read_text(encoding="utf-8"))
+        self.assertNotIn(smeta, cfg["numbers"]["owner"]["ids"])            # a closed one gives its number back
+        self.assertEqual(len(cfg["numbers"]["owner"]["ids"]), len(set(cfg["numbers"]["owner"]["ids"])))
+        report = self.out("collect", "--date", "2026-03-14")
+        # The daily run sees the number people of the chat saw, and closes by the record.
+        self.assertTrue(any(line.startswith(f"#{price} (no. 1) Дина Котова") for r in report for line in r["open"]))
+
+    def test_picture_for_a_group_in_the_same_look(self):
+        self.first_day()
+        env = self.fake_pdf('[ "$1" = --png ] && grep -q "смету" "$2" && printf PNG > "$3"')
+        done = json.loads(self.run_tool("render", "--date", "2026-03-10", "--chat", CHAT, "--png",
+                                        self.store / "digests" / "card.png", env=env).stdout)
+        self.assertEqual(Path(done["png"]).read_text(), "PNG")
 
     # ── a digest for a manager besides the owner ─────────────────────────────────────────────────────────────────
 
@@ -482,7 +549,8 @@ class Commitments(unittest.TestCase):
         message = self.sent()[0]
         self.assertTrue(done["sent"] and message["file"].endswith(f"2026-03-10.{CHAT}.pdf"))
         self.assertLess(len(message["text"]), 400)
-        self.assertIn("Делили отчёт.", message["text"]); self.assertIn("Новое за день: 40", message["text"])
+        self.assertIn("Делили отчёт.", message["text"]); self.assertIn("За день: новых 40", message["text"])
+        self.assertIn("⚪ Ещё 40 открытых — в PDF.", message["text"])
         without = self.post("--chat", CHAT, "--date", "2026-03-10")         # no vallis-pdf here: the whole text goes
         self.assertTrue(without["sent"])
         self.assertIsNone(self.sent()[1]["file"])
@@ -520,8 +588,8 @@ class Commitments(unittest.TestCase):
         self.run_tool("set", "--language", "en")
         self.first_day()
         text = self.digest("--date", "2026-03-10")
-        self.assertIn("### New today", text)
-        self.assertIn("due 2026-03-12", text)
+        self.assertIn("**Commitments — 10 March**", text)
+        self.assertIn("*due 12.03 · for Анна Лебедева · new*", text)
 
 
 if __name__ == "__main__":

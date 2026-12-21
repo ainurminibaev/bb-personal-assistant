@@ -46,10 +46,12 @@ asks for a digest now («сведи сегодня») — do the same here, for 
 
 - «Что обещали в <группе>?», «что обещал Борис?», «что просрочено?» — `vallis-commitments list [--chat <chat ID>] [--who <name>]`; answer in a few lines,
   with numbers. `vallis-commitments render` gives the full digest of today without reading the chat again.
-- «12 снято», «7 сделано», «5 — срок до пятницы», «3 не поручение» — `close <number> [--cancelled] --by "<owner's name>"`,
-  `update <number> --due <date> --by …`, `update <number> --sure` for a confirmed uncertain one. Several numbers in one
-  message — each its own command; answer with one line of what changed.
-- «Это ещё не сделано» about a closed one — `reopen <number> --by …`.
+- The owner's numbers are the numbers of the last digest in their private chat: short, 1, 2, 3…, every chat has its own,
+  a closed item gives its number back. So «3 сделано», «5 снято», «2 — срок до пятницы», «4 не поручение» —
+  `close 3 --in owner [--cancelled] --by "<owner's name>"`, `update 2 --in owner --due <date> --by …`,
+  `update 4 --in owner --sure` for a confirmed uncertain one. Several numbers in one message — each its own command;
+  answer with one line of what changed. `list` shows the records as `#12 (no. 3)`: `#12` names the record itself.
+- «Это ещё не сделано» about a closed one — `reopen #<record> --by …` (a closed one has no short number any more).
 - «Присылай PDF» — `vallis-commitments set --pdf on`: the daily run sends the file with a three-line summary.
   «Пришли отчёт за сегодня файлом» — `vallis-commitments post --owner --pdf`: it composes and sends in one step.
 - «Сводку по этому чату — в сам чат» — `vallis-commitments chats add <chat ID> --post on` (`--post off` stops it):

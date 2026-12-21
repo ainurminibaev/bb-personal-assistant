@@ -31,10 +31,12 @@ closed now, and say so.
 
 `vallis-commitments mine --person <this person's Telegram ID>` — only this person's own open commitments, from the
 chats they take part in.
-- «7 сделано» → `vallis-commitments mine --person <ID> --done 7`
+The numbers are those of the last list or digest this person got here (1, 2, 3…): show the list first if they have
+none yet.
+- «3 сделано» → `vallis-commitments mine --person <ID> --done 3`
 - «5 снято», «5 уже не нужно» → `vallis-commitments mine --person <ID> --dropped 5 --note "<the reason, only if they gave one>"`
 
-Then send the line the command printed («Отмечено: 7. … — сделано.») and nothing else about that item.
+Then send the line the command printed («Отмечено: 3. … — сделано.») and nothing else about that item.
 Another date or «решили иначе» cannot be changed from here: tell them to say it in the chat where it was promised.
 
 ## Where the IDs come from

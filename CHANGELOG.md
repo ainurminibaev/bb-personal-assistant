@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- С92: the commitments digest reads at a glance. The text is short: the day in two or three lines and one line of
+  counts, then only 🔴 overdue and 🟡 due today or tomorrow (at most 10 items); the rest is one line, «ещё N
+  открытых — в PDF», and the PDF (vallis-pdf) has the full list by people and dates with numbers, dates and links,
+  plus what was closed, changed and agreed today. Without vallis-pdf the whole list goes as text. An item is a bold
+  number and its wording as the link to the message, with a grey line under it: «до 21.12, 12:00 · просрочено на
+  1 день · для …» — no ISO dates, no chains of dashes. One person in the chat — no names on the lines, else grouped
+  by people. The title is «Поручения — 21 декабря».
+- Numbers are short and every chat has its own: 1, 2, 3… in the order of the digest; a closed item gives its number
+  back. «3 сделано» means number 3 of the last digest or list that chat got: `close 3 --in owner` (or a group's or a
+  person's ID); `#12` names the record itself, which the daily run and `list` use. A person's `mine --done 3` reads
+  the numbers of their own last list.
+- `render --png PATH`: the short digest as a picture for a group, in the same look (vallis-pdf --png).
+  `VALLIS_PDF` names the vallis-pdf command (tests, a non-standard install).
+
 ## 0.4.48
 
 - One store per installation for commitments, case cards and traces. It is where the data already is: the coordinator
