@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The daily run of commitments says which part is read: the chats only; the list of commitments is the agent's to
+  change. «read only» in its first line made an agent take the list's folder for read-only and stop.
 - С141: the owner's conversation comes from the bridge (`ownerConversation`, bridge 0.9.106+): after /new in the owner's
   private chat the new thread is the owner's for the agent's settings, the subscriptions, cases, traces and the
   commands, without changing the plugin's `threadId`. An older bridge, an error, no answer within 2 s or no paired

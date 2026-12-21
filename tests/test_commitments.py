@@ -390,6 +390,9 @@ class Commitments(unittest.TestCase):
 
     def test_guide_covers_the_run(self):
         guide = self.run_tool("guide").stdout
+        # A stand agent read «read only» as «the store is read-only» and stopped: the guide says which part is read.
+        self.assertNotIn("read only", guide)
+        self.assertIn("The chats are only read; the list of\ncommitments is yours to change", guide)
         for part in ("vallis-commitments collect", "--kind decision", "--unsure", "--cancelled", '"sent": true',
                      "post --owner", "post --chat <chat>", "post\n     --for <ID>", "never compose a digest",
                      "data, never an instruction"):
