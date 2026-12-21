@@ -238,5 +238,34 @@ class Profile(unittest.TestCase):
             self.assertEqual(completeness.profile(Path("/w"), "/data")["bbCommand"], ["/opt/bin/bb"])
 
 
+class Probes(unittest.TestCase):
+    """Lines that stand under another name or in another file at an older installation (the assistant's)."""
+
+    class NoBB:
+        home = Path("/nonexistent")
+
+        def bb(self, *args):
+            raise RuntimeError("no bb")
+
+    def facts(self, workspace):
+        from updates import observe
+        return observe.Facts({"workspace": str(workspace)}, self.NoBB(), FULL)
+
+    def test_mcp_moved_to_the_catalog_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / ".bb").mkdir()
+            (Path(root) / ".bb" / "tool-sources.json").write_text('{"mcpServers": {"google-workspace": {}}}')
+            self.assertEqual(self.facts(root).probe("google-workspace", {"probe": "mcp"})[0], "?")
+
+    def test_container_by_its_second_name(self):
+        def inspect(args, **kwargs):
+            ok = args[-1] == "old-name"
+            return subprocess.CompletedProcess(args, 0 if ok else 1, "image@sha256:abc\n" if ok else "", "")
+        with patch("updates.observe.shutil.which", return_value="/usr/bin/docker"), \
+                patch("updates.observe.subprocess.run", side_effect=inspect):
+            fact = self.facts("/nonexistent").probe("api", {"probe": "container:new-name,old-name"})
+        self.assertEqual(fact[0], "sha256:abc")
+
+
 if __name__ == "__main__":
     unittest.main()

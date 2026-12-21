@@ -683,7 +683,7 @@ tools:
     where: контейнер vallis-telegram-api
     version: sha256:e5dda1cf525887aa6a9629824bc5984a9809614d9c2109aed9374c25ae29f957
     latest: docker:aiogram/telegram-bot-api
-    probe: container:vallis-telegram-api
+    probe: container:vallis-telegram-api,personal-assistant-telegram-api   # второе имя — у первой установки помощника
     update: script:deploy/telegram-local.sh upgrade
     rollback: keep-prev
     approval: admin

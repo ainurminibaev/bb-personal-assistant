@@ -244,8 +244,10 @@ class Facts:
                     continue
             return None, ""
         if probe == "mcp":
+            # the agent's own configs, and the tool catalog's file a server may have been moved to (.bb/tool-sources.json)
             for settings in (Path(self.profile.get("workspace") or "/nonexistent") / ".mcp.json",
-                             Path(self.profile.get("workspace") or "/nonexistent") / ".codex" / "config.toml"):
+                             Path(self.profile.get("workspace") or "/nonexistent") / ".codex" / "config.toml",
+                             Path(self.profile.get("workspace") or "/nonexistent") / ".bb" / "tool-sources.json"):
                 try:
                     text = settings.read_text(encoding="utf-8")
                 except OSError:
@@ -268,13 +270,14 @@ class Facts:
                     return "loaded", ""
             return None, ""
         if probe.startswith("container:"):
-            name_ = probe.removeprefix("container:")
-            done = subprocess.run(["docker", "inspect", "-f", "{{.Config.Image}}", name_], text=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) if shutil.which("docker") else None
-            if not done or done.returncode:
-                return None, ""
-            image = done.stdout.strip()
-            return (image.split("@", 1)[1] if "@" in image else image), ""
+            # several names: the platform's one first, then the names older installations gave the same container
+            for name_ in probe.removeprefix("container:").split(","):
+                done = subprocess.run(["docker", "inspect", "-f", "{{.Config.Image}}", name_.strip()], text=True,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) if shutil.which("docker") else None
+                if done and not done.returncode:
+                    image = done.stdout.strip()
+                    return (image.split("@", 1)[1] if "@" in image else image), ""
+            return None, ""
         if probe.startswith("apt:"):
             packages = probe.removeprefix("apt:").split(",")
             done = subprocess.run(["dpkg-query", "-W", "-f", "${Package}=${Version} ${Status}\n", *packages], text=True,

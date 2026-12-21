@@ -19,7 +19,7 @@ APPROVALS = ("auto", "owner-button", "admin")
 LATEST = re.compile(r"(npm:\S+|git-tags:\S+|github-release:[\w.-]+/[\w.-]+|pypi:\S+|docker:\S+|bb-updates:\S+"
                     r"|bb-plugin|apt|platform|none)$")
 PROBES = re.compile(r"(bb-plugin|bb-app|npm|cli|skill|hook|service|mcp|platform|platform-file:\S+|command:.+"
-                    r"|container:[\w.-]+|apt:[\w.,+-]+|backup:\S+|git:\S+)$")
+                    r"|container:[\w.-]+(?:,[\w.-]+)*|apt:[\w.,+-]+|backup:\S+|git:\S+)$")
 DEFAULT_PROBE = {"plugin": "bb-plugin", "npm": "npm", "cli": "cli", "skill": "skill", "hook": "hook",
                  "service": "service", "mcp": "mcp", "bb": "bb-app"}
 # Install scripts of the platform: each must be the `update` of some line (a new script without a line is refused).
@@ -287,8 +287,8 @@ def known_names(registry):
             names["mcp"].add(name)
         probe = probe_of(tool)
         if probe.startswith("container:"):
-            container = probe.removeprefix("container:")
-            names["containers"] |= {container, f"{container}-prev"}
+            for container in probe.removeprefix("container:").split(","):
+                names["containers"] |= {container, f"{container}-prev"}
         if probe.startswith("command:"):
             names["programs"].add(probe.removeprefix("command:").split()[0])
         for key in ("names",):
