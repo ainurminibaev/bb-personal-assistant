@@ -229,7 +229,8 @@ class Organization(unittest.TestCase):
         self.assertIn("1 difference(s)", out.getvalue())
         status = subprocess.run(["git", "status", "--porcelain"], cwd=work / "org", text=True,
                                 stdout=subprocess.PIPE).stdout
-        self.assertEqual(status, "")
+        self.assertEqual(status, "")   # the generated files (capabilities.json, the PDF) stay out of git
+        self.assertIn("chat-history", (root / "presentation" / "capabilities.json").read_text(encoding="utf-8"))
         with patch.object(sys, "argv", argv[:-1]), patch.object(setup, "bb", cli), patch.object(setup, "REGISTRY", core), \
                 patch.object(setup.completeness, "full_list", dict), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):

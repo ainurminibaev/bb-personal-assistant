@@ -51,6 +51,9 @@
 #   needed_by  у dependency — строки, которым она нужна;
 #   preconditions  имена из preconditions.yml: что нужно до установки строки и кто это выполняет;
 #   node_min  наименьший Node для строки (у npm — engines закреплённой версии); не выше version строки node.
+# Возможности (С136): capabilities — что агент с этой строкой умеет в чате (id, title, text, example, chats, on_request);
+# установщик сводит их с employees/<имя>/capabilities.yml в папку представления (capabilities.py), мост собирает из них
+# представление агента по значению доступа к данным в чате.
 # Ответы установки — раздел modules: в employee.yml (или organization.yml для всей организации), docs/tools.md.
 # Описание формата и уровней — docs/tools.md; центр обновлений — docs/updates.md.
 
@@ -70,6 +73,15 @@ tools:
     core: true
     installs: [assistant, employee]
     login: токен бота Telegram (шаги подключения — README)
+    capabilities:   # С136: что агент с этим модулем умеет в чате — для его представления (capabilities.py)
+      - id: chat-history
+        title: Подсказать по переписке
+        text: найду, кто что писал в этом чате, и напомню, о чём договорились
+        example: «что решили про поставку на прошлой неделе?»
+      - id: chat-summary
+        title: Итоги обсуждения
+        text: коротко соберу, что обсудили и что решили, с именами и сроками
+        example: «подведи итоги за сегодня»
 
   personal-assistant:
     what: Плагин платформы — ведение поручений (task-tracking), делегирование, замок гостевых тредов
@@ -134,6 +146,11 @@ tools:
     installs: [assistant, employee, agents]
     login: вход Codex учётки, под которой работает BB (один на сервер)
     login_check: ~/.codex/auth.json
+    capabilities:
+      - id: pictures
+        title: Картинки
+        text: нарисую картинку или поправлю присланную
+        example: «нарисуй обложку для поста про запуск»
 
   design-studio:
     what: Навык design-studio — одна точка входа для дизайн-задач (сайт, интерфейс, презентация, картинки, моушн) с 15 закреплёнными сторонними навыками внутри
@@ -378,6 +395,12 @@ tools:
     check: [guide]                     # команда отвечает; список ведёт плагин платформы в папке установки (bb personal-assistant commitments)
     check_note: группы называет владелец словами; расписание сводки ставит агент
     installs: [assistant, employee]
+    capabilities:
+      - id: commitments
+        title: Контроль договорённостей
+        text: записываю, кто что пообещал и к какому сроку, напоминаю и присылаю сводку открытых дел
+        example: «следи за обещаниями в этом чате»
+        on_request: true
 
   speech:
     what: Расшифровка речи каскадом — выбор исполнителя, русская и татарская модели, Codex; одна служба на сервер
@@ -397,6 +420,11 @@ tools:
     state_file: /var/lib/bb-speech/state.json   # пишет установщик службы: state, reason, profiles
     install: служба сервера — ставится установщиком общих служб сервера
     installs: [assistant, employee, agents]
+    capabilities:
+      - id: voice
+        title: Голосовые
+        text: расшифрую голосовое и отвечу по его сути
+        example: «расшифруй голосовое выше»
 
   pdf:
     what: PDF с общим оформлением платформы, чтение PDF (pdftotext) и картинки HTML-карточек (схема разбора голосового) — vallis-pdf

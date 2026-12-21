@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from migrate_bridge import LEGACY, TRACKING
+import capabilities
 import completeness
 import organization
 import tools
@@ -244,6 +245,15 @@ def configure_presentation(folder):
     values = values.get("values", values)
     if "presentationDir" in values and not str(values.get("presentationDir") or "").strip():
         bb("plugin", "config", "telegram-projects", "set", "presentationDir", str(Path(folder) / "presentation"))
+
+
+def configure_capabilities(folder, employee, decisions):
+    """С136: what the agent can do — the installed modules' abilities and its own capabilities.yml — into its
+    presentation folder (capabilities.json and the «Что я умею» PDF), from which the bridge assembles its introduction."""
+    lines, problems = capabilities.collect(REGISTRY, decisions, folder, organization.load_yaml)
+    for problem in problems:
+        print(f"Возможности агента: {problem}", flush=True)
+    print(capabilities.write(Path(folder) / "presentation", employee, lines), flush=True)
 
 
 def avatar_file(folder, employee):
@@ -841,6 +851,7 @@ def main():
     if clone is not None:
         configure_curators(description, employee)
         configure_presentation(root)
+        configure_capabilities(root, employee, decisions)
         configure_agent_bots(description, args.employee, employee, clone)
     try:
         with (root / "projects.md").open("x", encoding="utf-8") as registry:

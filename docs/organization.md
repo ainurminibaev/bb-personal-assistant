@@ -15,7 +15,8 @@ employees/
     employee.yml          this employee
     AGENTS.md             role and rules (CLAUDE.md: one line @AGENTS.md)
     skills/<skill>/       own skills
-    presentation/         how it introduces itself in a new group (see below)
+    capabilities.yml      its own abilities, for its introduction in groups (see below)
+    presentation/         optional picture and texts of the introduction (see below)
     plans/, knowledge/    working documents of the team
 RUN.md                    how employees are installed, updated and rolled back; where secrets live (names only)
 ```
@@ -112,25 +113,56 @@ conversation, where the rule holds. The agent's own notes in files are closed by
 files hold its skills. Chats whose introduction was chosen before (bridge 0.9.97–0.9.100) get the value once:
 «Рабочий чат» — «Только свои», «Общий вид» — «только этот чат».
 
-The texts and the PDF are the employee's, in `employees/<name>/presentation/`:
+The introduction is assembled by the platform from the chat's value and what the agent can do (С136) — no texts are
+written for each agent:
 
-| File | What it is |
+- *Abilities of the platform* are described at the module that gives them, in `tools.yml` (`capabilities`): a module
+  installed here — its abilities are in the list. *The employee's own abilities* (its tracker, its analytics) are in
+  `employees/<name>/capabilities.yml`:
+
+  ```yaml
+  capabilities:
+    - id: tracker
+      title: Задачи в трекере
+      text: заведу задачу и пришлю ссылку
+      example: «заведи задачу на Олега»
+      chats: [internal, insiders]   # internal «Только свои», insiders «своим — всё», chat «только этот чат»; absent — all
+      on_request: false             # true: «включается по просьбе»
+    - id: pictures                  # an id of a module's ability: this line replaces it
+      hidden: true                  # removes it from the list
+  ```
+- Setup writes them together into the presentation folder: `capabilities.json` for the bridge and the «Что я умею» PDF
+  `what-i-can-auto.pdf` (made by `vallis-pdf`; no `vallis-pdf` — no PDF, the rest works). Both are installation files,
+  kept out of git; run setup again after changing `capabilities.yml`. The name and the first line come from the
+  passport (`name`, `position`).
+- In «только этот чат» the bridge shows only the abilities offered there, each with a few words, without a button. In
+  the other two — the list of titles and the button «Основные возможности», which sends the full list with examples
+  and the PDF. The line how to address the agent is added by the bridge from its own settings: a bot that sees all
+  messages — «отметьте меня @bot или ответьте на моё сообщение», with privacy on — «ответьте на моё сообщение или
+  напишите /ask@bot».
+- «Что ты умеешь» or «представься» in a group: the agent runs `bb telegram-projects intro`, which posts the same
+  introduction for this chat's value.
+
+Optional files in `employees/<name>/presentation/` replace parts of the assembled introduction:
+
+| File | What it replaces |
 |---|---|
-| `intro-work.md` | introduction for «Только свои» and «своим — всё» |
-| `intro-general.md` | introduction for «только этот чат» |
-| `what-i-can.pdf` | «Что я умею»: the PDF sent by the button under the introduction |
+| `intro-card.png` | a picture: the introduction goes as one photo with the text as its caption |
+| `intro-short.md` | the short text of the card in «Только свои» and «своим — всё» |
+| `intro-work.md` | the full text sent by «Основные возможности» |
+| `intro-general.md` | the introduction in «только этот чат» |
+| `what-i-can.pdf` | the PDF sent by «Основные возможности» |
 
 - Texts are Markdown as in the agent's Telegram replies (`**bold**`, `*italic*`, `[link](https://…)`, `` `code` ``,
-  `> quote`, lines starting with `- `), no HTML, at most 3500 characters; the bridge sends the text as it is, in one
-  message. Do not write how to address the bot: when people cannot just write in the group (the bot does not see all
-  messages, or answers only on a mention) the bridge adds that line itself.
-- The button «Что я умею» is under the full introduction only, when `what-i-can.pdf` is there (a PDF up to
-  20 MB); «только этот чат» has no button — the list of skills is not shown there. Whoever taps it in the group gets the PDF
-  there as a reply to the introduction; a repeat within a minute is told it is above.
+  `> quote`, lines starting with `- `), no HTML, at most 3500 characters. Do not write how to address the bot: the
+  bridge adds that line itself.
+- By the button: the full text as the PDF's caption; longer than a caption allows — the text first, as a reply to the
+  card, and the PDF as a reply to the text. Whoever taps it gets it in the group; a repeat within a minute is told it
+  is above.
 - Removed from a group and added again, the bot asks the owner again and introduces itself again; the group's
-  conversation and settings stay as they were. This is also how to repeat the introduction.
-- Files are read when used: updating them needs no restart or reinstall. No text for the chosen mode — the agent
-  introduces itself in its own words (short for «Общий вид»), without the button.
+  conversation and settings stay as they were.
+- Files are read when used: updating them needs no restart. No abilities and no texts — the agent introduces itself in
+  its own words, without the button.
 - Setup writes the folder into the bridge's setting `presentationDir` (only when it is empty); another folder can be
   set there by hand.
 

@@ -35,7 +35,8 @@ SKILL_DIRS = (Path(".claude") / "skills", Path(".agents") / "skills")
 EXCLUDE_BEGIN = "# vallis-organization: installation files (managed by setup.py)"
 EXCLUDE_END = "# vallis-organization: end"
 INSTALLATION_FILES = ("local/", "projects.md", ".bb/hooks/", ".codex/hooks.json", ".claude/settings.json",
-                      ".mcp.json", ".codex/config.toml")
+                      ".mcp.json", ".codex/config.toml", "presentation/capabilities.json",
+                      "presentation/what-i-can-auto.pdf")
 
 
 def load_yaml(path):
