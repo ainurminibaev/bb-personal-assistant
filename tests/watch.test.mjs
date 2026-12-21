@@ -11,7 +11,7 @@ import { CAP_MS, POLL_MS, QUIET_MS, step } from "../watch.ts";
 const CHAT = -1001234, OTHER_CHAT = -1009999;
 const T0 = Date.parse("2026-12-19T10:00:00Z");
 
-function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { isOwner: false } } } = {}) {
+function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { isOwner: false } }, title = "Пётр" } = {}) {
   const clock = { now: T0 };
   const chats = new Map([[CHAT, []], [OTHER_CHAT, []]]);
   const denied = new Set([OTHER_CHAT]);
@@ -30,10 +30,10 @@ function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { i
       polls.push(w.id);
       if (failOnce) { const e = failOnce; failOnce = null; return e; }
       if (denied.has(w.chat)) return { ok: false, code: "chat_access_denied", message: "Access to this chat is not enabled.", fatal: true };
-      return { ok: true, title: "Пётр", messages: chats.get(w.chat).filter(m => m.id > w.seen) };
+      return { ok: true, title, messages: chats.get(w.chat).filter(m => m.id > w.seen) };
     },
     async history(w, limit) {
-      return { ok: true, title: "Пётр", messages: chats.get(w.chat).slice().reverse().slice(0, limit) };
+      return { ok: true, title, messages: chats.get(w.chat).slice().reverse().slice(0, limit) };
     },
     async download(w, id) { return { ok: true, path: `/downloads/${id}.pdf` }; },
   };
@@ -275,4 +275,10 @@ test("the plugin: the skill and the line for every thread; a look goes to the se
     server.close();
     delete process.env.VALLIS_TG_SOCKET;
   }
+});
+
+test("a chat that comes without a title (a forum on the stand, 21.12) is still named", async () => {
+  const w = world({ title: "" });
+  const add = await w.api.run(["add", "--chat", String(CHAT), "--until", "1h"], { threadId: "owner-chat" });
+  assert.match(add.stdout, new RegExp(`Подписка на ответ в «чат ${CHAT}»`));
 });

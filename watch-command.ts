@@ -86,7 +86,7 @@ export function watches(deps: WatchDeps) {
     const newest = first.messages.reduce((m, x) => Math.max(m, x.id), 0);
     const w: Watch = {
       ...probe,
-      title: flag(argv, "--title") ?? first.title ?? probe.title,
+      title: flag(argv, "--title") || first.title || probe.title,  // a forum may come without a title
       ...(after === undefined ? { after: newest, seen: newest } : {}),
     };
     await locked(async () => save([...(await load()), w]));
