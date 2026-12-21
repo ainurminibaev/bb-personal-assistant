@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- С136: the installer collects what the agent can do for its introduction: `capabilities` of the tools.yml rows and the
+  employee's `employees/<name>/capabilities.yml` (it may also say how the agent names itself) go into
+  `presentation/capabilities.json` and `what-i-can-auto.pdf` in the employee's folder, both kept out of the
+  organization's git. The bridge reads them from 0.9.103 on; an older bridge ignores them.
+- С137: the guest guard lets a guest conversation post its outcome under the owner's answered question
+  (`telegram-projects ask-outcome`, bridge 0.9.103).
 - С140: «Мой Telegram» deletes the account's own messages in a named chat with its own tool `tg_account_delete`
   (`chat_id` + `message_ids`, for both sides). The service first checks that every id is in this very chat (in private
   chats and basic groups ids run across the whole account, so an id from another chat used to delete there) and is the
