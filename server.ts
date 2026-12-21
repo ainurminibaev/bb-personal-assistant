@@ -17,6 +17,7 @@ import { codeToOwner } from "./code-to-owner";
 import { CASE_USAGE, runCase, runTrace, TRACE_USAGE } from "./case-command";
 import { tracesStatus } from "./traces";
 import { openCasesHint } from "./cases";
+import { mergeStore, storeHome } from "./store-home";
 import { pauseControl } from "./pause";
 import { autoCases } from "./auto-case";
 import { formatRegistry, organizationOf, organizationPeople, registry } from "./team";
@@ -191,8 +192,20 @@ export default async function personalAssistant(bb: BbPluginApi) {
     if (own && organizationRoot(own) && basename(dirname(own)) === "employees") return false;
     return [...new Set(folders.values())].filter(f => organizationRoot(f) && basename(dirname(f)) === "employees").length > 1;
   };
-  const casesRoot = (projectId?: string) =>
-    (binding.projectId && folders.get(binding.projectId)) || pluginFolder || (projectId ? folders.get(projectId) : undefined);
+  // One store for commitments, cases and traces (store-home.ts): where the data already is, a new one in the plugin's
+  // own folder; a store split between the two folders is joined there once.
+  let joined = "";
+  const casesRoot = (projectId?: string) => {
+    const coordinator = binding.projectId ? folders.get(binding.projectId) : undefined;
+    if (coordinator && pluginFolder && joined !== coordinator) {
+      joined = coordinator;
+      try {
+        const moved = mergeStore(coordinator, pluginFolder);
+        if (moved.length) console.warn(`personal-assistant: the store was split; moved into ${pluginFolder}: ${moved.join(", ")}`);
+      } catch (e) { console.warn(`personal-assistant: the split store was not joined: ${(e as Error).message}`); }
+    }
+    return storeHome(coordinator, pluginFolder, projectId ? folders.get(projectId) : undefined);
+  };
   // С94: the owner pauses this employee; while paused every turn but the owner's private chat waits in BB's queue.
   const pause = pauseControl(bb);
   const refresh = conversationRefresh(bb, async () => { await pause.ready; return pause.isPaused(); });

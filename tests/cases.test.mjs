@@ -164,6 +164,24 @@ test("without any setting the cases live in the plugin's own data folder: a stan
   assert.equal((await terminal("check")).exitCode, 0);
 });
 
+test("a store split between the coordinator folder and the plugin's folder is one again: every case is found", async () => {
+  const pluginDir = mkdtempSync(join(tmpdir(), "plugin-"));
+  const early = join(pluginDir, "local", "cases");
+  mkdirSync(early, { recursive: true });
+  writeFileSync(join(early, "c-20261220-svodka.md"), 'id: c-20261220-svodka\ntitle: "Сводка обещаний"\nstate: open\n');
+  writeFileSync(join(early, "index.md"), "c-20261220-svodka | open | личка владельца | Владелец | Сводка обещаний\n");
+  const { root, run, terminal } = await setup({ pluginDir });
+  const later = join(root, "local", "cases");
+  mkdirSync(later, { recursive: true });
+  writeFileSync(join(later, "c-20261221-napomnit.md"), 'id: c-20261221-napomnit\ntitle: "Напомнить Борису"\nstate: open\n');
+  writeFileSync(join(later, "index.md"), "c-20261221-napomnit | open | группа | Борис | Напомнить Борису\n");
+  const id = (await run("task-1", "open", "--title", "Новое дело")).stdout.split("\n")[0];
+  assert.ok(existsSync(join(early, `${id}.md`)), "a new case goes to the plugin's folder");
+  assert.ok(existsSync(join(early, "c-20261221-napomnit.md")), "the later case was moved there");
+  const list = (await terminal("list")).stdout;
+  for (const title of ["Сводка обещаний", "Напомнить Борису", "Новое дело"]) assert.match(list, new RegExp(title));
+});
+
 test("a schedule made from a Telegram chat becomes a case by itself; the agent is told its id", async () => {
   const { run, terminal, state, sent, tick } = await setup();
   const now = Date.now();
