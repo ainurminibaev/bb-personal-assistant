@@ -1105,13 +1105,18 @@ def picture(markdown, target):
         esc = html.escape(raw)
         esc = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"\1", esc)
         esc = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", esc)
-        if esc.startswith("*") and esc.endswith("*"):
+        # A server's browser often has no colour emoji font: the markers become the PDF's coloured dots.
+        marker = next((part for part, sign in MARK.items() if esc.startswith(sign + " ")), None)
+        if marker:
+            esc = DOT.format(COLORS[marker]) + esc[len(MARK[marker]):]
+            rows.append(f'<div class="s">{esc}</div>')
+        elif esc.startswith("*") and esc.endswith("*"):
             rows.append(f'<div class="g">{esc[1:-1]}</div>')
         else:
             rows.append(f"<div>{esc}</div>")
     page = ("<!doctype html><meta charset=utf-8><style>body{font:16px/1.45 -apple-system,'Segoe UI',Roboto,sans-serif;"
-            "margin:24px;color:#1d1d1f}div{margin:2px 0}.g{color:#808080;font-size:14px;margin-bottom:8px}</style>"
-            + "".join(rows))
+            "margin:24px;color:#1d1d1f}div{margin:2px 0}.g{color:#808080;font-size:14px;margin-bottom:8px}"
+            ".s{margin-top:14px}</style>" + "".join(rows))
     source = target.with_suffix(".html")
     source.write_text(page, encoding="utf-8")
     command = [pdf_command()]
