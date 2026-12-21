@@ -114,7 +114,7 @@ class TestD5Commitments(unittest.TestCase):
         rendered = json.loads(self.run_tool("render", "--chat", CHAT_A, "--date", "2026-04-05", env=guest_a).stdout)
         digest_text = Path(rendered["digest"]).read_text(encoding="utf-8")
         self.assertIn("Открытые вопросы", digest_text)
-        self.assertIn("кто согласует бюджет", digest_text)
+        self.assertIn("Кто согласует бюджет", digest_text)
         self.assertNotIn("секретный план Беты", digest_text)
 
         # 4. List without --chat in guest_a returns ONLY CHAT_A items, NEVER CHAT_B (С122)

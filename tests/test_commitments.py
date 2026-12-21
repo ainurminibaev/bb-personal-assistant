@@ -276,7 +276,7 @@ class Commitments(unittest.TestCase):
         smeta, _, _ = self.first_day()
         self.out("update", smeta, "--due", "2026-03-13", "--by", "Борис Орлов", "--message", 111, "--date", "2026-03-11")
         full = self.full("--date", "2026-03-11")
-        self.assertIn('>прислать смету по складу</a></td><td class="">13.03</td><td class="muted">изменено, было 12.03</td>', full)
+        self.assertIn('>прислать смету по складу</a></td><td class="one">13.03</td><td class="muted">изменено, было 12.03</td>', full)
         item = next(i for i in self.out("list", "--json") if i["id"] == smeta)
         self.assertEqual(item["history"][-1]["link"], f"https://t.me/c/{CHAT[4:]}/111")
 

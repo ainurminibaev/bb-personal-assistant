@@ -1132,6 +1132,7 @@ th { text-align: left; font-weight: 600; color: #6b7480; font-size: 7pt; border-
 td { padding: 1.5px 4px; border-bottom: 0.5px solid #e4e8ee; vertical-align: top; }
 tr { page-break-inside: avoid; }
 td.n { font-weight: 700; } td.late { color: #c62828; } td.muted { color: #888; }
+td.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 a { color: #1a55b0; text-decoration: none; }
 """
 
@@ -1140,11 +1141,11 @@ def full_page(title, comment, day_line, by_chat, groups, number, closed, agreed,
     """The PDF of the full list: a compact landscape table per part (🔴/🟡/⚪/to clarify) — №, who, what (the link),
     due, status, chat (when there are several), for whom; then what was closed and agreed today."""
     ref = dt.date.fromisoformat(date)
-    cols = [("n", "№", "4%"), ("who", t["col_who"], "14%"), ("what", t["col_what"], "36%" if titles else "47%"),
-            ("due", t["col_due"], "8%"), ("status", t["col_status"], "12%")]
+    cols = [("n", "№", "3.5%"), ("who", t["col_who"], "12%"), ("what", t["col_what"], "37.5%" if titles else "50.5%"),
+            ("due", t["col_due"], "7.5%"), ("status", t["col_status"], "13.5%")]
     if titles:
-        cols.append(("chat", t["col_chat"], "11%"))
-    cols.append(("for", t["col_for"], "15%"))
+        cols.append(("chat", t["col_chat"], "13%"))
+    cols.append(("for", t["col_for"], "13%"))
     head_row = "<tr>" + "".join(f'<th style="width:{w}">{cell(h)}</th>' for _, h, w in cols) + "</tr>"
     out = [f"<h1>{cell(title)}</h1>"]
     if comment:
@@ -1165,7 +1166,8 @@ def full_page(title, comment, day_line, by_chat, groups, number, closed, agreed,
             value = {"n": f"{number[i['id']]}.", "who": cell(i["who"]), "what": link_cell(i),
                      "due": short_date(i["due"], ref) if i.get("due") else "—", "status": cell(status(i, part, t, date)),
                      "chat": cell((titles or {}).get(i["chat"])), "for": cell(i.get("for"))}
-            css = {"n": "n", "status": "late" if part == "overdue" else "muted", "due": "", "chat": "muted"}
+            css = {"n": "n", "status": "late" if part == "overdue" else "muted", "due": "one", "chat": "muted one",
+                   "who": "one", "for": "one"}
             out.append("<tr>" + "".join(f'<td class="{css.get(k, "")}">{value[k]}</td>' for k, _, _ in cols) + "</tr>")
         out.append("</tbody></table>")
     for key, chosen, how in (("closed", closed, closed_how), ("agreed", agreed, None)):
@@ -1196,13 +1198,13 @@ def picture(title, comment, day_line, groups, number, t, date, target):
         if not chosen:
             continue
         rows.append(f'<h2><span class="dot" style="background:{COLORS[part]}"></span>{cell(t[part])}</h2><table>'
-                    f'<tr><th style="width:7%">№</th><th style="width:24%">{cell(t["col_who"])}</th>'
-                    f'<th>{cell(t["col_what"])}</th><th style="width:24%">{cell(t["col_due"])}</th></tr>')
+                    f'<tr><th style="width:5%">№</th><th style="width:20%">{cell(t["col_who"])}</th>'
+                    f'<th>{cell(t["col_what"])}</th><th style="width:31%">{cell(t["col_due"])}</th></tr>')
         for i in chosen:
             when = short_date(i["due"], ref) if i.get("due") else "—"
             extra = status(i, part, t, date) if part in ("overdue", "soon") else ""
             rows.append(f'<tr><td class="n">{number[i["id"]]}.</td><td>{cell(i["who"])}</td><td>{cell(i["what"])}</td>'
-                        f'<td class="{"late" if part == "overdue" else ""}">{cell(when)}'
+                        f'<td class="w{" late" if part == "overdue" else ""}">{cell(when)}'
                         + (f' <span class="m">· {cell(extra)}</span>' if extra else "") + "</td></tr>")
         rows.append("</table>")
     page = ("<!doctype html><meta charset=utf-8><style>body{font:15px/1.35 -apple-system,'Segoe UI',Roboto,'Noto Sans',"
@@ -1211,7 +1213,7 @@ def picture(title, comment, day_line, groups, number, t, date, target):
             "width:11px;height:11px;border-radius:50%;margin-right:7px}table{width:100%;border-collapse:collapse}"
             "th{text-align:left;color:#6b7480;font-weight:600;font-size:12px;border-bottom:1px solid #c9d3de;padding:3px 6px}"
             "td{padding:4px 6px;border-bottom:1px solid #eceff3;vertical-align:top}td.n{font-weight:700}"
-            "td.late{color:#c62828}.m{color:#888}</style>" + "".join(rows))
+            "td.late{color:#c62828}td.w{white-space:nowrap}.m{color:#888}</style>" + "".join(rows))
     source = target.with_suffix(".html")
     source.write_text(page, encoding="utf-8")
     command = [pdf_command()]

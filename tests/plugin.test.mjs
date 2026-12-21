@@ -333,7 +333,7 @@ test("commitments run on the server's side: the installation's folder and the ca
     assert.equal(added.exitCode, 0, added.stderr);
     // a group's conversation sees the same list, and the bridge is asked in the name of the thread BB gave
     const mine = await command.run(["commitments", "mine", "--chat", "-1009990001111"], {projectId: "team", threadId: "group-thread"});
-    assert.match(mine.stdout, /1\. Борис: прислать смету/);
+    assert.match(mine.stdout, /\*\*1\. Прислать смету\*\*/);
     assert.match(readFileSync(`${dir}/calls`, "utf8"), /^group-thread telegram-projects search-history --chat -1009990001111 --last 1$/m);
     assert.doesNotMatch(readFileSync(`${dir}/calls`, "utf8"), /agents-own-thread/);
     const refused = await command.run(["commitments", "close", "99", "--by", "x"], owner);
