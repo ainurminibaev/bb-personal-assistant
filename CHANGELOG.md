@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.46
 
 - С136: the chat's data access closes data in the guest guard. «Есть внешние: только этот чат» — the tool catalog,
   browser and knowledge base are closed in the group and its subthreads for everyone, the owner too; «Есть внешние:
