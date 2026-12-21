@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.49
 
 - С92: the commitments digest reads at a glance (owner, 21.12).
   - The Telegram text: the title «Поручения · 21 декабря», the day in two or three lines, then only 🔴 overdue and
