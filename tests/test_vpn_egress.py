@@ -109,3 +109,24 @@ class Main(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Probe(unittest.TestCase):
+    """The completeness row finds the installed exit by its xray: the node file (host:port) is not a JSON state."""
+
+    def test_the_row_checks_the_installed_xray_not_the_node_file(self):
+        import sys
+        import types
+        from unittest.mock import patch
+        sys.path.insert(0, str(HERE))
+        import tools
+        import yaml
+        rows = yaml.safe_load((HERE / "tools.yml").read_text(encoding="utf-8"))
+        row = (rows.get("tools") or rows)["vpn-egress"]
+        self.assertNotIn("state_file", row)
+        account = types.SimpleNamespace(which=lambda command: None)
+        exists = Path.exists
+        for have, state in ((False, "needs_setup"), (True, "installed")):
+            with patch.object(Path, "exists", lambda path, _h=have: _h if str(path) in row["check_commands"] else exists(path)), \
+                    patch("tools.subprocess.run", return_value=subprocess.CompletedProcess([], 0)):
+                self.assertEqual(tools._service_state("vpn-egress", row, "server", account)["state"], state)

@@ -450,7 +450,8 @@ tools:
     approval: admin
     kind: service
     check_units: [vallis-vpn-egress.service, vallis-vpn-egress-refresh.timer]
-    state_file: /var/lib/vallis-vpn-egress/current   # узел, на котором стоит выход (хост:порт)
+    check_commands: [/opt/vallis-vpn-egress/xray]   # узел выхода (хост:порт) — в /var/lib/vallis-vpn-egress/current; это
+                                                  # не state_file: тот читается как JSON со state
     install: служба сервера — deploy/vpn-egress/install.sh; xray — официальный выпуск с суммой; ссылка подписки — только в хранилище доступов учётки; встаёт на порт прокси сервера с его же логином, прежний прокси переносится на соседний порт и остаётся запасным
     installs: [assistant, employee, agents]
   telegram-integration:
