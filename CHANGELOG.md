@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The vendored name library (`deploy/vendor/pytrovich`, used by `vallis-commitments`) is plain files again, not
+  executables: 0.4.49 shipped them with the executable bit, and the release check (`python3 -m updates check`) took
+  each of them for a program without a line in `tools.yml` and refused the release.
 - С139: a rule for every agent: schedules and reminders only through `bb automation`; Drive, Sheets, Calendar, mail and
   GitHub only through its own connections (`bb personal-assistant tools`), never through ChatGPT's built-in apps or
   claude.ai connectors (another account, past the server, Telegram and the conversation guard); no connection of its
