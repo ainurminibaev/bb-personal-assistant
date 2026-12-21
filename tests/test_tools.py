@@ -264,15 +264,17 @@ class States(unittest.TestCase):
                     seen.append(request.get_header("Authorization"))
                     if code >= 400:
                         raise urllib.error.HTTPError(request.full_url, code, "", {}, None)
-                    body = json.dumps({"count": 1, "inboxes": [{"inbox_id": "agent-one@mail.example"}]}).encode()
+                    body = json.dumps({"count": 1, "inboxes": [{"inbox_id": "agent-one@mail.example"}]}
+                                      if request.full_url.endswith("/inboxes") else {"agent_verified": False}).encode()
                     return MagicMock(status=code, read=lambda: body, __enter__=lambda s: s, __exit__=lambda s, *a: False)
                 return urlopen
             # С134: a key that is there must also be accepted — the service's list of mailboxes answers
             with patch("urllib.request.urlopen", answer(200)):
                 row = self.state("agent-mail", platform)
             self.assertEqual(row["state"], "installed")
-            self.assertEqual(seen, ["Bearer k"])
+            self.assertEqual(seen, ["Bearer k", "Bearer k"])
             self.assertEqual(row["address"], "agent-one@mail.example")   # the own mailbox, for the owner's list
+            self.assertIs(row["verified"], False)    # not confirmed by a person: receives only from that person
             with patch("urllib.request.urlopen", answer(401)):
                 row = self.state("agent-mail", platform)
             self.assertEqual(row["state"], "needs_setup")

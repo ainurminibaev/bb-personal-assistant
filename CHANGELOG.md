@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `bb personal-assistant tools` shows the agent's own mailbox to the owner: «Своя почта: <address> — работает» (the address comes from the mail service when the key is accepted, `setting.address_from`), or what is missing; a guest conversation does not see it.
+- `bb personal-assistant tools` shows the agent's own mailbox to the owner: «Своя почта: <address> — работает» (the address comes from the mail service when the key is accepted, `setting.address_from`); an organization not confirmed by a person says «принимает письма только от привязанного человека, нужно подтверждение организации» (`setting.verified_url`); or what is missing. A guest conversation does not see it.
 
 ## 0.4.42
 

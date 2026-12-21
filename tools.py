@@ -969,6 +969,11 @@ def tool_state(name, tool, decision, account, plugins, bb_home, errors, data_dir
                 items = seen["body"].get(listed) if isinstance(seen["body"], dict) else None
                 if isinstance(items, list) and items and isinstance(items[0], dict) and items[0].get(field):
                     row["address"] = str(items[0][field])
+            if not said and setting.get("verified_url"):
+                # an organization not confirmed by a person may receive only from that person (AgentMail, 21.12)
+                verified = setting_flag(setting, account, stored, setting["verified_url"], setting.get("verified_field"))
+                if verified is not None:
+                    row["verified"] = verified
     if row["state"] != "installed" and name in errors and row["state"] != "error":
         row.update(state="error", reason=errors[name], action=f"fix the reason, then {RERUN}")
     return row
@@ -1020,6 +1025,22 @@ def probe_setting(setting, account, stored, opener=None, seen=None):
     if code >= 400:
         return "error", f"{what}: the service answered HTTP {code}", "check the service"
     return None
+
+
+def setting_flag(setting, account, stored, url, field, opener=None):
+    """One yes/no field of the service's answer for this key (True, False) or None when it cannot be read."""
+    import urllib.request
+    value = _setting_value(setting, account, stored)
+    if not value or not field:
+        return None
+    try:
+        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {value}"})
+        with (opener or urllib.request.urlopen)(request, timeout=20) as answer:
+            body = json.loads(answer.read() or b"null")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    flag = body.get(field) if isinstance(body, dict) else None
+    return flag if isinstance(flag, bool) else None
 
 
 def install_tool(name, tool, account, plugins, bb, cache, source=None, admins=()):
