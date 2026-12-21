@@ -1,7 +1,7 @@
 import "./host-isolation.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { render, clean, toolsReport } from "../tools-status.ts";
+import { render, clean, toolsReport, installerEnv } from "../tools-status.ts";
 import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,4 +75,11 @@ test("С110: accounts — connected, waiting for the owner with the step, errors
   assert.match(out, /Ошибки:\n- speech: служба не отвечает …/);
   assert.doesNotMatch(out, /browser|OLD|\/var\/run/);
   assert.match(renderAccounts({}), /Подключено:\n- нет\nЖдёт владельца:\n- ничего/);
+});
+
+test("the installer called from the BB server finds the bb CLI the server names, not only the PATH", () => {
+  const env = installerEnv({ PATH: "/usr/bin:/bin", BB_CLI_DIR: "/opt/bb/dist", BB_CLI_LAUNCHER: "/data/bin/bb", HOME: "/home/a" });
+  assert.equal(env.PATH, "/opt/bb/dist:/data/bin:/usr/bin:/bin");
+  assert.equal(env.HOME, "/home/a");
+  assert.equal(installerEnv({ PATH: "/usr/bin" }).PATH, "/usr/bin");   // a terminal with bb on PATH: unchanged
 });

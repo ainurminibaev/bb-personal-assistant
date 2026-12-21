@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `bb personal-assistant tools`, `accounts` and `acceptance` run the installer with the BB CLI folder the server names (`BB_CLI_DIR`, `BB_CLI`) on PATH: the BB server has no `bb` on its PATH, so after a plugin update the check failed silently and the list showed the report of the last manual run.
+
 ## 0.4.44
 
 - The owner's own forum of topics (only he and bots in it, checked with his account and remembered for 10 minutes) reads his personal Telegram like his private chat: a topic there can read and subscribe to his personal chats (it was refused with `personal_dm_only`); later looks of such a subscription go with the rights of his own conversation. Groups with anybody else stay refused; sending from the personal account stays in his private chat.

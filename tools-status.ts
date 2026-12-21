@@ -67,13 +67,22 @@ const LOADED_AT = Date.now();
 /** The package root (dist/server.js → ..), where setup.py lives. */
 const PACKAGE = dirname(dirname(fileURLToPath(import.meta.url)));
 
+/** The BB server runs plugins without the bb CLI on PATH (it gives BB_CLI_DIR / BB_CLI instead); the installer calls `bb`,
+ * so its folder goes first on PATH — otherwise the check fails and the list stays as old as the last manual run. */
+export function installerEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const dirs = [env.BB_CLI_DIR, env.BB_CLI && dirname(env.BB_CLI), env.BB_CLI_LAUNCHER && dirname(env.BB_CLI_LAUNCHER)]
+    .filter((d): d is string => !!d);
+  const path = [...new Set([...dirs, ...(env.PATH ?? "").split(":").filter(Boolean)])].join(":");
+  return { ...env, PATH: path };
+}
+
 /** Re-run the installer's check (read-only: states only, nothing installed) and save the report. */
 function refreshReport(folder: string) {
   return new Promise<void>(resolve => {
     const setup = join(PACKAGE, "setup.py");
     if (!existsSync(setup)) return resolve();
     execFile("python3", [setup, "tools", "status", "--workspace", folder, "--json"],
-      { cwd: folder, timeout: 120_000, maxBuffer: 4 << 20 }, () => resolve());
+      { cwd: folder, timeout: 120_000, maxBuffer: 4 << 20, env: installerEnv() }, () => resolve());
   });
 }
 
@@ -134,7 +143,7 @@ export function acceptanceRun(folder: string | undefined): Promise<{ exitCode: n
   const setup = join(PACKAGE, "setup.py");
   if (!existsSync(setup)) return Promise.resolve({ exitCode: 1, stderr: "Установщик платформы не найден." });
   return new Promise(resolve => execFile("python3", [setup, "acceptance", "--workspace", folder],
-    { cwd: folder, timeout: 180_000, maxBuffer: 4 << 20 },
+    { cwd: folder, timeout: 180_000, maxBuffer: 4 << 20, env: installerEnv() },
     (error, stdout, stderr) => resolve({ exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0,
       stdout: String(stdout), stderr: String(stderr).slice(-2000) })));
 }
