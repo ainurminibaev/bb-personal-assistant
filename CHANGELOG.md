@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.48
+
+- One store per installation for commitments, case cards and traces. It is where the data already is: the coordinator
+  project's folder of the settings for an installation that keeps them there, otherwise this plugin's own data folder,
+  where a new installation starts. A store split between the two (the coordinator was bound by the installer after the
+  first records went to the plugin's folder, so the later ones went to the coordinator's) is joined in the plugin's
+  folder by itself, once: the missing cards and their index lines and the traces are moved there; of two lists of
+  commitments the one with records stays; what was in the coordinator folder is kept beside it as
+  `local/<name>.merged-<date>`. Before, the daily digest found no groups and `case show` did not find the earlier cases.
+
 ## 0.4.47
 
 - С136: the installer collects what the agent can do for its introduction: `capabilities` of the tools.yml rows and the
