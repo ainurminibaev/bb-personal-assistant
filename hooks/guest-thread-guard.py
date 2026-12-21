@@ -700,6 +700,7 @@ def guest_bb_allowed(args, scope):
         ["telegram-projects", "react"],                                   # reactions: bridge checks chat rights
         ["telegram-projects", "bind-schedule"],                           # Д4: bridge binds to verified turn author
         ["telegram-projects", "intro"],      # С136: the introduction into this chat only, by its data access value
+        ["telegram-projects", "ask-outcome"],  # С137: the outcome under the owner's own answered question
         ["skill", "list"], ["skill", "show"],
         ["image-gen", "generate"], ["image-gen", "edit"], ["image-gen", "status"],
         ["image-gen", "services"], ["image-gen", "retry"], ["image-gen", "cancel"],

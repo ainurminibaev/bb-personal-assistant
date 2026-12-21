@@ -394,7 +394,7 @@ class GuestGuard(unittest.TestCase):
                     for args in (catalog, browser):
                         self.assertEqual(self.run_hook(session, args), expected)
                     self.assertEqual(self.run_hook(session, {"query":"знания"}, tool="mcp__bb__catalog_search"), expected)
-                    for command in ("bb image-gen services", "bb telegram-projects react --message 2", "bb telegram-projects intro", "vallis-commitments list"):
+                    for command in ("bb image-gen services", "bb telegram-projects react --message 2", "bb telegram-projects intro", "bb telegram-projects ask-outcome --done x", "vallis-commitments list"):
                         self.assertEqual(self.run_hook(session, {"command":command}), 0, command)
         self.assertEqual(self.run_hook("s-owner", catalog), 0)
 
