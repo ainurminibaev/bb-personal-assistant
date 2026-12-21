@@ -285,6 +285,8 @@ def main(argv=None):
     url = sys.stdin.readline().strip()
     if not url:
         log("no subscription link on stdin"); return 1
+    if not os.access(s["xray"], os.X_OK):
+        log(f"xray is not found at {s['xray']}: run deploy/vpn-egress/install.sh"); return 1
     try:
         servers = wanted(parse(fetch(url, proxy=s["fetch_proxy"])), s)
     except RuntimeError as e:

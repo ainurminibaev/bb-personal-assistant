@@ -91,6 +91,17 @@ class Main(unittest.TestCase):
             self.assertIn("no subscription link", p.stdout)
             self.assertEqual(os.listdir(d), ["s.json"])
 
+    def test_without_xray_it_says_so_and_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            settings = Path(d) / "s.json"
+            settings.write_text(json.dumps({"live_config": str(Path(d) / "x.json"), "state": str(Path(d) / "cur"),
+                                            "xray": str(Path(d) / "no-xray")}))
+            p = subprocess.run(["python3", str(HERE / "deploy/vpn-egress/refresh.py"), "--settings", str(settings)],
+                               input="https://example.invalid/sub\n", capture_output=True, text=True)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn("xray is not found", p.stdout)
+            self.assertEqual(os.listdir(d), ["s.json"])
+
     def test_installer_is_valid_bash(self):
         p = subprocess.run(["bash", "-n", str(HERE / "deploy/vpn-egress/install.sh")], capture_output=True)
         self.assertEqual(p.returncode, 0)
