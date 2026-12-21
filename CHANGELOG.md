@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.50
 
 - The vendored name library (`deploy/vendor/pytrovich`, used by `vallis-commitments`) is plain files again, not
   executables: 0.4.49 shipped them with the executable bit, and the release check (`python3 -m updates check`) took
