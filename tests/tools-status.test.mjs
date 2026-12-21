@@ -85,4 +85,9 @@ test("the installer called from the BB server finds the bb CLI the server names,
   assert.equal(env.PATH, "/opt/bb/dist:/data/bin:/usr/bin:/bin");
   assert.equal(env.HOME, "/home/a");
   assert.equal(installerEnv({ PATH: "/usr/bin" }).PATH, "/usr/bin");   // a terminal with bb on PATH: unchanged
+  // the server's own port, not the default one of another installation on the same server
+  assert.equal(installerEnv({ PATH: "/usr/bin", BB_SERVER_PORT: "38896" }).BB_SERVER_URL, "http://127.0.0.1:38896");
+  assert.equal(installerEnv({ PATH: "/usr/bin", BB_SERVER_PORT: "38896", BB_SERVER_URL: "http://127.0.0.1:4000" }).BB_SERVER_URL,
+    "http://127.0.0.1:4000");
+  assert.equal(installerEnv({ PATH: "/usr/bin" }).BB_SERVER_URL, undefined);
 });

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The installer started by the BB server also gets the server's address (`BB_SERVER_URL` from `BB_SERVER_PORT`): the server names only its port, and bb went to the default one — on a server shared by several installations that is another installation (refused by its isolation), so the list of tools was not checked again after an update there.
+
 ## 0.4.45
 
 - Acceptance checks the bot's group privacy (row `bot_privacy`, from `bb telegram-projects check-rights --json`, one call shared with `group_rights`): privacy on fails loudly with the BotFather path (Group Privacy → Turn off, then re-add the bot to its groups); not known yet is «не проверено», not passed.

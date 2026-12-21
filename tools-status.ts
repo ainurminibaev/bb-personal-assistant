@@ -75,7 +75,10 @@ export function installerEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proce
   const dirs = [env.BB_CLI_DIR, env.BB_CLI && dirname(env.BB_CLI), env.BB_CLI_LAUNCHER && dirname(env.BB_CLI_LAUNCHER)]
     .filter((d): d is string => !!d);
   const path = [...new Set([...dirs, ...(env.PATH ?? "").split(":").filter(Boolean)])].join(":");
-  return { ...env, PATH: path };
+  // The server names its port, not its address; without the address bb goes to the default port — another installation
+  // on a shared server (refused by its isolation), so the check fails there.
+  const url = env.BB_SERVER_URL || (env.BB_SERVER_PORT ? `http://127.0.0.1:${env.BB_SERVER_PORT}` : undefined);
+  return { ...env, PATH: path, ...(url ? { BB_SERVER_URL: url } : {}) };
 }
 
 /** Re-run the installer's check (read-only: states only, nothing installed) and save the report. */
