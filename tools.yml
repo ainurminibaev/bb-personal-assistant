@@ -685,6 +685,7 @@ tools:
     latest: docker:aiogram/telegram-bot-api
     probe: container:vallis-telegram-api,personal-assistant-telegram-api   # второе имя — у первой установки помощника
     update: script:deploy/telegram-local.sh upgrade
+    names: [vallis-telegram-api-egress.service]   # выход контейнера через прокси сервера (telegram-local.sh --egress-proxy, 0.4.37)
     rollback: keep-prev
     approval: admin
 
