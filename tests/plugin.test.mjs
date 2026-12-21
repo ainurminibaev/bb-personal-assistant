@@ -210,6 +210,7 @@ test("an assistant installation tells every other thread the active assistant co
   assert.match(contact("assistant-main"), /первой строкой ответа по сути просьбы[^\n]*\(С46\)/); // the live first line
   assert.match(contact("assistant-main"), /На месте отвечаешь[^\n]*\(С49, С69\)/);          // on the spot / a subthread
   assert.match(contact("assistant-main"), /читается за пять секунд[^\n]*\(С64\)/);
+  assert.match(contact("assistant-main"), /Расписания и напоминания — только `bb automation`[^\n]*Календарь[^\n]*GitHub — только через свои подключения[^\n]*приложения ChatGPT[^\n]*не обходи \(С139\)/);
   assert.match(contact("assistant-main"), /code-to-owner[^\n]*только ему в личку[^\n]*\(С85\)/);
   assert.match(contact("assistant-main"), /Голосовое длиннее порога[^\n]*в том числе пересланное[^\n]*voice-breakdown[^\n]*\(С56\)/); // every conversation, also employees
   assert.match(contact("assistant-main"), /Не хватает права или настройки[^\n]*сам идёшь к владельцу с готовой просьбой[^\n]*точный путь, куда нажать[^\n]*сам проверь, что право появилось[^\n]*\(С77\)/); // ask the owner for a right yourself

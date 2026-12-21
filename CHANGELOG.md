@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- С139: a rule for every agent: schedules and reminders only through `bb automation`; Drive, Sheets, Calendar, mail and
+  GitHub only through its own connections (`bb personal-assistant tools`), never through ChatGPT's built-in apps or
+  claude.ai connectors (another account, past the server, Telegram and the conversation guard); no connection of its
+  own — it says so and asks the owner.
+
 ## 0.4.49
 
 - С92: the commitments digest reads at a glance (owner, 21.12).
