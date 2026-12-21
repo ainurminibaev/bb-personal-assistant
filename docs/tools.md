@@ -30,6 +30,8 @@ tools:
     login_check: ~/.codex/auth.json
 ```
 
+A plugin in this repository's `plugins/<id>` folder (knowledge-base, thread-cleanup, …) is released with its own tags `<id>/vX.Y.Z` (the version from its `package.json`) and listed with `tag_prefix: <id>/`. Never point it at the shared release tags `vX.Y.Z`: BB would offer every assistant release as an update of that plugin. A new plugin version is a `version` bump plus a `<id>/vX.Y.Z` tag.
+
 - `core: true` — the base of the installation (the bridge, the platform plugin); it cannot be excluded.
 - `default` — `true` (omitted) or the list of kinds that get the line without `tools.add`.
 - `plugin` — `bb plugin install <source>`, updated by BB itself; `builtin:<id>` for BB's own catalog.
