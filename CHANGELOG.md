@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.40
+
+- How an employee introduces itself in a new group (С113, Telegram Bridge 0.9.97 or later): setup writes `employees/<name>/presentation` into the bridge's `presentationDir` (only when it is empty). There the employee keeps `intro-work.md` («Рабочий чат», full), `intro-general.md` («Общий вид», short, without skills) and `what-i-can.pdf` (the «Что я умею» button under the working-chat introduction). The owner picks the mode in the card that approves the group; without a text the agent introduces itself in its own words. Format and limits — docs/organization.md, «Introduction in a new group».
+
 ## 0.4.39
 
 - Completeness of an installation (С134), step 1: every line of `tools.yml` is `required`, `choice` (with the question an installation is asked once) or a `dependency`, and names its `preconditions` from the new catalog `preconditions.yml` (what, how to check, who provides it, where a default value lies). The release check refuses a line without a class, a choice without its question, an unknown or unused precondition and a Node pin below a line's `node_min`. Answers `yes / no / later` live in `modules:` of `organization.yml` and `employee.yml`; a required line cannot be «no» and waits «later» 7 days at most. The pinned Node is 24.22.3: context-mode 2.2.1 needs 24.15 or newer, so a new server got it without context-mode.
