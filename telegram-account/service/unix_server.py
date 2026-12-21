@@ -53,6 +53,21 @@ def get_peer_uid(sock: socket.socket) -> int:
     return int(uid)
 
 
+def telegram_unavailable(exc: BaseException) -> bool:
+    """Telegram's side failed for a while: a server error (5xx such as RPC_CALL_FAIL) or Telethon giving up after its
+    own retries ("Request was unsuccessful N time(s)"), also when it hides inside another error."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        names = {c.__name__ for c in type(exc).__mro__}
+        if names & {"ServerError", "RpcCallFailError", "RpcMcgetFailError", "TimedOutError"}:
+            return True
+        if isinstance(exc, ValueError) and str(exc).startswith("Request was unsuccessful"):
+            return True
+        exc = exc.__cause__ or exc.__context__  # type: ignore[assignment]
+    return False
+
+
 class TelegramIntegrationDispatcher:
     """Core service dispatcher enforcing caller identity, isolation, and metadata-only auditing."""
 
@@ -140,6 +155,14 @@ class TelegramIntegrationDispatcher:
             self.audit.record(actor_user_id=None, action=action, outcome="flood_wait", reason=f"{wait.seconds}s")
             return {"ok": False, "error": {"code": "flood_wait", "message": str(wait), "retry_after": wait.seconds}}
         except Exception as exc:
+            if telegram_unavailable(exc):
+                # Telegram's own servers failed (RPC_CALL_FAIL and other 5xx) and Telethon's retries ran out: nothing
+                # is wrong with the session or the service; the caller should try again later (night of 20→21.12).
+                self.audit.record(actor_user_id=None, action=action, outcome="telegram_unavailable",
+                                  reason=type(exc).__name__)
+                print(f"telegram unavailable in {action}: {type(exc).__name__}", file=sys.stderr, flush=True)
+                return {"ok": False, "error": {"code": "telegram_unavailable",
+                                               "message": "Telegram is temporarily unavailable; try again in a few minutes."}}
             self.audit.record(actor_user_id=None, action=action, outcome="error", reason=type(exc).__name__)
             # Where it broke, without the message: an exception text can carry chat data.
             frames = traceback.extract_tb(exc.__traceback__)
