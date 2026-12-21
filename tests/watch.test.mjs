@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { watches } from "../watch-command.ts";
+import { exampleUntil, watches } from "../watch-command.ts";
 import { CAP_MS, POLL_MS, QUIET_MS, step } from "../watch.ts";
 
 // С29: a thread subscribes to a person's answer in one Telegram chat. Invented chats, people and threads only.
@@ -154,6 +154,17 @@ test("rights: only a conversation allowed to read the chat subscribes; only the 
   assert.equal((await w.api.run(["list"], { threadId: "person-chat" })).stdout.split("\n").length, 1, "only its own");
   assert.equal((await w.api.run(["add", "--chat", String(CHAT), "--until", "25h"], { threadId: "owner-chat" })).exitCode, 2, "at most a day");
   assert.equal((await w.api.run(["add", "--chat", String(CHAT), "--until", "2d"], { threadId: "owner-chat" })).exitCode, 2, "at most a day");
+});
+
+test("the refusal's example moment is a few hours from the current time and is itself accepted", async () => {
+  const w = world();
+  const refused = await w.api.run(["add", "--chat", String(CHAT), "--until", "25h"], { threadId: "owner-chat" });
+  const example = /не дальше 24 часов \((\S+), 24h, 90m\)/.exec(refused.stderr)?.[1];
+  assert.match(example ?? "", /^\d{4}-\d\d-\d\dT\d\d:00Z$/);
+  const ahead = Date.parse(example) - w.clock.now;
+  assert.ok(ahead >= 3 * 3_600_000 && ahead < 4 * 3_600_000, `${example} is 3–4 hours ahead`);
+  assert.equal(exampleUntil(Date.parse("2031-05-04T10:20:00Z")), "2031-05-04T14:00Z");
+  assert.equal((await w.api.run(["add", "--chat", String(CHAT), "--until", example], { threadId: "owner-chat" })).exitCode, 0);
 });
 
 test("FLOOD_WAIT: the subscription waits without counting failures and goes on after", async () => {

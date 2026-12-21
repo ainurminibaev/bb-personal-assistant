@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Subscriptions: the example moment in the `--until` refusal is built from the current time (a few hours ahead, in UTC) instead of a fixed date that had already passed; the usage line and the people-messages skill show the format instead.
+
 ## 0.4.40
 
 - How an employee introduces itself in a new group (С113, Telegram Bridge 0.9.97 or later): setup writes `employees/<name>/presentation` into the bridge's `presentationDir` (only when it is empty). There the employee keeps `intro-work.md` («Рабочий чат», full), `intro-general.md` («Общий вид», short, without skills) and `what-i-can.pdf` (the «Что я умею» button under the working-chat introduction). The owner picks the mode in the card that approves the group; without a text the agent introduces itself in its own words. Format and limits — docs/organization.md, «Introduction in a new group».
