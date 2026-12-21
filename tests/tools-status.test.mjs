@@ -30,6 +30,16 @@ test("guest view: only what a guest can apply, accesses by name and purpose", ()
   assert.match(text, /TEST_TOKEN — ключ трекера$/m);
 });
 
+test("the agent's own mailbox: the owner sees the address and whether it works, a guest does not", () => {
+  const works = { tools: [{ id: "agent-mail", state: "installed", address: "agent-one@mail.example" }, ...report.tools] };
+  assert.match(render(works, false), /^Своя почта: agent-one@mail\.example — работает\.$/m);
+  assert.doesNotMatch(render(works, true), /agent-one|Своя почта/);
+  const without = { tools: [{ id: "agent-mail", state: "needs_setup", reason: "no ключ почтового сервиса" }] };
+  assert.match(render(without, false), /^Своя почта: нужна настройка — no ключ почтового сервиса\.$/m);
+  const excluded = { tools: [{ id: "agent-mail", state: "excluded" }] };
+  assert.doesNotMatch(render(excluded, false), /Своя почта/);
+});
+
 test("long tokens and paths are cut", () => {
   assert.equal(clean("key abcdefghijklmnopqrstuvwxyz0123456789ABCD in /home/a/b"), "key … in …");
 });

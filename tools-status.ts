@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
  * (`local/tools-report.json` in the project folder, next to its state file). Names, states and reasons in words — no paths, addresses or keys.
  * A guest conversation sees only what it can apply there (`--guest`, enforced by the guest thread guard).
  */
-type Row = { id: string; state: string; reason?: string; action?: string; level?: string };
+type Row = { id: string; state: string; reason?: string; action?: string; level?: string; address?: string };
 type Access = { name: string; what?: string; level?: string; source?: string; state?: string };
 type Report = { kind?: string; tools?: Row[]; accesses?: Access[] };
 
@@ -32,6 +32,14 @@ export function clean(text: string) {
 export function render(report: Report, guest: boolean, age?: string) {
   const lines: string[] = [];
   const tools = (report.tools ?? []).filter(r => !guest || (GUEST_TOOLS.has(r.id) && r.state === "installed"));
+  if (!guest) {
+    // The agent's own mailbox (agent-mail, С134): the owner sees the address and whether it works.
+    const mail = (report.tools ?? []).find(r => r.id === "agent-mail");
+    if (mail && mail.state !== "excluded")
+      lines.push(mail.state === "installed" && mail.address
+        ? `Своя почта: ${mail.address} — работает.`
+        : `Своя почта: ${STATE[mail.state] ?? mail.state}${mail.reason ? ` — ${clean(mail.reason)}` : ""}.`);
+  }
   lines.push(guest ? "Инструменты, доступные в этом разговоре:" : "Инструменты:");
   for (const r of tools) {
     const reason = !guest && r.reason ? ` — ${clean(r.reason)}` : "";

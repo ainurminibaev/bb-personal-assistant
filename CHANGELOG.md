@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `bb personal-assistant tools` shows the agent's own mailbox to the owner: «Своя почта: <address> — работает» (the address comes from the mail service when the key is accepted, `setting.address_from`), or what is missing; a guest conversation does not see it.
+
 ## 0.4.42
 
 - Completeness (С134): «installed» now means «works». `setup.py completeness` and the acceptance take `tools status` like the installer's last pass, so a line that is there but fails its check (no key, a key the service refuses, a program that does not answer, a plugin not running) counts as missing; the report has the columns «стоит» and «работает» and shows the reason with the action. Without `tools status` it says only the presence was checked.

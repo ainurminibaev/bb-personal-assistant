@@ -959,9 +959,16 @@ def tool_state(name, tool, decision, account, plugins, bb_home, errors, data_dir
                        action=setting.get("how") or f"put it into {where} (not into a repository)")
         elif setting.get("probe_url"):
             # С134: a key that is there is not yet a key that works — one harmless call of the service says so
-            said = probe_setting(setting, account, stored)
+            seen = {}
+            said = probe_setting(setting, account, stored, seen=seen)
             if said:
                 row.update(state=said[0], reason=said[1], action=said[2])
+            elif setting.get("address_from") and seen.get("body"):
+                # the agent's own address (its mailbox), shown by `bb personal-assistant tools` to the owner
+                listed, field = setting["address_from"].split(".", 1)
+                items = seen["body"].get(listed) if isinstance(seen["body"], dict) else None
+                if isinstance(items, list) and items and isinstance(items[0], dict) and items[0].get(field):
+                    row["address"] = str(items[0][field])
     if row["state"] != "installed" and name in errors and row["state"] != "error":
         row.update(state="error", reason=errors[name], action=f"fix the reason, then {RERUN}")
     return row
@@ -984,8 +991,9 @@ def _setting_value(setting, account, stored):
     return None
 
 
-def probe_setting(setting, account, stored, opener=None):
-    """None when the service accepts the key, else (state, reason, action): refused → needs_setup, no answer → error."""
+def probe_setting(setting, account, stored, opener=None, seen=None):
+    """None when the service accepts the key, else (state, reason, action): refused → needs_setup, no answer → error.
+    `seen` gets the service's JSON answer (`body`) when it accepted the key."""
     import urllib.error
     import urllib.request
     what = setting.get("what", "setting")
@@ -996,6 +1004,11 @@ def probe_setting(setting, account, stored, opener=None):
     try:
         with (opener or urllib.request.urlopen)(request, timeout=20) as answer:
             code = answer.status
+            if seen is not None and code < 400:
+                try:
+                    seen["body"] = json.loads(answer.read() or b"null")
+                except (ValueError, TypeError, AttributeError):
+                    seen["body"] = None
     except urllib.error.HTTPError as error:
         code = error.code
     except (OSError, ValueError) as error:

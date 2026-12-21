@@ -209,6 +209,7 @@ tools:
       file: ~/.secrets/agentmail.key
       probe_url: https://api.agentmail.to/v0/inboxes   # С134: ключ принят сервисом — список ящиков отвечает
       own: true          # своя организация на установку (21.12): ключ чужой установки не берётся, общий — в сводке
+      address_from: inboxes.inbox_id   # адрес своего ящика — в `bb personal-assistant tools` владельцу
       how: агент регистрирует свою организацию сам — навык agent-mail, «Своя организация» (POST /v0/agent/sign-up)
     installs: [assistant, employee, agents]
 
