@@ -212,6 +212,7 @@ tools:
       address_from: inboxes.inbox_id   # адрес своего ящика — в `bb personal-assistant tools` владельцу
       verified_url: https://api.agentmail.to/v0/organizations   # подтверждена ли организация человеком
       verified_field: agent_verified   # без подтверждения новая организация принимает письма только от своего человека
+      received_url: https://api.agentmail.to/v0/inboxes/{address}/messages?limit=50   # не подтверждена — приходили ли письма снаружи
       how: агент регистрирует свою организацию сам — навык agent-mail, «Своя организация» (POST /v0/agent/sign-up)
     installs: [assistant, employee, agents]
 

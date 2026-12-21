@@ -264,17 +264,25 @@ class States(unittest.TestCase):
                     seen.append(request.get_header("Authorization"))
                     if code >= 400:
                         raise urllib.error.HTTPError(request.full_url, code, "", {}, None)
+                    url = request.full_url
                     body = json.dumps({"count": 1, "inboxes": [{"inbox_id": "agent-one@mail.example"}]}
-                                      if request.full_url.endswith("/inboxes") else {"agent_verified": False}).encode()
+                                      if url.endswith("/inboxes") else
+                                      {"messages": [{"labels": ["received"], "from": "Person <p@outside.example>",
+                                                     "timestamp": "2026-12-05T17:57:56.000Z"},
+                                                    {"labels": ["sent"], "from": "agent-one@mail.example",
+                                                     "timestamp": "2026-12-20T10:00:00.000Z"}]}
+                                      if "/messages" in url else {"agent_verified": False}).encode()
                     return MagicMock(status=code, read=lambda: body, __enter__=lambda s: s, __exit__=lambda s, *a: False)
                 return urlopen
             # С134: a key that is there must also be accepted — the service's list of mailboxes answers
             with patch("urllib.request.urlopen", answer(200)):
                 row = self.state("agent-mail", platform)
             self.assertEqual(row["state"], "installed")
-            self.assertEqual(seen, ["Bearer k", "Bearer k"])
+            self.assertEqual(seen, ["Bearer k", "Bearer k", "Bearer k"])
             self.assertEqual(row["address"], "agent-one@mail.example")   # the own mailbox, for the owner's list
-            self.assertIs(row["verified"], False)    # not confirmed by a person: receives only from that person
+            self.assertIs(row["verified"], False)    # not confirmed by a person
+            # an old organization may still receive from outside: the mailbox shows it (its own sent mail does not count)
+            self.assertEqual(row["received_from_outside"], "2026-12-05T17:57:56.000Z")
             with patch("urllib.request.urlopen", answer(401)):
                 row = self.state("agent-mail", platform)
             self.assertEqual(row["state"], "needs_setup")

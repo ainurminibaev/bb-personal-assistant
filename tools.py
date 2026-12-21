@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 from organization import Notice
@@ -974,6 +975,12 @@ def tool_state(name, tool, decision, account, plugins, bb_home, errors, data_dir
                 verified = setting_flag(setting, account, stored, setting["verified_url"], setting.get("verified_field"))
                 if verified is not None:
                     row["verified"] = verified
+                if verified is False and row.get("address") and setting.get("received_url"):
+                    # not confirmed, yet an old organization may receive from outside: say what the mailbox shows
+                    url = setting["received_url"].replace("{address}", urllib.parse.quote(row["address"]))
+                    last = last_received_from_outside(setting_answer(setting, account, stored, url), row["address"])
+                    if last:
+                        row["received_from_outside"] = last
     if row["state"] != "installed" and name in errors and row["state"] != "error":
         row.update(state="error", reason=errors[name], action=f"fix the reason, then {RERUN}")
     return row
@@ -1027,20 +1034,37 @@ def probe_setting(setting, account, stored, opener=None, seen=None):
     return None
 
 
-def setting_flag(setting, account, stored, url, field, opener=None):
-    """One yes/no field of the service's answer for this key (True, False) or None when it cannot be read."""
+def setting_answer(setting, account, stored, url, opener=None):
+    """The service's JSON answer for this key (one GET), or None when it cannot be read. The key is never printed."""
     import urllib.request
     value = _setting_value(setting, account, stored)
-    if not value or not field:
+    if not value:
         return None
     try:
         request = urllib.request.Request(url, headers={"Authorization": f"Bearer {value}"})
         with (opener or urllib.request.urlopen)(request, timeout=20) as answer:
-            body = json.loads(answer.read() or b"null")
+            return json.loads(answer.read() or b"null")
     except (OSError, ValueError, TypeError, AttributeError):
         return None
+
+
+def setting_flag(setting, account, stored, url, field, opener=None):
+    """One yes/no field of the service's answer for this key (True, False) or None when it cannot be read."""
+    if not field:
+        return None
+    body = setting_answer(setting, account, stored, url, opener)
     flag = body.get(field) if isinstance(body, dict) else None
     return flag if isinstance(flag, bool) else None
+
+
+def last_received_from_outside(body, own):
+    """The time of the newest message the mailbox received from someone else, or None (AgentMail message list)."""
+    items = body.get("messages") if isinstance(body, dict) else None
+    times = [str(m.get("timestamp") or m.get("created_at") or "") for m in items or ()
+             if isinstance(m, dict) and "received" in (m.get("labels") or ())
+             and own.lower() not in str(m.get("from") or "").lower()]
+    times = [x for x in times if x]
+    return max(times) if times else None
 
 
 def install_tool(name, tool, account, plugins, bb, cache, source=None, admins=()):

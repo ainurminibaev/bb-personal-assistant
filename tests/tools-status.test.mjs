@@ -36,7 +36,10 @@ test("the agent's own mailbox: the owner sees the address and whether it works, 
   assert.doesNotMatch(render(works, true), /agent-one|Своя почта/);
   const unconfirmed = { tools: [{ id: "agent-mail", state: "installed", address: "agent-one@mail.example", verified: false }] };
   assert.match(render(unconfirmed, false),
-    /^Своя почта: agent-one@mail\.example — принимает письма только от привязанного человека, нужно подтверждение организации\.$/m);
+    /^Своя почта: agent-one@mail\.example — организация не подтверждена; приём внешних писем не проверялся\.$/m);
+  const receives = { tools: [{ ...unconfirmed.tools[0], received_from_outside: "2026-12-05T17:57:56.000Z" }] };
+  assert.match(render(receives, false),
+    /^Своя почта: agent-one@mail\.example — работает; организация не подтверждена, письма снаружи приходят \(последнее 2026-12-05\)\.$/m);
   const without = { tools: [{ id: "agent-mail", state: "needs_setup", reason: "no ключ почтового сервиса" }] };
   assert.match(render(without, false), /^Своя почта: нужна настройка — no ключ почтового сервиса\.$/m);
   const excluded = { tools: [{ id: "agent-mail", state: "excluded" }] };
