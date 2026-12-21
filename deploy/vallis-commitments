@@ -97,7 +97,7 @@ TEXT = {
         "lang": "ru", "title": "Поручения · {date}", "comment": "За день", "new": "Новое за день",
         "closed": "Закрыто и снято за день", "changed": "Изменено за день", "overdue": "Просрочено",
         "soon": "Сегодня и завтра", "open": "Остальное", "questions": "Открытые вопросы",
-        "until": "до {d}", "late": "просрочено на {n}", "fresh": "новое", "day": "За день",
+        "until": "до {d}", "late": "просрочено на {n}", "late_short": "просрочено на {n} дн.", "fresh": "новое", "day": "За день",
         "today": "сегодня", "tomorrow": "завтра", "changed_mark": "изменено",
         "col_who": "Кто", "col_what": "Что", "col_due": "Срок", "col_status": "Статус", "col_chat": "Чат",
         "col_for": "Для кого",
@@ -123,7 +123,7 @@ TEXT = {
         "lang": "en", "title": "Commitments · {date}", "comment": "The day", "new": "New today",
         "closed": "Closed and dropped today", "changed": "Changed today", "overdue": "Overdue",
         "soon": "Today and tomorrow", "open": "The rest", "questions": "Open questions",
-        "until": "due {d}", "late": "{n} overdue", "fresh": "new", "day": "Today",
+        "until": "due {d}", "late": "{n} overdue", "late_short": "{n} d overdue", "fresh": "new", "day": "Today",
         "today": "today", "tomorrow": "tomorrow", "changed_mark": "changed",
         "col_who": "Who", "col_what": "What", "col_due": "Due", "col_status": "Status", "col_chat": "Chat",
         "col_for": "For",
@@ -828,9 +828,13 @@ VENDOR = Path(os.path.realpath(__file__)).parent / "vendor"
 
 
 def genitive(name):
-    """«Анна Лебедева» → «Анны Лебедевой» by the petrovich rules (vendored pytrovich, MIT), only when sure: one or
-    two Cyrillic words, the gender known from the first name or, failing that, the surname, and the two do not
-    disagree. Otherwise None, and the line says «→ Анна Лебедева»."""
+    return decline(name, "GENITIVE")
+
+
+def decline(name, case):
+    """«Анна Лебедева» → «Анны Лебедевой» (GENITIVE), «Анне Лебедевой» (DATIVE) by the petrovich rules (vendored
+    pytrovich, MIT), only when sure: one or two Cyrillic words, the gender known from the first name or, failing that,
+    the surname, and the two do not disagree. Otherwise None, and the name stays as it is written."""
     import re
     words = name.split()
     if not 1 <= len(words) <= 2 or not all(re.fullmatch(r"[А-ЯЁ][а-яё]+(-[А-ЯЁ][а-яё]+)?", w) for w in words):
@@ -850,9 +854,9 @@ def genitive(name):
         gender = by_first if by_first in sure else by_last if by_last in sure else None
         if gender is None:
             return None
-        out = [maker.make(NamePart.FIRSTNAME, gender, Case.GENITIVE, words[0])]
+        out = [maker.make(NamePart.FIRSTNAME, gender, Case[case], words[0])]
         if len(words) > 1:
-            out.append(maker.make(NamePart.LASTNAME, gender, Case.GENITIVE, words[1]))
+            out.append(maker.make(NamePart.LASTNAME, gender, Case[case], words[1]))
         return " ".join(out)
     except Exception:  # noqa: BLE001 — a name the rules cannot take keeps the arrow
         return None
@@ -864,6 +868,24 @@ def for_whom(name, t):
         if declined:
             return f"для {declined}"
     return f"→ {name}"
+
+
+def to_whom(name, t):
+    """The PDF's «Борис Орлов → Анне Лебедевой»: the name in the dative when sure, else as written."""
+    return "→ " + ((decline(name, "DATIVE") if t["lang"] == "ru" else None) or name)
+
+
+def short_chats(titles):
+    """Chat names for the PDF's column: no quotes, and without the words every chat of the digest shares
+    («Команда «Склад»», «Команда «Продажи»» → «Склад», «Продажи»); a name left empty stays whole."""
+    import re
+    words = {c: re.sub(r"[«»\"'“”„]", "", t or "").split() for c, t in titles.items()}
+    shared = set.intersection(*(set(w) for w in words.values())) if len(words) > 1 else set()
+    out = {}
+    for c, w in words.items():
+        kept = [x for x in w if x not in shared]
+        out[c] = " ".join(kept or w)
+    return out
 
 
 def human_day(value, lang):
@@ -1119,34 +1141,33 @@ def link_cell(item):
 
 
 PAGE_CSS = """
-@page { size: A4 landscape; margin: 9mm 10mm 11mm 10mm;
+@page { size: A4; margin: 10mm 9mm 11mm 9mm;
         @bottom-right { content: counter(page) " / " counter(pages); font-size: 7pt; color: #888; } }
-body { font-family: "Inter","Noto Sans","DejaVu Sans",sans-serif; font-size: 8pt; line-height: 1.3; color: #1d232b; margin: 0; }
-h1 { font-size: 13pt; margin: 0 0 3px; color: #0f2a44; }
-.c { margin: 0 0 3px; white-space: pre-line; } .d { color: #666; margin: 0 0 4px; }
-h2 { font-size: 9.5pt; margin: 9px 0 2px; color: #0f2a44; page-break-after: avoid; }
-h2 small { color: #888; font-weight: normal; }
-.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-th { text-align: left; font-weight: 600; color: #6b7480; font-size: 7pt; border-bottom: 1px solid #c9d3de; padding: 2px 4px; }
-td { padding: 1.5px 4px; border-bottom: 0.5px solid #e4e8ee; vertical-align: top; }
+body { font-family: "Inter","Noto Sans","DejaVu Sans",sans-serif; font-size: 10pt; line-height: 1.3; color: #1d232b; margin: 0; }
+h1 { font-size: 15pt; margin: 0 0 3px; color: #0f2a44; }
+.c { margin: 0 0 3px; white-space: pre-line; } .d { color: #666; margin: 0 0 6px; font-size: 9pt; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
+table { border-collapse: collapse; margin: 0 0 4px; }
+th { text-align: left; font-weight: 600; color: #6b7480; font-size: 8pt; border-bottom: 1px solid #c9d3de; padding: 2px 8px 2px 0; }
+td { padding: 2.5px 10px 2.5px 0; border-bottom: 0.5px solid #e4e8ee; vertical-align: top; }
 tr { page-break-inside: avoid; }
-td.n { font-weight: 700; } td.late { color: #c62828; } td.muted { color: #888; }
-td.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+tr.part td { font-weight: 700; font-size: 11pt; color: #0f2a44; padding: 10px 0 3px; border-bottom: 1px solid #c9d3de; }
+tr.part td small { color: #888; font-weight: normal; font-size: 9pt; }
+td.n { font-weight: 700; text-align: right; padding-right: 6px; }
+td.what { max-width: 95mm; } td.due, td.chat, td.who { white-space: nowrap; }
+.late { color: #c62828; } .muted, td.chat { color: #888; }
+h2 { font-size: 11pt; margin: 12px 0 2px; color: #0f2a44; } h2 small { color: #888; font-weight: normal; }
 a { color: #1a55b0; text-decoration: none; }
 """
 
 
 def full_page(title, comment, day_line, by_chat, groups, number, closed, agreed, closed_how, t, date, titles):
-    """The PDF of the full list: a compact landscape table per part (🔴/🟡/⚪/to clarify) — №, who, what (the link),
-    due, status, chat (when there are several), for whom; then what was closed and agreed today."""
+    """The PDF of the full list: one table, its widths set by what is in it, the parts (🔴/🟡/⚪/to clarify) as
+    header rows — №, who (→ for whom), what (the link), due with how late or today, and the chat only when the digest
+    has more than one; then what was closed and agreed today."""
     ref = dt.date.fromisoformat(date)
-    cols = [("n", "№", "3.5%"), ("who", t["col_who"], "12%"), ("what", t["col_what"], "37.5%" if titles else "50.5%"),
-            ("due", t["col_due"], "7.5%"), ("status", t["col_status"], "13.5%")]
-    if titles:
-        cols.append(("chat", t["col_chat"], "13%"))
-    cols.append(("for", t["col_for"], "13%"))
-    head_row = "<tr>" + "".join(f'<th style="width:{w}">{cell(h)}</th>' for _, h, w in cols) + "</tr>"
+    chats = short_chats(titles) if titles and len(titles) > 1 else {}
+    cols = 5 if chats else 4
     out = [f"<h1>{cell(title)}</h1>"]
     if comment:
         out.append(f'<div class="c">{cell(comment)}</div>')
@@ -1156,28 +1177,96 @@ def full_page(title, comment, day_line, by_chat, groups, number, closed, agreed,
     parts = {}
     for part, _, part_items in groups:
         parts.setdefault(part, []).extend(part_items)
+    look = os.environ.get("COMMIT_LOOK", "table")
+    if look != "table":
+        return look_list(look, out, parts, chats, number, t, date, ref, closed, agreed, closed_how)
+    out.append("<table><thead><tr><th></th>" + "".join(f"<th>{cell(t[k])}</th>" for k in ("col_who", "col_what", "col_due"))
+               + (f"<th>{cell(t['col_chat'])}</th>" if chats else "") + "</tr></thead><tbody>")
     for part in PARTS:
         rows = parts.get(part)
         if not rows:
             continue
-        out.append(f'<h2><span class="dot" style="background:{COLORS[part]}"></span>{cell(t[part])} <small>· {len(rows)}</small></h2>')
-        out.append(f"<table><thead>{head_row}</thead><tbody>")
+        out.append(f'<tr class="part"><td colspan="{cols}"><span class="dot" style="background:{COLORS[part]}"></span>'
+                   f'{cell(t[part])} <small>· {len(rows)}</small></td></tr>')
         for i in rows:
-            value = {"n": f"{number[i['id']]}.", "who": cell(i["who"]), "what": link_cell(i),
-                     "due": short_date(i["due"], ref) if i.get("due") else "—", "status": cell(status(i, part, t, date)),
-                     "chat": cell((titles or {}).get(i["chat"])), "for": cell(i.get("for"))}
-            css = {"n": "n", "status": "late" if part == "overdue" else "muted", "due": "one", "chat": "muted one",
-                   "who": "one", "for": "one"}
-            out.append("<tr>" + "".join(f'<td class="{css.get(k, "")}">{value[k]}</td>' for k, _, _ in cols) + "</tr>")
-        out.append("</tbody></table>")
+            who = cell(i["who"]) + (f' <span class="muted">{cell(to_whom(i["for"], t))}</span>' if i.get("for") else "")
+            when = short_date(i["due"], ref) if i.get("due") else ""
+            if part == "overdue":
+                late = (ref - dt.date.fromisoformat(i["due"][:10])).days
+                note, css = t["late_short"].format(n=late) if t["lang"] == "ru" else t["late_short"].format(n=late), "late"
+            else:
+                note, css = ("" if part == "unsure" else status(i, part, t, date)), "muted"
+            due = " · ".join(x for x in (cell(when), f'<span class="{css}">{cell(note)}</span>' if note else "") if x) or "—"
+            out.append(f'<tr><td class="n">{number[i["id"]]}.</td><td class="who">{who}</td><td class="what">{link_cell(i)}</td>'
+                       f'<td class="due">{due}</td>' + (f'<td class="chat">{cell(chats.get(i["chat"]))}</td>' if chats else "")
+                       + "</tr>")
+    out.append("</tbody></table>")
     for key, chosen, how in (("closed", closed, closed_how), ("agreed", agreed, None)):
         if chosen:
             out.append(f"<h2>{cell(t[key])} <small>· {len(chosen)}</small></h2><table><tbody>")
             for i in chosen:
-                out.append(f'<tr><td style="width:14%">{cell(i["who"])}</td><td>{link_cell(i)}</td>'
-                           + (f'<td class="muted" style="width:30%">{cell(how(i))}</td>' if how else "") + "</tr>")
+                out.append(f'<tr><td class="who">{cell(i["who"])}</td><td class="what">{link_cell(i)}</td>'
+                           + (f'<td class="muted">{cell(how(i))}</td>' if how else "") + "</tr>")
             out.append("</tbody></table>")
     return ('<!doctype html><html lang="ru"><head><meta charset="utf-8"><style>' + PAGE_CSS + "</style></head><body>"
+            + "\n".join(out) + "</body></html>\n")
+
+
+def due_note(i, part, t, date, ref):
+    when = short_date(i["due"], ref) if i.get("due") else ""
+    if part == "overdue":
+        note, css = t["late_short"].format(n=(ref - dt.date.fromisoformat(i["due"][:10])).days), "late"
+    else:
+        note, css = ("" if part == "unsure" else status(i, part, t, date)), "muted"
+    return " · ".join(x for x in (cell(when), f'<span class="{css}">{cell(note)}</span>' if note else "") if x)
+
+
+LIST_CSS = """
+.it { display: flex; gap: 8px; padding: 3px 0 4px; border-bottom: 0.5px solid #e8ecf1; page-break-inside: avoid; }
+.it .n { width: 18px; text-align: right; font-weight: 700; flex: none; }
+.it .b { flex: 1; } .it .w { font-weight: 600; } .it .w a { color: #14407e; }
+.it .g { color: #777; font-size: 8.5pt; margin-top: 1px; } .it .r { flex: none; text-align: right; white-space: nowrap; font-size: 9pt; }
+.part { font-weight: 700; font-size: 11.5pt; color: #0f2a44; margin: 12px 0 2px; padding-bottom: 2px; border-bottom: 1px solid #c9d3de; }
+.part small { color: #888; font-weight: normal; font-size: 9pt; } .person { font-weight: 700; margin: 7px 0 0; font-size: 10pt; }
+"""
+
+
+def look_list(look, out, parts, chats, number, t, date, ref, closed, agreed, closed_how):
+    for part in PARTS:
+        rows = parts.get(part)
+        if not rows:
+            continue
+        out.append(f'<div class="part"><span class="dot" style="background:{COLORS[part]}"></span>{cell(t[part])} <small>· {len(rows)}</small></div>')
+        if look == "people":
+            by = {}
+            for i in rows:
+                by.setdefault(i["who"], []).append(i)
+            seq = [(w, xs) for w, xs in by.items()]
+        else:
+            seq = [(None, rows)]
+        for who, xs in seq:
+            if who:
+                out.append(f'<div class="person">{cell(who)}</div>')
+            for i in xs:
+                grey = []
+                if not who:
+                    grey.append(cell(i["who"]))
+                if i.get("for"):
+                    grey.append(cell(to_whom(i["for"], t)) if who else cell(to_whom(i["for"], t)).replace("→ ", "→ "))
+                if chats:
+                    grey.append(cell(chats.get(i["chat"])))
+                g = (" " if not who else "").join([]) or " · ".join(grey)
+                if not who and i.get("for"):
+                    g = " · ".join([cell(i["who"]) + " " + cell(to_whom(i["for"], t))] + ([cell(chats.get(i["chat"]))] if chats else []))
+                out.append(f'<div class="it"><div class="n">{number[i["id"]]}.</div><div class="b"><div class="w">{link_cell(i)}</div>'
+                           + (f'<div class="g">{g}</div>' if g else "") + f'</div><div class="r">{due_note(i, part, t, date, ref) or "—"}</div></div>')
+    for key, chosen, how in (("closed", closed, closed_how), ("agreed", agreed, None)):
+        if chosen:
+            out.append(f'<div class="part">{cell(t[key])} <small>· {len(chosen)}</small></div>')
+            for i in chosen:
+                out.append(f'<div class="it"><div class="b"><div class="w">{link_cell(i)}</div><div class="g">{cell(i["who"])}'
+                           + (f' · {cell(how(i))}' if how else "") + "</div></div></div>")
+    return ('<!doctype html><html lang="ru"><head><meta charset="utf-8"><style>' + PAGE_CSS + LIST_CSS + "</style></head><body>"
             + "\n".join(out) + "</body></html>\n")
 
 
