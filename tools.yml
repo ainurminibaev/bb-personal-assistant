@@ -109,8 +109,9 @@ tools:
     rollback: snapshot
     approval: auto
     kind: plugin
-    source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:^0.4.0
+    source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@^0.2.8
     subdirectory: plugins/knowledge-base
+    tag_prefix: knowledge-base/
     installs: [assistant]
 
   thread-cleanup:
@@ -124,8 +125,9 @@ tools:
     rollback: snapshot
     approval: auto
     kind: plugin
-    source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@semver:^0.4.3
+    source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@^0.2.2
     subdirectory: plugins/thread-cleanup
+    tag_prefix: thread-cleanup/
     installs: [assistant, employee, agents]
 
   image-gen:
