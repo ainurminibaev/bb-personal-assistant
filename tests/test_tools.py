@@ -40,7 +40,8 @@ class Selection(unittest.TestCase):
             home = Path(home)
             bin_dir = home / ".local" / "bin"
             bin_dir.mkdir(parents=True)
-            env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:{os.environ['PATH']}")
+            # Only this account's folder and the system's: a command installed on the machine itself must not count.
+            env = dict(os.environ, HOME=str(home), PATH=f"{bin_dir}:/usr/bin:/bin")
             account = FakeAccount(home)
             account.which = lambda p: __import__("shutil").which(p, path=env["PATH"])
             account.run = lambda *a, **k: subprocess.run(list(a), env=env, text=True, capture_output=True)
@@ -460,7 +461,9 @@ class LeakCheck(unittest.TestCase):
         program.parent.mkdir()
         program.write_text("#!/bin/sh\necho checked \"$@\"\n")
         program.chmod(0o755)
-        self.assertIsNone(tools.install_leak_check(repo, program))
+        # The hook also looks at the machine-wide command; here that place is a folder of the test.
+        with patch.object(tools, "LEAK_CHECK", tools.LEAK_CHECK.replace("/usr/local/bin", str(repo / "machine"))):
+            self.assertIsNone(tools.install_leak_check(repo, program))
         hook = repo / ".git" / "hooks" / "pre-commit"
         env = {"PATH": "/usr/bin:/bin", "HOME": str(repo)}
         done = subprocess.run(["sh", str(hook)], env=env, capture_output=True, text=True)
