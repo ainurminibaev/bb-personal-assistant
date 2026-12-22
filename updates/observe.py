@@ -546,6 +546,16 @@ def inventory_account(profile, runner, facts):
     return found
 
 
+def local_of(profile):
+    """What is the team's or personal: components-local.yml next to the description (kept in git with it) and the one
+    in local/ (this machine only); a file named in the profile replaces both."""
+    if profile.get("local"):
+        return components.load_local(profile["local"])
+    workspace = Path(profile.get("workspace") or "/nonexistent")
+    return {**components.load_local(workspace / "components-local.yml"),
+            **components.load_local(workspace / "local" / "components-local.yml")}
+
+
 def server_report(server, registry, now, local=None):
     rows = []
     for name, tool in registry.items():
@@ -689,8 +699,7 @@ def _pass(server, state_dir, config_dir, now, send, registry):
             continue
         if profile["ring"] not in rings:
             rings[profile["ring"]] = read_ring(server, profile["ring"], state, now)
-        local = components.load_local(profile.get("local") or (Path(profile.get("workspace") or "/nonexistent")
-                                                               / "local" / "components-local.yml"))
+        local = local_of(profile)
         form, config = settings_check(profile)
         try:
             report = installation_report(profile, server, registry, rings[profile["ring"]], now, local, form=form,

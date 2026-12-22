@@ -75,8 +75,9 @@ Row states: `match`, `behind` (with how many releases), `ahead`, `diverged`, `ab
 installation lacks it), `unpinned`, `not-in-release`, `unknown`. Readiness codes (closed list): the channel codes
 above, `no-backup`, `stale-backup`, `config-refused`, `low-disk`, `low-memory`, `no-profile-account`.
 
-Personal or someone else's things are named in `local/components-local.yml` of the installation's workspace (and in
-the server's `local` file): `local: [{name: …, why: …}]`. The summary shows them as personal, not as a difference.
+Personal or someone else's things are named in `components-local.yml` of the installation's workspace — next to the
+description when the team keeps it in git, or in `local/` when it is true of this machine only — and in the server's
+`local` file: `local: [{name: …, why: …}]`. The summary shows them as personal, not as a difference.
 
 `vallis-updates verify --report FILE` is the stand's composition check: anything outside the list or a selected line
 that is absent — refused, with the reason.

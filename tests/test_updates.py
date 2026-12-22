@@ -371,6 +371,20 @@ class FakeFacts:
         return "0.4.26", ""
 
 
+class LocalFile(unittest.TestCase):
+    def test_the_team_file_and_the_machine_file_are_read_together(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            profile = {"workspace": str(folder)}
+            self.assertEqual(observe.local_of(profile), {})
+            (folder / "components-local.yml").write_text("local: [{name: board, why: team}, {name: cli, why: team}]\n")
+            (folder / "local").mkdir()
+            (folder / "local" / "components-local.yml").write_text("local: [{name: cli, why: this machine}]\n")
+            self.assertEqual(observe.local_of(profile), {"board": "team", "cli": "this machine"})
+            (folder / "own.yml").write_text("local: [{name: other, why: named}]\n")
+            self.assertEqual(observe.local_of({**profile, "local": str(folder / "own.yml")}), {"other": "named"})
+
+
 class ServerChoices(unittest.TestCase):
     def test_an_optional_module_the_server_does_not_have_is_no_discrepancy(self):
         line = {"scope": "server", "kind": "service", "class": "choice"}
