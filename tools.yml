@@ -434,6 +434,7 @@ tools:
     preconditions: [root, python-pdf]
     scope: server
     where: /opt/vallis-pdf
+    names: [pdftotext, pdfinfo, pdftoppm, pdfimages]   # links on the account's PATH, put by the installer
     latest: platform
     probe: service
     update: script:deploy/pdf/install.sh

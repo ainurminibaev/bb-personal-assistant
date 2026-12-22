@@ -6,6 +6,7 @@
   summary.
 - Updates: a server module that is a choice and not recommended (the VPN way out) is no discrepancy on a server that
   does not have it.
+- Updates: the PDF reading programs the installer links on the account's PATH belong to the `pdf` line.
 
 ## Knowledge Base 0.3.0
 
