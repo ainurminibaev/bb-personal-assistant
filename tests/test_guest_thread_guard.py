@@ -472,6 +472,45 @@ class GuestGuard(unittest.TestCase):
         with patch.dict(os.environ, {"PATH":self.dir+os.pathsep+os.environ.get("PATH", ""), "FIXTURE_APPROVED":"yes"}):
             self.assertEqual(self.run_hook("s-group", {"command":"bb automation update auto_mine --prompt fixture"}),0)
 
+    SCHEDULE_VERBS = ("show {}", "runs {}", "update {} --in 5m", "update {} --target-thread {own}", "delete {}",
+                      "pause {}", "resume {}", "run {}")
+    PLACES = ("", " --project proj_former")
+
+    def schedule_target(self, automation, thread):
+        con = sqlite3.connect(os.path.join(self.data, "plugins", "automations", "data.db"))
+        con.execute("insert or replace into automations values(?,?,1,1,0)", (automation, thread))
+        con.commit(); con.close()
+
+    def assert_schedule(self, session, own, automation, code):
+        for verb in self.SCHEDULE_VERBS:
+            for place in self.PLACES:
+                command = "bb automation " + verb.format(automation, own=own) + place
+                with self.subTest(session=session, command=command):
+                    self.assertEqual(self.run_hook(session, {"command": command}), code)
+
+    def test_a_foreign_project_gives_no_reach_to_a_foreign_schedule(self):
+        self.schedule_target("auto_free", None)               # starts a new thread on each run: nobody's in a guest turn
+        for automation in ("auto_owner", "auto_free", "auto_unknown"):
+            self.assert_schedule("s-group", "thr_group", automation, 2)
+        for command in ("pause auto_mine auto_owner --project proj_former", "pause --project auto_mine auto_owner",
+                        "pause --project proj_former", "list --project proj_former",
+                        "list --project proj_former --target-thread thr_group"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_hook("s-group", {"command": "bb automation " + command}), 2)
+
+    def test_another_conversation_of_the_same_project_has_no_reach_to_the_schedule(self):
+        self.schedule_target("auto_person", "thr_person")
+        self.assert_schedule("s-group", "thr_group", "auto_person", 2)
+        self.assert_schedule("s-person", "thr_person", "auto_mine", 2)
+        self.assert_schedule("s-person", "thr_person", "auto_person", 0)
+
+    def test_the_conversation_a_schedule_left_has_no_reach_to_it_any_more(self):
+        self.schedule_target("auto_moved", "thr_group")
+        self.assert_schedule("s-group", "thr_group", "auto_moved", 0)
+        self.schedule_target("auto_moved", "thr_person")      # it followed the conversation to its new thread
+        self.assert_schedule("s-group", "thr_group", "auto_moved", 2)
+        self.assert_schedule("s-person", "thr_person", "auto_moved", 0)
+
     def test_bound_permissions_keep_schedule_identity_separate_from_target_reach(self):
         spec = importlib.util.spec_from_file_location("schedule_policy_guard", HOOK)
         guard = importlib.util.module_from_spec(spec)
