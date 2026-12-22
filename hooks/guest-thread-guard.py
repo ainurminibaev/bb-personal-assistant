@@ -766,7 +766,9 @@ def guest_bb_allowed(args, scope):
         if any(f in args or flag(args, f) for f in RUN_ELSEWHERE):
             return False
         project = flag(args, "--project")
-        if project is not None and project != scope.project:
+        # С141: --project only says where a schedule is stored. One that followed its conversation from another project
+        # stays stored there, so commands on named schedules are decided by ownership below; new ones stay at home.
+        if project is not None and project != scope.project and head[1] in ("create", "list"):
             return False
         target = flag(args, "--target-thread")
         # The bridge delivers a schedule's result back to the topic or chat where it was set; "guestSchedules": false turns them off.
