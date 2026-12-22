@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -19,6 +19,26 @@ export function expandRoot(value: string) {
 }
 
 let configuredRoot = expandRoot(process.env.KB_ROOT || "");
+let configuredSemantic = false;
+let configuredSearchBinary = "";
+let configuredSearchModel = "";
+
+function expandOptionalPath(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  return trimmed === "~" ? homedir() : trimmed.startsWith("~/") ? resolve(homedir(), trimmed.slice(2)) : resolve(trimmed);
+}
+
+function pluginDataDirFromDb(db: { prepare(sql: string): { all(): unknown[] } } | undefined): string | undefined {
+  if (!db) return undefined;
+  try {
+    const rows = db.prepare("pragma database_list").all() as { name?: string; file?: string }[];
+    const main = rows.find(r => r.name === "main")?.file;
+    return main ? dirname(main) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function scriptPath() {
   const directory = dirname(fileURLToPath(import.meta.url));
@@ -31,11 +51,17 @@ export function kbRoot() {
   return configuredRoot;
 }
 
-export async function runKb(args: string[], stdin?: string, signal?: AbortSignal, before?: () => Promise<void>): Promise<{ code: number; json: unknown; raw: string }> {
+export async function runKb(
+  args: string[],
+  stdin?: string,
+  signal?: AbortSignal,
+  before?: () => Promise<void>,
+  timeoutMs = 120_000,
+): Promise<{ code: number; json: unknown; raw: string }> {
   if (before) await before();
   return new Promise((resolveRun, reject) => {
     const child = execFile("python3", [scriptPath(), "--root", kbRoot(), ...args],
-      { timeout: 120_000, maxBuffer: 8 * 1024 * 1024, signal, env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
+      { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, signal, env: { ...process.env, PYTHONIOENCODING: "utf-8" } },
       (error, stdout, stderr) => {
         const code = error ? (typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : 1) : 0;
         try {
@@ -83,10 +109,35 @@ export function addArgs(input: z.output<typeof addSchema>) {
 export default function knowledgeBase(bb: BbPluginApi) {
   const settings = bb.settings.define({
     root: { type: "string", label: "Knowledge base folder on the BB server (a git checkout; an empty base is created there on first use)", default: DEFAULT_ROOT },
+    semantic: { type: "boolean", label: "Enable hybrid semantic search via me-search (requires searchBinary and searchModel)", default: false },
+    searchBinary: { type: "string", label: "Path to me-search binary on the BB server (empty disables semantic search)", default: "" },
+    searchModel: { type: "string", label: "Path to GGUF embedding model on the BB server (empty disables semantic search)", default: "" },
   });
+  const pluginDataDir = (() => {
+    try { return pluginDataDirFromDb(bb.storage.database()); }
+    catch { return undefined; }
+  })() ?? (process.env.KB_SEARCH_DATA_DIR ? resolve(process.env.KB_SEARCH_DATA_DIR) : join(tmpdir(), "bb-kb-search"));
+
+  const searchStorageArgs = () => [
+    "--search-socket", join(pluginDataDir, "run", "me-search.sock"),
+    "--search-db", join(pluginDataDir, "vectors.db"),
+    ...(configuredSearchBinary ? ["--search-binary", configuredSearchBinary] : []),
+    ...(configuredSearchModel ? ["--search-model", configuredSearchModel] : []),
+  ];
+
+  const semanticSearchArgs = () =>
+    configuredSemantic && configuredSearchBinary && configuredSearchModel
+      ? ["--semantic", ...searchStorageArgs()]
+      : [];
+
   const refresh = async () => {
-    try { configuredRoot = expandRoot(process.env.KB_ROOT || String((await settings.get()).root || "")); }
-    catch (error) { bb.log.warn(`knowledge-base settings: ${String(error)}`); }
+    try {
+      const s = await settings.get();
+      configuredRoot = expandRoot(process.env.KB_ROOT || String(s.root || ""));
+      configuredSemantic = Boolean(s.semantic);
+      configuredSearchBinary = expandOptionalPath(String(s.searchBinary || ""));
+      configuredSearchModel = expandOptionalPath(String(s.searchModel || ""));
+    } catch (error) { bb.log.warn(`knowledge-base settings: ${String(error)}`); }
   };
   void refresh();
   // Serialize writers inside this process; kb.py also takes a file lock.
@@ -102,11 +153,12 @@ export default function knowledgeBase(bb: BbPluginApi) {
       limit: z.number().int().min(1).max(50).optional(),
     }),
     async execute(input, ctx) {
-      const args = ["search", "--limit", String(input.limit ?? 10)];
+      await refresh();
+      const args = [...semanticSearchArgs(), "search", "--limit", String(input.limit ?? 10)];
       if (input.topic) args.push("--topic", input.topic);
       if (input.tag) args.push("--tag", input.tag);
       if (input.query) args.push("--", ...input.query.split(/\s+/).filter(Boolean));
-      return asText((await runKb(args, undefined, ctx.signal, refresh)).json);
+      return asText((await runKb(args, undefined, ctx.signal)).json);
     },
   });
 
@@ -150,11 +202,12 @@ export default function knowledgeBase(bb: BbPluginApi) {
       { name: "topics", summary: "List topics", usage: "topics" },
       { name: "add", summary: "Add item; body from --body-text", usage: "add --topic T --title … --slug … --source … --type … --tags a,b [--status S] --body-text '…' [--force] [--create-topic] [--dry-run]" },
       { name: "remove", summary: "Remove an item (cleanup)", usage: "remove <ref>" },
+      { name: "index", summary: "Index all items for semantic search and clean stale vectors", usage: "index" },
     ],
     async run(argv, ctx) {
       const [command, ...rest] = argv;
-      if (!command || !["search", "read", "topics", "add", "remove"].includes(command)) {
-        return { exitCode: 2, stderr: "Usage: bb kb search|read|topics|add|remove … (see bb kb --help)\n" };
+      if (!command || !["search", "read", "topics", "add", "remove", "index"].includes(command)) {
+        return { exitCode: 2, stderr: "Usage: bb kb search|read|topics|add|remove|index … (see bb kb --help)\n" };
       }
       let body: string | undefined;
       const args = [...rest];
@@ -164,7 +217,14 @@ export default function knowledgeBase(bb: BbPluginApi) {
         args.splice(index, 2);
       }
       if (command === "add" && body === undefined) return { exitCode: 2, stderr: "add requires --body-text '<markdown body>'\n" };
-      const run = () => runKb([command, ...args], body, ctx.signal, refresh);
+      await refresh();
+      const extra = command === "search"
+        ? semanticSearchArgs()
+        : command === "index"
+          ? searchStorageArgs()
+          : [];
+      const timeoutMs = command === "index" ? 0 : 120_000;
+      const run = () => runKb([...extra, command, ...args], body, ctx.signal, undefined, timeoutMs);
       const result = command === "add" || command === "remove"
         ? await (writes = writes.catch(() => {}).then(run)) as Awaited<ReturnType<typeof run>>
         : await run();

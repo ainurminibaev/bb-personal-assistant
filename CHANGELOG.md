@@ -1,5 +1,16 @@
 # Changelog
 
+## Knowledge Base 0.3.0
+
+- Optional hybrid semantic search (`mode: "hybrid"`) via an external `me-search` daemon and GGUF embedding model,
+  configured with `semantic` (off by default), `searchBinary` and `searchModel`. Topic and tag filters run before
+  semantic scoring; each item appears once with a snippet from its best-scoring chunk; an empty query stays a
+  newest-first list.
+- `bb kb index` embeds all missing chunks in batches of 4 and garbage-collects stale vectors; items added with `kb_add`
+  are embedded on the next search. Vectors and the Unix socket live in the plugin's own BB data folder (`bb.storage`),
+  separate from the knowledge base repository.
+- Any daemon failure, timeout, busy daemon or missing binary/model falls back silently to word-based search.
+
 ## 0.4.51
 
 - `vallis-commitments` on the PATH hands the guide and the help to the plugin too, as it already did every other
