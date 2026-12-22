@@ -8,6 +8,9 @@
   does not have it.
 - Updates: the PDF reading programs the installer links on the account's PATH belong to the `pdf` line.
 - Updates: `components-local.yml` is read next to the employee's description too, so the team can keep it in git.
+- Guest conversations: a schedule that followed its conversation to another project can be managed with `--project` of
+  the place where it is stored. The schedule's own conversation decides; a foreign, a neighbouring or a moved-away
+  schedule stays out of reach.
 
 ## Knowledge Base 0.3.0
 
