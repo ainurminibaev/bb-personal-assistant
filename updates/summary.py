@@ -104,7 +104,10 @@ def build(installations, reports, servers, now):
         if row["release"] is not None:
             releases[row["ring"]][row["release"]] += 1
     outside = defaultdict(set)
+    listed = {i["id"] for i in live}  # the last report of a removed installation stays in the mailbox
     for install_id, own in reports.items():
+        if install_id not in listed:
+            continue
         for found in (own.get("installation") or {}).get("outside", []):
             if found.get("state") == "unlisted":
                 outside[f"{found['category']}: {found['name']}"].add(install_id)

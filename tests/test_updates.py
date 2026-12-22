@@ -399,6 +399,16 @@ class Mailbox(unittest.TestCase):
         self.assertEqual(states["fresh"], ("differs", "отстаёт 1"))
         self.assertNotIn("gone", states)
 
+    def test_a_removed_installation_leaves_nothing_in_the_summary(self):
+        found = [{"category": "plugins", "name": "extra", "state": "unlisted"}]
+        for name in ("stays", "leaves"):
+            key = self.store.register("org", name, name, "main")
+            self.store.put(self.store.who(key), self.report(name, outside=found))
+        self.store.remove("org", "leaves")
+        data = summary.build(*self.store.fleet("org"), self.clock[0])
+        self.assertEqual([r["name"] for r in data["installations"]], ["stays"])
+        self.assertEqual(data["outside"], {"plugins: extra": ["stays"]})
+
     def test_an_installation_writes_only_its_own_cell(self):
         own = self.store.register("org", "a", "a", "main")
         self.store.register("org", "b", "b", "main")

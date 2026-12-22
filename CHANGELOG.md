@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Updates: an installation removed from the mailbox no longer keeps its components "outside the list" in the
+  summary.
+
 ## Knowledge Base 0.3.0
 
 - Optional hybrid semantic search (`mode: "hybrid"`) via an external `me-search` daemon and GGUF embedding model,
