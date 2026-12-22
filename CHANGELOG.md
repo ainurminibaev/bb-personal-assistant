@@ -4,6 +4,8 @@
 
 - Updates: an installation removed from the mailbox no longer keeps its components "outside the list" in the
   summary.
+- Updates: a server module that is a choice and not recommended (the VPN way out) is no discrepancy on a server that
+  does not have it.
 
 ## Knowledge Base 0.3.0
 

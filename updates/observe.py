@@ -558,7 +558,8 @@ def server_report(server, registry, now, local=None):
         fact, note = facts.probe(name, tool)
         wanted = tool.get("version") or release_value(name, tool)
         state, _ = compare(fact, wanted, {}, tool)
-        if state == "absent" and tool.get("default") is False:
+        chosen = tool.get("class") == "choice" and tool.get("recommended") is False   # asked for, not expected
+        if state == "absent" and (tool.get("default") is False or chosen):
             state = "excluded"                     # optional for a server: not having it is no discrepancy
         rows.append({"id": name, "kind": tool["kind"], "state": state, "fact": fact, "release": wanted,
                      **({"note": note} if note else {})})

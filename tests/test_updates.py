@@ -371,6 +371,21 @@ class FakeFacts:
         return "0.4.26", ""
 
 
+class ServerChoices(unittest.TestCase):
+    def test_an_optional_module_the_server_does_not_have_is_no_discrepancy(self):
+        line = {"scope": "server", "kind": "service", "class": "choice"}
+        registry = {"way-out": {**line, "recommended": False}, "speech": {**line, "recommended": True},
+                    "isolation": {"scope": "server", "kind": "service", "class": "required"}}
+        with patch.object(observe.Facts, "probe", return_value=(None, "")), \
+                patch.object(observe, "_units", return_value=[]), \
+                patch.object(observe, "_containers", return_value=[]), \
+                patch.object(observe, "release_value", return_value=None), \
+                patch.object(observe.components, "classify", return_value=[]):
+            report = observe.server_report({"server": "s", "organization": "org"}, registry, 0)
+        self.assertEqual({r["id"]: r["state"] for r in report["components"]},
+                         {"way-out": "excluded", "speech": "absent", "isolation": "absent"})
+
+
 class Mailbox(unittest.TestCase):
     """Acceptance: no report for more than 26 h by the mailbox's time, and a listed installation that never reported."""
 
