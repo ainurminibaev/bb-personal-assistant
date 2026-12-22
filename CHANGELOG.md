@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.51
 
 - `vallis-commitments` on the PATH hands the guide and the help to the plugin too, as it already did every other
   command: the agent's command and the plugin run the plugin's own copy, so an older copy the installer once put on
