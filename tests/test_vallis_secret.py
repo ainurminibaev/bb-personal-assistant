@@ -256,8 +256,11 @@ class Base:
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         self.assertIsNone(tools.install_leak_check(repo, bin_dir / "vallis-secret"))
         env = {k: v for k, v in self.alpha["env"].items() if k not in ("VALLIS_SOPS", "PATH")}
-        # sops is not on the PATH (the stand case); age stays reachable only for the fake sops of these tests
-        age_dir = os.path.dirname(shutil.which("age"))
+        # sops is not on the PATH (the stand case); age stays reachable only for the fake sops of these tests — through
+        # a folder of its own: a machine may keep a real sops next to age
+        age_dir = repo.parent / (repo.name + "-age")
+        age_dir.mkdir()
+        (age_dir / "age").symlink_to(shutil.which("age"))
         env.update(PATH=f"/usr/bin:/bin:{age_dir}", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
                    GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
         return repo, bin_dir, env
