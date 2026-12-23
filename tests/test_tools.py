@@ -708,8 +708,10 @@ class McpProcess(unittest.TestCase):
         (folder / "agent@example.com.json").write_text("{}")
         row = tools.tool_state("google-workspace", self.tool, (True, "organization", ""), account, {}, self.home, {})
         self.assertEqual((row["state"], row["reason"]), ("installed", ""))
-        off = tools.tool_state("google-workspace", self.tool, (False, "employee", "answered no in modules"), account, {}, self.home, {})
-        self.assertIn("administrator turns it on: google-workspace", off["action"])
+        for reason in ("answered no in modules", "later until 2030-01-15: no account yet", "not included by default; add it in tools.add",
+                       "excluded in employee.yml"):
+            off = tools.tool_state("google-workspace", self.tool, (False, "employee", reason), account, {}, self.home, {})
+            self.assertIn("administrator turns it on: google-workspace", off["action"])
         other = tools.tool_state("google-workspace", self.tool, (False, "platform", "not for this kind of installation"), account, {}, self.home, {})
         self.assertEqual(other["action"], "")
         import datetime

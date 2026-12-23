@@ -924,8 +924,8 @@ def _fetch_url(url, path):
 def tool_state(name, tool, decision, account, plugins, bb_home, errors, data_dir=None):
     selected, level, reason = decision
     if not selected:
-        # A choice answered «no» or «later» can be turned on, but not by the agent and not by a person's «yes» in a chat.
-        off = reason.startswith(("answered no in modules", "later until"))
+        # A line that is off by choice can be turned on, but not by the agent and not by a person's «yes» in a chat.
+        off = reason.startswith(("answered no in modules", "later until", "not included by default", "excluded in"))
         return _row(name, tool, level, "excluded", reason,
                     f"the platform administrator turns it on: {name} — yes in modules, then the installer" if off else "")
     try:

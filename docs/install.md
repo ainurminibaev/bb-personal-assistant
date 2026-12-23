@@ -239,7 +239,7 @@ old mode and removes the BB account's binding. Then return the scripts of the pr
 As the agent's account, with the OAuth app keys in its credentials store (`GOOGLE_OAUTH_CLIENT_ID`,
 `GOOGLE_OAUTH_CLIENT_SECRET`): `deploy/google/google-connect link --email <agent's address>` prints the consent link.
 A person signs in to the agent's Google account, presses «Allow» and sends back the address of the localhost page it
-opens; put it in a file and run `deploy/google/google-connect finish <file>` at once (the code lives minutes). The
+opens; put it in a file and run `deploy/google/google-connect finish <file> --workspace <the agent's project folder>` at once (the code lives minutes). The
 servers are workspace-mcp 2.5.0 and mcp-google-sheets 0.6.3, as on the owner's installation; `uv` must be on the
 agent's PATH. If the app is in testing mode, the agent's address must be in its test users, and
 `http://localhost:8765/` an allowed redirect URI of the client. Restart BB for running conversations.

@@ -7,9 +7,10 @@ GOOGLE_OAUTH_CLIENT_SECRET); values are never printed.
     google-connect link [--email ADDRESS]
         prints the consent link; a person signs in to the agent's Google account, presses «Allow» and sends back
         the address of the localhost page it opens (the page itself does not load — that is expected)
-    google-connect finish FILE
+    google-connect finish FILE [--workspace DIR]
         FILE holds that address; the code is exchanged at once (it lives minutes), the login is written for both
-        MCP servers and they are added to the agent's Codex settings:
+        MCP servers. They go to the project's tool catalog when it is on (DIR, by default the current folder, is the
+        agent's project folder), otherwise to the agent's Codex settings:
           google-workspace — workspace-mcp 2.5.0 (drive, docs, sheets, extended), app keys from the store at start
           google-sheets    — mcp-google-sheets 0.6.3
         then the account and the access to Drive are checked; FILE is erased.
@@ -101,51 +102,77 @@ startup_timeout_sec = 120
 
 
 def refusal(token, email, wanted):
-    """Why this login must not be kept, or None."""
+    """Why this login must not be kept — (kind, words) — or None."""
     if wanted and (email or "").lower() != wanted.lower():
-        return (f"signed in as {email}, not as {wanted}. If {email} is a person's account, its owner can remove the app at "
+        return "account", (f"signed in as {email}, not as {wanted}. If {email} is a person's account, its owner can remove the app at "
                 "https://myaccount.google.com/connections; if it is another agent's account, leave it: that ends the "
                 "agent's own login")
     lacking = [s.rsplit("/", 1)[1] for s in SCOPES
                if s.endswith(("/drive", "/documents", "/spreadsheets")) and s not in token.get("scope", "").split()]
-    return f"not all permissions were ticked: {', '.join(lacking)}" if lacking else None
+    return ("permissions", f"not all permissions were ticked: {', '.join(lacking)}") if lacking else None
 
 
-def in_catalog(folder):
-    """The project's tool catalog already starts google-workspace: nothing to add to every conversation of Codex."""
+def catalog_file(folder):
+    """The project's tool catalog, when it already starts google-workspace; nothing then goes to every conversation of Codex."""
+    path = folder / ".bb" / "tool-sources.json"
     try:
-        return "google-workspace" in json.loads((folder / ".bb" / "tool-sources.json").read_text())["mcpServers"]
+        return path if "google-workspace" in json.loads(path.read_text())["mcpServers"] else None
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
-def finish(file):
-    raw = Path(file).read_text().strip()
-    q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(raw).query))
+def sheets_to_catalog(path, home, uvx):
+    data = json.loads(path.read_text())
+    if "google-sheets" in data["mcpServers"]:
+        return
+    data["mcpServers"]["google-sheets"] = {
+        "command": uvx, "args": ["--python", "3.12", "--with", "mcp>=1.9,<2", SHEETS],
+        "env": {"CREDENTIALS_PATH": "/dev/null", "TOKEN_PATH": f"{home}/.secrets/google-sheets/token.json"}}
+    new = path.with_name(path.name + ".new")
+    with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    os.replace(new, path)
+
+
+class Refused(Exception):
+    """kind — link, denied, network, code, account, permissions; the text never holds the address, the code or a token."""
+    def __init__(self, kind, text):
+        super().__init__(text)
+        self.kind = kind
+
+
+def google(url, data=None, headers=None):
+    body = urllib.parse.urlencode(data).encode() if data else None
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers or {}), timeout=30))
+
+
+def complete(q, folder):
+    """Turn the parameters Google returned into a saved login. Returns a line about it or raises Refused."""
     try:
         asked = json.loads(STATE.read_text())
     except (OSError, ValueError):
         asked = {}
-    if not asked.get("state") or not secrets.compare_digest(q.get("state", "").encode(), asked["state"].encode()):
-        raise SystemExit("google-connect: the address is not from this link (state differs) — run link again")
+    if not isinstance(asked, dict) or not asked.get("state") \
+            or not secrets.compare_digest(q.get("state", "").encode(), asked["state"].encode()):
+        raise Refused("link", "the address is not from this link (state differs) — run link again")
+    if not q.get("code"):   # «Cancel» on Google's page: no code was given, the link still works
+        raise Refused("denied", f"no permission was given ({q.get('error', 'no code')[:40]}); the same link can be opened again")
     cid, csec = secret("GOOGLE_OAUTH_CLIENT_ID"), secret("GOOGLE_OAUTH_CLIENT_SECRET")
     STATE.unlink()   # one attempt per link: the address is spent here even if Google refuses it
-    body = urllib.parse.urlencode({"code_verifier": asked["verifier"], "code": q.get("code", ""), "client_id": cid, "client_secret": csec,
-                                   "redirect_uri": REDIRECT, "grant_type": "authorization_code"}).encode()
     try:
-        token = json.load(urllib.request.urlopen(urllib.request.Request("https://oauth2.googleapis.com/token", data=body),
-                                                 timeout=30))
+        token = google("https://oauth2.googleapis.com/token", {
+            "code_verifier": asked["verifier"], "code": q["code"], "client_id": cid, "client_secret": csec,
+            "redirect_uri": REDIRECT, "grant_type": "authorization_code"})
+        auth = {"Authorization": "Bearer " + token["access_token"]}
+        email = google("https://www.googleapis.com/oauth2/v3/userinfo", headers=auth).get("email")
     except urllib.error.HTTPError as e:
-        raise SystemExit(f"google-connect: the code was not accepted ({e.code}) — it lives minutes; run link again")
-    finally:
-        subprocess.run(["shred", "-u", str(file)], check=False)
-    auth = {"Authorization": "Bearer " + token["access_token"]}
-    email = json.load(urllib.request.urlopen(urllib.request.Request(
-        "https://www.googleapis.com/oauth2/v3/userinfo", headers=auth), timeout=30)).get("email")
+        raise Refused("code", f"the code was not accepted ({e.code}) — it lives minutes; run link again") from None
+    except OSError as e:
+        raise Refused("network", f"Google did not answer ({type(e).__name__}) — run link again") from None
     problem = refusal(token, email, asked.get("email"))
     if problem:
         # Not revoked here: a revocation ends every login of this account to the shared app, another agent's too.
-        raise SystemExit(f"google-connect: {problem} — nothing is saved; run link again")
+        raise Refused(problem[0], f"{problem[1]} — nothing is saved; run link again")
     ws, sheets = token_files(token, cid, csec)
     old = os.umask(0o077)
     for d in ("google-workspace", "google-sheets"):
@@ -157,27 +184,44 @@ def finish(file):
     config = HOME / ".codex" / "config.toml"
     uvx, vault = shutil.which("uvx"), shutil.which("vallis-secret")
     if not uvx or not vault:
-        raise SystemExit("google-connect: uvx or vallis-secret is not on PATH — the login is saved, add the servers later")
+        return f"{email}: the login is saved, but uvx or vallis-secret is not on PATH — add the servers later"
     text = config.read_text() if config.exists() else ""
-    catalog = in_catalog(Path.cwd())
-    if not catalog and "mcp_servers.google-workspace" not in text:
+    catalog = catalog_file(folder)
+    if catalog:
+        sheets_to_catalog(catalog, HOME, uvx)
+    elif "mcp_servers.google-workspace" not in text:
         config.parent.mkdir(exist_ok=True)
         if config.exists():
             shutil.copy2(config, str(config) + ".before-google")
         config.write_text(text + codex_block(HOME, uvx, vault))
-    files = json.load(urllib.request.urlopen(urllib.request.Request(
-        "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", headers=auth), timeout=30))
-    print(f"google-connect: {email} — {len(ws['scopes'])} scopes, Drive answers for "
-          f"{files.get('user', {}).get('emailAddress')}; "
-          + ("the tool catalog starts the server." if catalog else f"servers in {config}. Restart BB for new conversations."))
+    try:
+        answers = google("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",
+                         headers=auth).get("user", {}).get("emailAddress")
+        drive = f"Drive answers for {answers}"
+    except OSError as e:
+        drive = f"Drive did not answer the check ({getattr(e, 'code', type(e).__name__)})"
+    return (f"{email} — {len(ws['scopes'])} scopes, {drive}; "
+            + (f"the tool catalog starts the servers ({catalog})." if catalog
+               else f"servers in {config}. Restart BB for new conversations."))
+
+
+def finish(file, folder):
+    try:
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(Path(file).read_text().strip()).query))
+    finally:
+        subprocess.run(["shred", "-u", str(file)], check=False)
+    try:
+        print("google-connect: " + complete(q, folder))
+    except Refused as refused:
+        raise SystemExit(f"google-connect: {refused}")
 
 
 def main(argv):
     if argv[:1] == ["link"]:
         link(argv[argv.index("--email") + 1] if "--email" in argv else None)
         return 0
-    if argv[:1] == ["finish"] and len(argv) == 2:
-        finish(argv[1])
+    if argv[:1] == ["finish"] and (len(argv) == 2 or argv[2:3] == ["--workspace"] and len(argv) == 4):
+        finish(argv[1], Path(argv[3]) if len(argv) == 4 else Path.cwd())
         return 0
     if argv in (["--help"], ["-h"]):
         print(__doc__)
