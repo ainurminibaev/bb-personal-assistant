@@ -1,26 +1,27 @@
-# Google: states and login
+# Google is not connected: what works, whom to ask, how to log in
 
-Read this only when Google is not connected or the tools list says `needs_setup`, `needs_login` or `error`.
+**A link to a file — read it without a login first**, do not answer from memory:
+`curl -sL -o <file> -w '%{http_code} %{url_effective}' 'https://docs.google.com/spreadsheets/d/<ID>/export?format=csv'`
+(`&gid=<gid>` — when the link has it; a document — `/document/d/<ID>/export?format=txt`). 200 and not accounts.google.com — it is open by link: answer from the file.
+Anything else — it is closed to you: ask for the connection.
+
+**Asked to edit** — say so: «Без подключённого Google могу только прочитать файл, открытый по ссылке, править не могу».
+
+**Ask for the connection** — the platform's curator (not named — the owner, to pass on), with the whole action, without «Да / Нет» buttons:
+- `needs_setup`, or you cannot see the state: «Чтобы подключить мне Google, администратору платформы нужно включить модуль
+  google-workspace и выдать мне ключ приложения Google. После этого я пришлю ссылку для входа в мой аккаунт».
+- `needs_login`: the owner's yes and a link — «Login» below.
 
 ## State
 
 `bb personal-assistant tools` (or `python3 setup.py tools status`) shows the `google-workspace` line:
 
-- `needs_setup` — a program or the key of the organization's Google application is missing: ask the platform's curator
-  (not named — the owner, for the curator) with the action the line gives; the administrator grants the key
-  (`vallis-secret grant` / `receive`). A person's «yes» does not turn it on. Do not look for keys anywhere else.
+- `needs_setup` — a program or the application's key is missing: the request above, with the action this line gives. The administrator
+  grants the key (`vallis-secret grant` / `receive`); a person's «yes» does not turn it on. Do not look for keys anywhere else.
 - `needs_login` — your Google account is not logged in, or the login has expired: follow «Login» below.
   A login of a published application («In production») has no term. Only when the list itself names a term (the
   application is in testing mode, 7 days) ask to log in again before it stops.
 - `error` — say the reason in one line; a revoked or expired login is logged in again the same way.
-
-## There is a link, but no login
-
-A file open to «всем, у кого есть ссылка» is read without a login — try this first:
-
-`curl -sL -o <file> -w '%{http_code} %{url_effective}' 'https://docs.google.com/spreadsheets/d/<ID>/export?format=csv&gid=<gid>'`
-(a document — `/document/d/<ID>/export?format=txt`). 200 and not accounts.google.com — the file is open by link: use it and
-say that this way you can only read, not edit. Otherwise it is closed to you: ask for the connection as in «State».
 
 ## Login (a human step)
 

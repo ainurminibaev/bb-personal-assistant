@@ -10,7 +10,8 @@
 - The same skill: a file given by a link is opened by its ID — files open to «anyone with the link» are not in the search, and
   «no access» is said only after Google refused that ID, with what to do. Without a login such a file is read by its export.
 - The same skill is split: the main file holds only what the tools do not say themselves (17 lines instead of 69); states and
-  the login moved to `login.md` next to it, read only at `needs_setup`, `needs_login` or `error`.
+  the login moved to `login.md` next to it, read only at `needs_setup`, `needs_login` or `error`. It gives the whole request in words:
+  whose address gets which role, what the administrator turns on; a changed file that anyone with the link can edit is mentioned once.
 - The owner's answer holds in all conversations of the agent: it is not asked again, and it goes word for word, with
   what the owner added later, to the conversation where the work is. A step that waits for a person is «Жду», not a failure
   (after a question with buttons — `ask-outcome --waiting`, needs the bridge that has it).
