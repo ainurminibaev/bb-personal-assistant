@@ -5,9 +5,9 @@ import type { BbPluginApi } from "@bb/plugin-sdk";
 import { z } from "zod";
 import {
   acquireDeliveryLease, checkCases, closeCase, findCases, formatDeliveryTarget, listCases,
-  normalizeDeliveryTarget, noteElsewhere, openCase, readCard, recordDelivery, recordDeliveryFailure,
+  normalizeDeliveryTarget, noteElsewhere, openCase, readCard, recordDelivery, recordDeliveryFailure, recordHandover,
   readIndex, releaseDeliveryLease, setCase,
-  type Card, type DeliveryTarget, type IndexRow,
+  type Card, type DeliveryRecord, type DeliveryTarget, type IndexRow,
 } from "./cases";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
 import { appendTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, placeOf, readTraces, sameSpace, type PlaceKind, type Trace, type Viewer } from "./traces";
@@ -297,6 +297,53 @@ function defaultBridgeSender(args: string[], ctx: { threadId?: string; projectId
   });
 }
 
+interface RunOutcome { run?: string; at?: string; state?: string; text?: string;
+  places?: { place?: string; state?: string; messageIds?: number[]; at?: string; reason?: string }[] }
+
+/**
+ * С147: a scheduled run handed the result to the bridge, which sends it after the turn. Reads what came of it and writes
+ * it into the card. Returns null when the card has the outcome, else why it is not known yet (`pending`: the bridge is
+ * still at it; otherwise the bridge could not say).
+ */
+export async function settleHandover(root: string, id: string, ctx: { threadId?: string; projectId?: string },
+  sendBridge: BridgeSender): Promise<{ pending: boolean; why: string } | null> {
+  const h = readCard(root, id).handed;
+  if (!h) return null;
+  const res = await sendBridge(["telegram-projects", "bind-schedule", "--automation", h.automationId, "--show", "--run", h.run], ctx);
+  let runs: RunOutcome[] | undefined;
+  try { runs = (JSON.parse(res.stdout) as { runs?: RunOutcome[] }).runs; } catch { /* below */ }
+  if (res.exitCode !== 0 || !Array.isArray(runs))
+    return { pending: false, why: `исход доставки мостом узнать не удалось: ${(res.stderr || "непонятный ответ моста").trim().slice(0, 200)}` };
+  const receipt = (extra: Partial<DeliveryRecord>): DeliveryRecord =>
+    ({ at: new Date().toISOString(), target: h.target, ...(h.byThread ? { byThread: h.byThread } : {}), ...extra });
+  const uncertain = (note: string) => { recordDelivery(root, id, receipt({ uncertain: true, note }), new Date(), h.run); return null; };
+  const run = runs.find(r => r.run === h.run);
+  if (!run) return uncertain("мост больше не помнит этот запуск");
+  const places = run.places ?? [];
+  const came = (s?: string) => s === "delivered" || s === "with_answer";
+  const words = places.filter(p => !came(p.state)).map(p => `${p.place ?? "место"}: ${p.reason || p.state}`).join("; ");
+  switch (run.state) {
+    case "running": case "waiting":
+      return { pending: true, why: "итог у моста, ещё не отправлен" };
+    case "delivered": case "with_answer": {
+      if (places.some(p => !came(p.state))) return uncertain(`дошло не везде — ${words}`);
+      const messageId = places.length === 1 ? places[0].messageIds?.[0] : undefined;
+      recordDelivery(root, id, receipt({ at: places[0]?.at ?? run.at ?? new Date().toISOString(),
+        ...(typeof messageId === "number" ? { messageId } : {}), ...(run.text ? { note: run.text } : {}) }), new Date(), h.run);
+      return null;
+    }
+    case "unknown":
+      return uncertain(words || "мог дойти, мост не уверен");
+    case "failed": case "no_right": case "no_place": case "silent":
+      // Several places and one of them has it: a second send would double it there.
+      if (places.some(p => came(p.state) || p.state === "unknown")) return uncertain(`дошло не везде — ${words}`);
+      recordDeliveryFailure(root, id, run.state === "silent" ? "ход закончился без итога (NO_REPLY или пусто)" : words || run.state, new Date(), h.run);
+      return null;
+    default:
+      return { pending: false, why: `мост назвал незнакомый исход: ${run.state}` };
+  }
+}
+
 /** Check whether `targetPath` resolves strictly inside `baseDir` (following symlinks when present). */
 function isInsideDir(baseDir: string, targetPath: string): boolean {
   try {
@@ -515,6 +562,10 @@ export async function runCase(
           }
         }
 
+        // A result handed to the bridge by an earlier run: its outcome first, a new send only after it.
+        const held = await settleHandover(root, id, ctx, sendBridge);
+        if (held && !f.has("--force")) return { exitCode: 1, stderr: `delivery_by_bridge: ${held.why}. Не отправляй второй раз; проверь следующим ходом: case show ${id}.` };
+
         // Atomically acquire an in-flight lease and validate closed / delivered / uncertain guards under withLock.
         const acquired = acquireDeliveryLease(root, id, { force: f.has("--force"), byThread: ctx.threadId });
         if (!acquired.ok) return { exitCode: 1, stderr: acquired.message };
@@ -537,7 +588,7 @@ export async function runCase(
           for (const fp of files) sendArgs.push("--file", fp);
 
           const res = await sendBridge(sendArgs, ctx);
-          let parsed: { sent?: boolean; messageId?: number; note?: string } | null = null;
+          let parsed: { sent?: boolean; messageId?: number; note?: string; code?: string; automationId?: string; run?: string } | null = null;
           try { parsed = res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null; } catch { parsed = null; }
 
           // Case A: clean confirmed send.
@@ -581,6 +632,14 @@ export async function runCase(
             return { exitCode: res.exitCode || 1, stderr: uncertainReason };
           }
 
+          // Case E (С147): a scheduled run writing to its schedule's own place. Not a failure: the bridge sends the turn's last message.
+          if (parsed?.code === "schedule_result_by_bridge" && parsed.automationId && parsed.run) {
+            recordHandover(root, c.id, { at: new Date().toISOString(), automationId: parsed.automationId, run: parsed.run,
+              target: targetText, ...(ctx.threadId ? { byThread: ctx.threadId } : {}) });
+            return { exitCode: 0, stdout: `Ещё не отправлено: итог по делу ${c.id} (${targetText}) доставит мост. Напиши этот же текст последним `
+              + `сообщением хода, не NO_REPLY${files.length ? "; файл приложи в нём ссылкой" : ""}. Дело не закрывай: дошло ли, покажет case show ${c.id} следующим ходом.` };
+          }
+
           // Case D: clean refusal/failure before send — do not mark delivered, keep card undelivered.
           recordDeliveryFailure(root, c.id, reason);
           return { exitCode: res.exitCode || 1, stderr: reason };
@@ -589,11 +648,18 @@ export async function runCase(
         }
       }
       case "close": {
-        const id = f.pos[0]; mine(id);
+        const id = f.pos[0];
+        const before = mine(id);
+        const held = await settleHandover(root, id, ctx, sendBridge);
+        if (held?.pending) return { exitCode: 1, stderr: `${id}: ${held.why} — закрой следующим ходом, когда дойдёт. Расписание не удаляй: `
+          + "в плановом ходе перенеси его на 10 минут вперёд (bb automation update <id> --at …)." };
+        if (before.handed && !held && readCard(root, id).state === "undelivered")
+          return { exitCode: 1, stderr: `${id}: итог не доставлен или не подтверждён — ${readCard(root, id).journal.at(-1)}. Разберись, потом закрывай.` };
         // Not a refusal: the result line is the agent's words. Only a reminder of the mark the case has, as seen here.
         const done = (await receivedHere())(id);
         const { card, schedules } = closeCase(root, id, f.one("--result") ?? "");
         const lines = [`${card.id}: закрыто.`];
+        if (held) lines.push(`Внимание: ${held.why}.`);
         if (done) lines.push(`У дела есть отметка итога (${ORIGIN_WORDS[done.from]}, `
           + `${done.at.slice(0, 16).replace("T", " ")} UTC): если в итоге закрытия написано «не получено» — исправь: case set ${card.id} --note …`);
         if (schedules.length) lines.push(`Сними расписания дела: ${schedules.map(s => `bb automation delete ${s}`).join("; ")}`);
@@ -602,7 +668,9 @@ export async function runCase(
         return { exitCode: 0, stdout: lines.join("\n") };
       }
       case "show": {
-        const c = mine(f.pos[0]);
+        mine(f.pos[0]);
+        const held = chatCtx.silent ? null : await settleHandover(root, f.pos[0], ctx, sendBridge);
+        const c = readCard(root, f.pos[0]);
         // The case's traces from every place, as this place may see them: a result reached elsewhere is visible here.
         // The case is this place's own (mine() let it through): its markers are this place's to know.
         const traces = findTraces(root, viewerOf(installation, chatCtx, all || coordinator(ctx.threadId ?? "")), "",
@@ -613,7 +681,7 @@ export async function runCase(
         const done = c.state === "closed" ? undefined : (await receivedHere())(c.id);
         const received = done ? `Итог по делу есть: ${mayAnswer(done.from, done.at)}` : undefined;
         const unseen = done ? null : notSeenHere(c);
-        return { exitCode: 0, stdout: JSON.stringify({ ...c, traces, ...(received ? { received } : {}), ...(unseen ? { notSeen: unseen } : {}),
+        return { exitCode: 0, stdout: JSON.stringify({ ...c, traces, ...(held ? { delivery: held.why } : {}), ...(received ? { received } : {}), ...(unseen ? { notSeen: unseen } : {}),
           ...(tracker ? { tracker } : {}), ...(ownerReads ? { bridge: BRIDGE_SILENT_OWNER } : {}) }, null, 1) };
       }
       case "list": {
@@ -627,6 +695,7 @@ export async function runCase(
       case "check": {
         const connected = await trackerConnected(bb, installation, ctx, chatCtx, all || chatCtx.kind === "owner" || coordinator(ctx.threadId ?? ""));
         const received = await receivedHere();
+        if (!chatCtx.silent) for (const r of listCases(root, scope)) await settleHandover(root, r.id, ctx, sendBridge);
         const problems = checkCases(root, scope, await liveSchedules(bb.sdk, ctx.projectId), new Date(),
           (places: string[]) => trackerHint(root, places, connected), id => Boolean(received(id)),
           c => received(c.id) ? null : notSeenHere(c));

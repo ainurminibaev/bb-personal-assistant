@@ -15,6 +15,13 @@
 
 ## 0.4.52
 
+- Schedules: the agent names the place once, right after creating a schedule; the run writes the result as its last
+  message and the bridge delivers it. Needs the Telegram bridge with places for schedules; with an older bridge naming
+  a place is refused, and the agent removes the schedule and says so. Schedules made before keep working as they did.
+- Cases: `case deliver` in a run whose result the bridge delivers is not a failure. The card keeps the run until a later
+  command reads what came of it from the bridge: delivered, not delivered (send again), or unknown (check the chat).
+  Until then there is no second send, and the case does not close.
+- Commitments: the digest still sends itself, since each recipient gets their own text; its schedule says so.
 - Updates: an installation removed from the mailbox no longer keeps its components "outside the list" in the
   summary.
 - Updates: a server module that is a choice and not recommended (the VPN way out) is no discrepancy on a server that

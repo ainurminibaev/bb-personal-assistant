@@ -31,6 +31,15 @@ export interface DeliveryRecord {
   note?: string;           // bridge note or reason when uncertain/partial
 }
 
+/** С147: a result a scheduled run handed to the bridge, which sends it after the turn; the outcome is read by a later turn. */
+export interface HandedDelivery {
+  at: string;
+  automationId: string;
+  run: string;             // BB turn id: names the run in the bridge's list of outcomes
+  target: string;
+  byThread?: string;
+}
+
 export interface DeliveryLease {
   nonce: string;
   at: string;
@@ -60,6 +69,7 @@ export interface Card {
   deliver: DeliveryTarget | null;    // promised answer destination (step 1 mycelium)
   delivered: DeliveryRecord | null;  // confirmed or uncertain delivery receipt from the bridge
   delivering?: DeliveryLease | null; // short-lived atomic lease while `case deliver` is in flight
+  handed?: HandedDelivery | null;    // handed to the bridge, outcome not read yet
   result: string;
   journal: string[];       // last movements, newest last
 }
@@ -67,8 +77,9 @@ export interface Card {
 const JOURNAL_KEEP = 10;
 const ARCHIVE_DAYS = 90;
 const DELIVERY_LEASE_MS = 120_000;
+const HANDED_LATE_MS = 15 * 60_000;
 const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "chatKind", "place", "by", "byId", "message", "thread",
-  "next", "waiting", "schedules", "promises", "places", "people", "deliver", "delivered", "delivering", "result"];
+  "next", "waiting", "schedules", "promises", "places", "people", "deliver", "delivered", "delivering", "handed", "result"];
 
 const optStr = (v: unknown): string | undefined => {
   if (v === null || v === undefined) return undefined;
@@ -131,6 +142,11 @@ export function parse(text: string): Card {
   card.delivering = rawLease && typeof rawLease === "object" && !Array.isArray(rawLease)
     && typeof rawLease.nonce === "string" && typeof rawLease.at === "string"
     ? (rawLease as unknown as DeliveryLease)
+    : null;
+  const rawHanded = card.handed as Record<string, unknown> | null | undefined;
+  card.handed = rawHanded && typeof rawHanded === "object" && !Array.isArray(rawHanded)
+    && ["at", "automationId", "run", "target"].every(k => typeof rawHanded[k] === "string")
+    ? (rawHanded as unknown as HandedDelivery)
     : null;
   return card;
 }
@@ -237,7 +253,7 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
       next: a.next ?? "", waiting: null, schedules: a.schedule ? [a.schedule] : [], promises: a.promise ? [a.promise] : [],
       places: [a.space ?? "", ...(a.refs ?? [])].map(p => p.trim()).filter((p, i, all) => Boolean(p)
         && all.findIndex(q => q.toLowerCase() === p.toLowerCase()) === i), people: a.by ? [a.by] : [], deliver: normalizeDeliveryTarget(a.deliver),
-      delivered: null, delivering: null, result: "", journal: [`${stamp(now)} принято`] };
+      delivered: null, delivering: null, handed: null, result: "", journal: [`${stamp(now)} принято`] };
     save(root, card, now);
     caseTrace(root, card, "opened", "дело открыто", now);
     return card;
@@ -278,6 +294,7 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     if (a.clearDeliver) {
       c.deliver = null;
       c.delivered = null;
+      c.handed = null;
     } else if (a.deliver) {
       const prev = c.deliver ?? {};
       let merged: DeliveryTarget;
@@ -301,7 +318,7 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
         merged = { ...prev, ...a.deliver };
       }
       c.deliver = normalizeDeliveryTarget(merged);
-      if (formatDeliveryTarget(c.deliver) !== prevTarget) c.delivered = null;
+      if (formatDeliveryTarget(c.deliver) !== prevTarget) c.delivered = c.handed = null;
     }
     if (a.result !== undefined) c.result = a.result;
     c.since = now.toISOString();
@@ -347,6 +364,9 @@ export function acquireDeliveryLease(
     if (!d || (!d.person && !d.chat && !d.topic)) {
       return { ok: false as const, code: "no_delivery_target", message: `no_delivery_target: у дела ${c.id} не задан адрес ответа. Задай его через case set ${c.id} --deliver-chat … [--deliver-topic …] или --deliver-person …` };
     }
+    if (c.handed && !opts.force) {
+      return { ok: false as const, code: "delivery_by_bridge", message: `delivery_by_bridge: итог по делу ${c.id} уже передан мосту (${c.handed.at}), исход ещё не известен. Не отправляй второй раз: проверь следующим ходом (case show ${c.id}); --force — только если уверен, что он не дошёл.` };
+    }
     if (c.delivered && !opts.force) {
       if (c.delivered.uncertain) {
         const note = c.delivered.note ? ` (${c.delivered.note})` : "";
@@ -387,11 +407,13 @@ export function releaseDeliveryLease(root: string, id: string, nonce: string, no
 }
 
 /** Record a bridge-confirmed delivery (or partial/uncertain delivery) in the case card and its journal. */
-export function recordDelivery(root: string, id: string, rec: DeliveryRecord, now = new Date()): Card {
+export function recordDelivery(root: string, id: string, rec: DeliveryRecord, now = new Date(), ofRun?: string): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
+    if (ofRun !== undefined && c.handed?.run !== ofRun) return c;   // another turn has already recorded this outcome
     c.delivered = rec;
     c.delivering = null;
+    c.handed = null;
     if (rec.uncertain) {
       if (c.state !== "closed") c.state = "undelivered";
     } else if (c.state === "undelivered") {
@@ -410,14 +432,30 @@ export function recordDelivery(root: string, id: string, rec: DeliveryRecord, no
 }
 
 /** Record a clean failed/refused delivery attempt without marking the case delivered. */
-export function recordDeliveryFailure(root: string, id: string, reason: string, now = new Date()): Card {
+export function recordDeliveryFailure(root: string, id: string, reason: string, now = new Date(), ofRun?: string): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
+    if (ofRun !== undefined && c.handed?.run !== ofRun) return c;
     c.delivering = null;
+    c.handed = null;
     if (c.state !== "closed") c.state = "undelivered";
     c.since = now.toISOString();
     const short = clean(reason).slice(0, 160) || "ошибка отправки";
     c.journal.push(`${stamp(now)} доставка не прошла: ${short}`);
+    c.journal = c.journal.slice(-JOURNAL_KEEP);
+    save(root, c, now);
+    return c;
+  });
+}
+
+/** The bridge will deliver this run's last message itself: neither delivered nor failed until its outcome is read. */
+export function recordHandover(root: string, id: string, handed: HandedDelivery, now = new Date()): Card {
+  return withLock(casesDir(root), () => {
+    const c = readCard(root, id);
+    c.handed = handed;
+    c.delivering = null;
+    c.since = now.toISOString();
+    c.journal.push(`${stamp(now)} итог доставит мост (${handed.target}), исход — следующей проверкой`);
     c.journal = c.journal.slice(-JOURNAL_KEEP);
     save(root, c, now);
     return c;
@@ -509,6 +547,8 @@ export function checkCases(root: string, chat: string | null, liveSchedules: Rea
       const hint = c.delivered?.uncertain ? "исход отправки не подтверждён — проверь чат перед повтором" : "доставка итога не прошла — разбери причину и доставь";
       out.push(`${c.id} «${c.title}»: ${hint}`);
     }
+    if (c.handed && now.getTime() - new Date(c.handed.at).getTime() > HANDED_LATE_MS)
+      out.push(`${c.id} «${c.title}»: итог передан мосту ${c.handed.at}, исход всё ещё не известен — проверь чат`);
     const unseen = notSeen?.(c);
     if (unseen) out.push(`${c.id} «${c.title}»: ${unseen}`);
     const gone = c.schedules.filter(s => !liveSchedules.has(s));
