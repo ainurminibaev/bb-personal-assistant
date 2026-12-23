@@ -1,4 +1,4 @@
-import base64, contextlib, hashlib, importlib.machinery, importlib.util, io, json, tempfile, unittest, urllib.parse
+import base64, contextlib, hashlib, importlib.machinery, importlib.util, io, json, shutil, tempfile, threading, unittest, urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -30,7 +30,7 @@ class GoogleConnect(unittest.TestCase):
     def login(self, answer=None, scope=None, state=None, email="agent@example.com", catalog=True, down=False,
               extra="&code=c0de", old_state=None):
         """link, then finish with the address of the localhost page; returns (outcome, requests to Google, home)."""
-        home = Path(tempfile.mkdtemp()); self.addCleanup(__import__("shutil").rmtree, home)
+        home = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, home)
         sent = []
 
         def google(request, timeout=0):
@@ -108,6 +108,102 @@ class GoogleConnect(unittest.TestCase):
         self.assertIn("run link again", results[0])
         results, asked, *_ = self.login(email=None, answer="agent@example.com")
         self.assertEqual((results[0], "login_hint" in asked), ("ok", False))
+
+
+class ReturnPage(unittest.TestCase):
+    """The person copies nothing: the receiver behind the agent's own public address."""
+    def setUp(self):
+        self.home = home = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, home)
+        (home / ".bb").mkdir(); (home / ".bb/tool-sources.json").write_text('{"mcpServers": {"google-workspace": {}}}')
+        self.settings = {"redirect": "https://platform.example.com/google/return", "label": "acme", "port": 0}
+        (home / "return.json").write_text(json.dumps(self.settings))
+        self.sent, self.answer, self.scope = [], "agent@example.com", gc.SCOPES
+        real, sent = gc.urllib.request.urlopen, self.sent
+
+        def google(request, timeout=0):
+            url = request if isinstance(request, str) else request.full_url
+            if "127.0.0.1" in url:
+                return real(request, timeout=timeout)
+            sent.append((url, dict(urllib.parse.parse_qsl((request.data or b"").decode()))))
+            return io.BytesIO(json.dumps({"access_token": "at", "refresh_token": "rt", "scope": " ".join(self.scope)} if url.endswith("/token")
+                                         else {"email": self.answer, "user": {}}).encode())
+
+        for what in (patch.object(gc, "HOME", home), patch.object(gc, "STATE", home / ".secrets/state"),
+                     patch.object(gc, "RESULT", home / ".secrets/result"), patch.object(gc, "RETURN", home / "return.json"),
+                     patch.object(gc, "secret", lambda name: name.lower()), patch.object(gc.shutil, "which", lambda p: "/opt/bin/" + p),
+                     patch.object(gc.urllib.request, "urlopen", google), patch.object(gc, "start_receiver", lambda page: None)):
+            what.start(); self.addCleanup(what.stop)
+
+    def link(self, hours=1):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            gc.link("agent@example.com", {"hours": hours, "folder": self.home})
+        return dict(urllib.parse.parse_qsl(urllib.parse.urlparse(out.getvalue().strip()).query))
+
+    def serve(self):
+        server = gc.receiver(0, self.home)
+        thread = threading.Thread(target=server.serve_forever); thread.start()
+        self.addCleanup(lambda: (server.shutdown(), thread.join(5), server.server_close()))
+        return server, thread, f"http://127.0.0.1:{server.server_address[1]}/google/return"
+
+    def post(self, url, **q):
+        with gc.urllib.request.urlopen(gc.urllib.request.Request(url, data=urllib.parse.urlencode(q).encode()), timeout=5) as r:
+            return json.load(r)[0]
+
+    def test_the_login_comes_by_itself_once_and_the_receiver_ends(self):
+        asked = self.link()
+        self.assertEqual(asked["redirect_uri"], self.settings["redirect"])
+        self.assertRegex(asked["state"], r"^acme\.[A-Za-z0-9_-]{43}$")     # what relay.nginx lets through
+        server, thread, url = self.serve()
+        noise = io.StringIO()
+        with contextlib.redirect_stderr(noise), contextlib.redirect_stdout(noise):
+            self.assertEqual(self.post(url, state="acme." + "x" * 43, code="c0de"), "Ссылка больше не действует")
+            self.assertEqual(self.post(url, state=asked["state"], error="access_denied"), "Доступ не выдан")
+            self.assertEqual(self.sent, [])                                # neither reached Google nor spent the link
+            self.assertEqual(self.post(url, state=asked["state"], code="c0de"), "Готово")
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(noise.getvalue(), "")                            # no request is written anywhere
+        self.assertEqual(self.sent[0][1]["redirect_uri"], self.settings["redirect"])
+        self.assertIn("done: agent@example.com", gc.status())
+        self.assertNotIn("c0de", (self.home / ".secrets/result").read_text())
+        self.assertEqual((self.home / ".secrets/result").stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(gc.Refused):
+            gc.complete({"state": asked["state"], "code": "c0de"}, self.home)
+
+    def test_another_account_missing_permissions_and_an_old_link_are_refused(self):
+        for title, change in (("Вход не тем аккаунтом", {"answer": "someone@example.com"}),
+                              ("Отмечены не все галочки", {"scope": ["https://www.googleapis.com/auth/drive"]})):
+            with self.subTest(title):
+                asked = self.link(); _, _, url = self.serve()
+                with patch.multiple(self, **change):
+                    self.assertEqual(self.post(url, state=asked["state"], code="c0de"), title)
+                self.assertTrue(gc.status().startswith("refused: "))
+                self.assertFalse((self.home / ".secrets/google-workspace").exists())
+        self.sent.clear()
+        asked = self.link(hours=1)
+        with patch.object(gc.time, "time", lambda now=gc.time.time(): now + 3601):
+            with self.assertRaisesRegex(gc.Refused, "expired"):
+                gc.complete({"state": asked["state"], "code": "c0de"}, self.home)
+        self.assertEqual((self.sent, (self.home / ".secrets/state").exists()), ([], False))
+
+    def test_the_page_is_closed_to_everything_foreign_and_never_repeats_the_address(self):
+        self.link(); _, _, url = self.serve()
+        with gc.urllib.request.urlopen(url + "", timeout=5) as r:
+            body, head = r.read().decode(), r.headers
+        self.assertNotRegex(body, r"(?i)src=|href=|https?://")
+        self.assertIn("default-src 'none'", head["Content-Security-Policy"])
+        self.assertEqual((head["Referrer-Policy"], head["Cache-Control"]), ("no-referrer", "no-store"))
+        script = body.split("<script>")[1].split("</script>")[0]
+        self.assertIn(base64.b64encode(hashlib.sha256(script.encode()).digest()).decode(), head["Content-Security-Policy"])
+        for bad in (url + "?state=a&code=b", url + "/other"):
+            with self.assertRaises(gc.urllib.error.HTTPError):
+                gc.urllib.request.urlopen(bad, timeout=5)
+
+    def test_without_settings_the_administrator_is_named(self):
+        (self.home / "return.json").unlink()
+        with self.assertRaisesRegex(SystemExit, "administrator"):
+            self.link()
 
 
 if __name__ == "__main__":

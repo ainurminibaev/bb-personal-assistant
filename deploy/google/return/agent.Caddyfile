@@ -1,0 +1,14 @@
+agents.example.com {
+	# up only while a link of `google-connect link --page` is waiting; otherwise the page says so
+	handle /google/return {
+		reverse_proxy 127.0.0.1:8766
+	}
+	handle {
+		reverse_proxy 127.0.0.1:18342
+	}
+	handle_errors {
+		header Cache-Control no-store
+		header Referrer-Policy no-referrer
+		respond "Ссылка больше не действует. Попросите новую. / This link is no longer active." {err.status_code}
+	}
+}

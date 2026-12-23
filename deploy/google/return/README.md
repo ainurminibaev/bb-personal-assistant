@@ -1,0 +1,27 @@
+# The return page of a Google sign-in
+
+A person signs an agent's Google account in from their own computer and copies nothing. One public address serves every
+agent, so the Google application gets one more redirect URI once and for all.
+
+    Google ──302──▶ https://platform.example.com/google/return?state=…&code=…      (relay: one nginx location)
+           ──302──▶ https://agents.example.com/google/return#state=…&code=…        (the agent's own server)
+                    the page posts the part after «#» to the receiver on 127.0.0.1 ──▶ token, login file, «Готово»
+
+- The relay keeps nothing and writes no log. It knows only labels and addresses from its own list, so it cannot send a
+  browser anywhere else.
+- After «#» the code is not part of any request line: no web server on the way can log it, and there is no Referer.
+- The app's secret and the PKCE key of the link never leave the agent's server; the code alone is useless.
+- `state` is accepted once and until its term; another account or missing permissions are refused, nothing is saved.
+
+## Set up
+
+1. Google console, the application's web client → Authorized redirect URIs: `https://platform.example.com/google/return`.
+2. Relay: `relay.nginx` — the `map` into the `http` section, the `location` into the site; add a line per agent.
+3. The agent's server: `agent.Caddyfile` next to its «My Telegram» page.
+4. The agent's account: `~/.config/vallis/google-return.json` —
+   `{"redirect": "https://platform.example.com/google/return", "label": "acme", "port": 8766}`.
+   The account needs a user manager that stays on (`loginctl enable-linger`), as the browser line does.
+5. `google-connect link --page --email agent@example.com --workspace <project folder>` prints the link;
+   `google-connect status` says what came of it.
+
+Off: remove the agent's line from the `map` (its links stop at the relay), then the rest in reverse order.

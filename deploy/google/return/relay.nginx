@@ -1,0 +1,16 @@
+# http section: label of the agent (the part of `state` before the dot) → its own public address. Nothing else is accepted.
+map $arg_state $google_return_to {
+    default "";
+    "~^acme\.[A-Za-z0-9_-]{43}$" https://agents.example.com;
+}
+
+# the site of the platform's public address
+location = /google/return {
+    access_log off;
+    error_log /dev/null crit;
+    add_header Cache-Control "no-store" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    if ($google_return_to = "") { return 404; }
+    return 302 $google_return_to/google/return#$args;
+}
