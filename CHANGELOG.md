@@ -21,6 +21,8 @@
 - Cases: `case deliver` in a run whose result the bridge delivers is not a failure. The card keeps the run until a later
   command reads what came of it from the bridge: delivered, not delivered (send again), or unknown (check the chat).
   Until then there is no second send, and the case does not close.
+- Telegram account: a reply to a selected fragment carries that fragment in history, search and `watch read`
+  (`reply_quote`), signed as the original message's words. Messages without a selection are unchanged.
 - Commitments: the digest still sends itself, since each recipient gets their own text; its schedule says so.
 - Updates: an installation removed from the mailbox no longer keeps its components "outside the list" in the
   summary.

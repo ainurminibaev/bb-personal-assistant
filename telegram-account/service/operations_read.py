@@ -42,6 +42,11 @@ def _serialize_message(m: TgMessage, own_id: int | None = None) -> dict[str, Any
         out["topic_id"] = m.topic_id
     if m.reply_to_id is not None:
         out["reply_to_id"] = m.reply_to_id
+    if m.quote_text:
+        # С148: signed, so that the original author's words are not taken for the sender's answer.
+        out["reply_quote"] = {"text": m.quote_text, "whose": "words of the original message being replied to, not of sender_name"}
+        if m.quote_other_chat:
+            out["reply_quote"]["other_chat"] = True
     if m.buttons:
         out["buttons"] = list(m.buttons)
     if m.reactions:

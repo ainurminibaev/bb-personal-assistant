@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import tempfile
 import unittest
@@ -336,6 +337,53 @@ class Stage3ReadAndPermissionsTests(unittest.TestCase):
             self.assertEqual([m["own"] for m in shared["result"]["messages"]], [False])
 
         asyncio.run(scenario())
+
+    def test_history_gives_the_selected_quote_signed_as_the_original_words(self) -> None:
+        # С148: «Да» to one of several questions — the agent sees which one, and does not take it for the answer.
+        from types import SimpleNamespace as NS
+        from service.client_adapter import _to_tg_message
+
+        def message(mid: int, reply: object) -> TgMessage:
+            return _to_tg_message(NS(id=mid, date=None, sender_id=self.BOB, sender=NS(first_name="BobDemo"),
+                                     raw_text="Да", reply_to=reply), self.CHAT_X, None, None)
+
+        same_peer = NS(channel_id=-self.CHAT_X - 10**12) if self.CHAT_X < -10**12 else NS(chat_id=-self.CHAT_X)
+        for m in (
+            message(20, NS(reply_to_msg_id=9, quote_text="Берём вторник?")),
+            message(21, NS(reply_to_msg_id=9, quote_text=None)),
+            message(22, None),
+            message(23, NS(reply_to_msg_id=5, quote_text="Смета готова?", reply_to_peer_id=NS(channel_id=777))),
+            message(24, NS(reply_to_msg_id=None, quote_text="Кто едет?", reply_from=NS(from_name="X"))),
+            message(25, NS(reply_to_msg_id=9, quote_text="Берём среду?", reply_to_peer_id=same_peer)),
+        ):
+            self.backend.add_message(m)
+
+        async def scenario() -> None:
+            alice_dm = caller_env(self.ALICE)
+            ask = {"action": "read_history", "caller": alice_dm, "params": {"mode": "personal", "chat_id": self.CHAT_X}}
+            closed = await self.dispatcher.dispatch_raw(ask)
+            self.assertFalse(closed["ok"])
+            self.assertNotIn("вторник", json.dumps(closed, ensure_ascii=False))
+            await self.dispatcher.dispatch_raw({
+                "action": "set_permissions", "caller": alice_dm,
+                "params": {"mode": "personal", "chat_id": self.CHAT_X, "read": True},
+            })
+            hist = await self.dispatcher.dispatch_raw(ask)
+            self.assertTrue(hist["ok"], hist)
+            got = {m["id"]: m for m in hist["result"]["messages"]}
+            self.assertEqual((got[20]["text"], got[20]["reply_to_id"]), ("Да", 9))
+            self.assertEqual(got[20]["reply_quote"]["text"], "Берём вторник?")
+            self.assertIn("not of sender_name", got[20]["reply_quote"]["whose"])
+            self.assertNotIn("other_chat", got[20]["reply_quote"])
+            self.assertEqual(got[21]["reply_to_id"], 9)
+            for plain in (21, 22):
+                self.assertNotIn("reply_quote", got[plain])
+            self.assertEqual((got[23]["reply_quote"]["text"], got[23]["reply_quote"]["other_chat"]), ("Смета готова?", True))
+            self.assertTrue(got[24]["reply_quote"]["other_chat"])
+            self.assertNotIn("other_chat", got[25]["reply_quote"])
+
+        asyncio.run(scenario())
+
 
 
 if __name__ == "__main__":

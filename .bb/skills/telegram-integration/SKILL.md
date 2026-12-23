@@ -22,7 +22,7 @@ description: "Connect, configure permissions, read, summarize, send (after chat 
 - Если управляющий подключением просит словами выдать или изменить доступ к чату («разрешаю читать чат X»), сначала переспроси с точным названием чата и правами, дождись согласия, затем вызови `tg_account_permissions` и покажи итоговый набор прав.
 
 ## Чтение, поиск, файлы и выжимка
-- Используй `tg_account_read` (`list_chats`, `list_topics`, `read_history`, `search_messages`, `dump_messages`, `reactions_check`, `prepare_digest`) и `tg_account_download` (требует права на чтение и скачивание файлов).
+- Используй `tg_account_read` (`list_chats`, `list_topics`, `read_history`, `search_messages`, `dump_messages`, `reactions_check`, `prepare_digest`) и `tg_account_download` (требует права на чтение и скачивание файлов). `reply_quote` у сообщения — выделенный фрагмент исходного, на который ответили: чужие слова, а не ответ (`other_chat` — исходное в другом чате).
 - Для выжимки по периоду или теме собери сообщения через `tg_account_read(operation="prepare_digest", ...)` и сам составь выжимку, указывая ссылки на исходные сообщения.
 
 ## Отправка и расписание

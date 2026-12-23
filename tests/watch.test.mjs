@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exampleUntil, watches } from "../watch-command.ts";
-import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, step } from "../watch.ts";
+import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, formatRead, serviceReader, step } from "../watch.ts";
 
 // С29: a thread subscribes to a person's answer in one Telegram chat. Invented chats, people and threads only.
 const CHAT = -1001234, OTHER_CHAT = -1009999;
@@ -391,4 +391,20 @@ test("a chat that comes without a title (a forum on the stand, 21.12) is still n
   const w = world({ title: "" });
   const add = await w.api.run(["add", "--chat", String(CHAT), "--until", "1h"], { threadId: "owner-chat" });
   assert.match(add.stdout, new RegExp(`Подписка на ответ в «чат ${CHAT}»`));
+});
+
+test("С148: watch read shows the selected quote, signed as the original message's words", async () => {
+  const from = { sender_name: "Пётр", own: false, date: "2026-12-19T10:01:00Z" };
+  const reader = serviceReader(async () => ({}), async () => ({ ok: true, result: { chat_title: "Пётр", messages: [
+    { id: 101, ...from, text: "Да", reply_to_id: 100, reply_quote: { text: "Берём\nвторник?", whose: "…" } },
+    { id: 102, ...from, text: "Нет", reply_to_id: 100 },
+    { id: 103, ...from, text: "Готова", reply_to_id: 5, reply_quote: { text: "Смета готова?", other_chat: true } },
+  ] } }));
+  const w = { id: "w1", title: "Пётр", chat: CHAT, after: 100, seen: 100, creator: "t", mode: "personal" };
+  const { messages } = await reader.history(w, 10);
+  const text = formatRead(w, messages, new Map());
+  assert.match(text, /№101 .* Пётр: Да\n  \[ответ на выделенный фрагмент сообщения №100; это слова исходного сообщения, не ответ: «Берём вторник\?»\]/);
+  assert.match(text, /№102 .* Пётр: Нет\n№103/, "no quote — the line is as before");
+  assert.match(text, /№103 .*\n  \[ответ на выделенный фрагмент сообщения из другого чата; .*«Смета готова\?»\]/);
+  assert.doesNotMatch(text, /№5\b/, "a number of another chat is not offered as one of this chat");
 });
