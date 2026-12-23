@@ -14,9 +14,15 @@ GOOGLE_OAUTH_CLIENT_SECRET); values are never printed.
           google-sheets    — mcp-google-sheets 0.6.3
         then the account and the access to Drive are checked; FILE is erased.
 
+The address of that page is useless to anyone else: Google exchanges its code only with the app's secret (from the
+store) and the one-time key of this very link (PKCE, kept in the agent's folder). The first `finish` spends both the
+code and the link. A login of another account than --email, or without all the permissions, is refused and revoked.
+
 If the app is in testing mode, the agent's address must be in its test users, and http://localhost:8765/ must be an
 allowed redirect URI of the client (Google Cloud → APIs & Services).
 """
+import base64
+import hashlib
 import json
 import os
 import secrets
@@ -49,13 +55,15 @@ def secret(name):
 
 
 def link(email=None):
-    state = secrets.token_urlsafe(16)
+    state, verifier = secrets.token_urlsafe(16), secrets.token_urlsafe(64)
     STATE.parent.mkdir(mode=0o700, exist_ok=True)
     old = os.umask(0o077)
-    STATE.write_text(state)
+    STATE.write_text(json.dumps({"state": state, "verifier": verifier, "email": email}))
     os.umask(old)
     q = {"client_id": secret("GOOGLE_OAUTH_CLIENT_ID"), "redirect_uri": REDIRECT, "response_type": "code",
-         "scope": " ".join(SCOPES), "access_type": "offline", "prompt": "consent", "state": state}
+         "scope": " ".join(SCOPES), "access_type": "offline", "prompt": "consent", "state": state,
+         "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("="),
+         "code_challenge_method": "S256"}
     if email:
         q["login_hint"] = email
     print("https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(q))
@@ -91,13 +99,35 @@ startup_timeout_sec = 120
 """
 
 
+def refusal(token, email, wanted):
+    """Why this login must not be kept, or None."""
+    if wanted and (email or "").lower() != wanted.lower():
+        return f"signed in as {email}, not as {wanted}"
+    lacking = [s.rsplit("/", 1)[1] for s in SCOPES
+               if s.endswith(("/drive", "/documents", "/spreadsheets")) and s not in token.get("scope", "").split()]
+    return f"not all permissions were ticked: {', '.join(lacking)}" if lacking else None
+
+
+def in_catalog(folder):
+    """The project's tool catalog already starts google-workspace: nothing to add to every conversation of Codex."""
+    try:
+        return "google-workspace" in json.loads((folder / ".bb" / "tool-sources.json").read_text())["mcpServers"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def finish(file):
     raw = Path(file).read_text().strip()
     q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(raw).query))
-    if not STATE.exists() or q.get("state") != STATE.read_text().strip():
+    try:
+        asked = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        asked = {}
+    if not asked.get("state") or not secrets.compare_digest(q.get("state", "").encode(), asked["state"].encode()):
         raise SystemExit("google-connect: the address is not from this link (state differs) — run link again")
     cid, csec = secret("GOOGLE_OAUTH_CLIENT_ID"), secret("GOOGLE_OAUTH_CLIENT_SECRET")
-    body = urllib.parse.urlencode({"code": q.get("code", ""), "client_id": cid, "client_secret": csec,
+    STATE.unlink()   # one attempt per link: the address is spent here even if Google refuses it
+    body = urllib.parse.urlencode({"code_verifier": asked["verifier"], "code": q.get("code", ""), "client_id": cid, "client_secret": csec,
                                    "redirect_uri": REDIRECT, "grant_type": "authorization_code"}).encode()
     try:
         token = json.load(urllib.request.urlopen(urllib.request.Request("https://oauth2.googleapis.com/token", data=body),
@@ -109,6 +139,14 @@ def finish(file):
     auth = {"Authorization": "Bearer " + token["access_token"]}
     email = json.load(urllib.request.urlopen(urllib.request.Request(
         "https://www.googleapis.com/oauth2/v3/userinfo", headers=auth), timeout=30)).get("email")
+    problem = refusal(token, email, asked.get("email"))
+    if problem:
+        try:
+            urllib.request.urlopen(urllib.request.Request("https://oauth2.googleapis.com/revoke", data=urllib.parse.urlencode(
+                {"token": token.get("refresh_token") or token["access_token"]}).encode()), timeout=30)
+        except OSError:
+            problem += " (Google did not confirm the revocation: remove the app in the account's settings)"
+        raise SystemExit(f"google-connect: {problem} — nothing is saved; run link again")
     ws, sheets = token_files(token, cid, csec)
     old = os.umask(0o077)
     for d in ("google-workspace", "google-sheets"):
@@ -117,13 +155,13 @@ def finish(file):
     (HOME / ".secrets" / "google-sheets" / "token.json").write_text(json.dumps(sheets))
     (HOME / "logs-mcp").mkdir(exist_ok=True)
     os.umask(old)
-    STATE.unlink(missing_ok=True)
     config = HOME / ".codex" / "config.toml"
     uvx, vault = shutil.which("uvx"), shutil.which("vallis-secret")
     if not uvx or not vault:
         raise SystemExit("google-connect: uvx or vallis-secret is not on PATH — the login is saved, add the servers later")
     text = config.read_text() if config.exists() else ""
-    if "mcp_servers.google-workspace" not in text:
+    catalog = in_catalog(Path.cwd())
+    if not catalog and "mcp_servers.google-workspace" not in text:
         config.parent.mkdir(exist_ok=True)
         if config.exists():
             shutil.copy2(config, str(config) + ".before-google")
@@ -131,7 +169,8 @@ def finish(file):
     files = json.load(urllib.request.urlopen(urllib.request.Request(
         "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", headers=auth), timeout=30))
     print(f"google-connect: {email} — {len(ws['scopes'])} scopes, Drive answers for "
-          f"{files.get('user', {}).get('emailAddress')}; servers in {config}. Restart BB for new conversations.")
+          f"{files.get('user', {}).get('emailAddress')}; "
+          + ("the tool catalog starts the server." if catalog else f"servers in {config}. Restart BB for new conversations."))
 
 
 def main(argv):
