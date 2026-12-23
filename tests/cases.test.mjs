@@ -714,7 +714,7 @@ else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
   try {
     const chat = { kind: "group", chatId: -100555, topicId: 7 }, conversations = { group: chat, "group-task": chat }, DAY = 86_400_000, term = Math.floor(Date.now() / 60_000 - 5) * 60_000;
     const daily = { id: "auto_daily", name: "Просрочки", enabled: true, nextRunAt: term + DAY, trigger: { triggerType: "schedule" } };
-    const ran = (scheduledFor, more = {}) => ({ status: "succeeded", trigger: "schedule", threadId: "group", scheduledFor, ...more });
+    const ran = (scheduledFor, more = {}) => ({ status: "succeeded", trigger: "schedule", threadId: "group", scheduledFor, startedAt: scheduledFor + 5000, ...more });
     let h = await setup({ conversations }); h.state.made = [daily];
     const id = (await h.run("group", "open", "--title", "Просрочки", "--message", "5", "--schedule", "auto_daily")).stdout.split("\n")[0].trim();
     const card = async () => JSON.parse((await h.run("group", "show", id)).stdout);
@@ -757,6 +757,15 @@ else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
     assert.equal((await card()).state, "waiting", "delivering does not end the waiting");
     await h.run("group", "set", id, "--no-waiting"); h.state.runs = runs;
 
+    // Every half an hour: the run due at :30 waited for the one of :00, whose report went out at :31. It has its own report.
+    const due = term - 10 * 60_000; h.state.runs = { auto_daily: [ran(due, { startedAt: due + 120_000 }), ran(due - 30 * 60_000)] };
+    backdate(new Date(due + 60_000).toISOString()); assert.equal((await deliver("полчаса")).exitCode, 0);
+    // The term's run failed before BB noted its thread, the quick repeat delivers: this is today's report.
+    h.state.made = [{ ...daily, execution: { targetThreadId: "group" } }]; backdate();
+    h.state.runs = { auto_daily: [ran(term + 30_123), ran(term, { status: "failed", threadId: null }), ran(term - DAY)] };
+    assert.equal((await deliver("после сбоя")).exitCode, 0); assert.match((await deliver("после сбоя")).stderr, /already_delivered/);
+    h.state.made = [daily]; h.state.runs = runs;
+
     // Unclear whether it arrived: not repeated in its term, the next term goes out and says to look.
     backdate(); writeFileSync(mode, "unknown");
     assert.equal((await deliver("неясно")).exitCode, 1);
@@ -770,7 +779,7 @@ else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
     await h.run("group", "set", id, "--schedule", "auto_status", "--schedule", "auto_step");
     h.state.runs = { auto_status: [ran(at, { threadId: "group-task" })], auto_step: [ran(at)] };
     assert.match((await deliver("итог ещё раз")).stderr, /already_delivered/);
-    assert.deepEqual(sentTexts(), ["вчера", "сегодня", "вечер", "неясно", "новый срок"]);
+    assert.deepEqual(sentTexts(), ["вчера", "сегодня", "вечер", "полчаса", "после сбоя", "неясно", "новый срок"]);
   } finally {
     process.env.PATH = prevPath;
     if (prevCli === undefined) delete process.env.BB_CLI; else process.env.BB_CLI = prevCli;
