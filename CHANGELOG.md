@@ -1,10 +1,17 @@
 # Changelog
 
-## 0.4.53
+## Unreleased
 
 - `google-connect link --page`: a person signs the agent's Google account in and copies nothing. Google returns them to
   one public address of the platform, it passes the browser on to the agent's own server, and a one-time receiver there
   finishes the login. Off until the administrator sets it up — `deploy/google/return`.
+- The google-workspace skill leads a sign-in through that page only: one link, nothing to copy, honest words about
+  Google's warning, no second question to an owner who has said yes.
+- The owner's answer holds in all conversations of the agent: it is not asked again, and it goes word for word, with
+  what the owner added later, to the conversation where the work is. A step that waits for a person is «Жду», not a failure.
+
+## 0.4.53
+
 - Agents ask for a platform connection the right way: the request goes to the platform's curator with the exact action
   from the tools list; «Yes / No» buttons are only for what the agent itself can do after «Yes». A module answered
   «no» or «later» now says who turns it on.

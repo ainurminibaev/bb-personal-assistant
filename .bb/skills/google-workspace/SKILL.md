@@ -28,23 +28,25 @@ Never log in on your own and never use a person's Google account. While the appl
 your account must be on its list of test users (the owner adds it in the Google console, «Audience → Test users»);
 otherwise Google refuses the login.
 
-1. Ask the owner in one message: «Нужен вход в мой Google-аккаунт <адрес> для диска, документов и таблиц.
-   Разрешаете?» Wait for a yes.
-2. Call any tool of the MCP (for example, list files): it answers with a login link and waits for Google's return
-   on its local port. Open that port for the time of the login: `bb connect expose <port>` (works when this BB is
-   signed in to a bb account; `bb connect shares` shows the address). The organization's Google application must
-   allow that address as its return address, and the person's browser must reach it; if not, use step 5.
-3. Send the link to the person who holds your account's password — in a private chat, never in a group.
-   They log in **as you** and allow Drive, Docs and Sheets.
-4. When the MCP reports the login, close the address (`bb connect unexpose <port>`), check with a list of
-   files, and keep a copy of the login in your store: `vallis-secret import GOOGLE_WORKSPACE_LOGIN --file <the
-   new file in ~/.secrets/google-workspace> --what "вход Google-аккаунта <адрес>"`. Do it after **every** login:
-   where a login has a term, the tools list counts it from the date of this copy.
-5. **If the return through the shared address does not work:** the person logs in on their own computer with the
-   same application (the administrator gives them the steps), and the resulting login file comes to you as an
-   organization key file: the administrator runs `vallis-secret grant GOOGLE_WORKSPACE_LOGIN --to <your public key>
-   --what "…" --out <file> --stdin < <login file>`, you run
-   `vallis-secret receive <file>` and `vallis-secret file GOOGLE_WORKSPACE_LOGIN ~/.secrets/google-workspace/<account>.json`.
+The person signs in through the return page: they open one link, log in **as you** and see «Готово». They copy nothing
+and send nothing back; the answer of Google goes to your own server.
+
+1. The owner's yes, once: «Нужен вход в мой Google-аккаунт <адрес>: доступ к его Диску, документам и таблицам, включая
+   изменение и удаление. Разрешаете?» If the owner has already said yes — to you or in another conversation of
+   yours — do not ask again.
+2. Make the link in the owner's conversation (a guest conversation cannot: the login folder is closed there):
+   `google-connect link --page --email <your address> --workspace <your project folder>`. It works once, for this
+   account only, 24 hours. «no return page here» — ask the platform's curator to set it up; there is no other way for a person.
+3. Send it to the person who holds your account's password — in a private chat, never in a group. Tell them: open
+   it on a computer; log in as you, not as themselves; type the password only on accounts.google.com, you do not
+   need it; tick all the boxes; the last page says «Готово», and if it opens slowly, refresh it.
+   Be honest about Google's warning «Приложение не проверено»: the application belongs to the organization, Google has
+   not checked it; who doubts asks the owner first. Do not talk anyone into it.
+4. `google-connect status` (the owner's conversation) says what came of it: waiting, done, or why not. Refused or
+   expired — a new link. Waiting for a person is «Жду <кого>», not a failure; do not remind.
+5. Done — check with a list of files, and keep a copy of the login in your store: `vallis-secret import
+   GOOGLE_WORKSPACE_LOGIN --file <the new file in ~/.secrets/google-workspace> --what "вход Google-аккаунта <адрес>"`.
+   Do it after **every** login: where a login has a term, the tools list counts it from the date of this copy.
 
 ## Do not
 
