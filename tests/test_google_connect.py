@@ -265,6 +265,10 @@ class ReturnPage(unittest.TestCase):
             with patch.object(http.server.SimpleHTTPRequestHandler, "log_message", lambda *a: None):
                 stranger = threading.Thread(target=other.handle_request); stranger.start()
                 self.assertFalse(gc.answers(other.server_address[1])); stranger.join(5)
+        state = (self.home / ".secrets/state").read_text()
+        gc.private(self.home / ".secrets/state", {"state": "acme.another"})      # the port is held by another agent's receiver
+        self.assertFalse(gc.answers(server.server_address[1]))
+        (self.home / ".secrets/state").write_text(state)
         server.shutdown(); server.server_close()
         self.assertIn("not running", gc.status())
 

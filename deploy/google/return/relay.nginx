@@ -8,7 +8,7 @@ map $arg_state $google_return_to {
 # is logged by the site, not by the location below — with the whole address in it. Hence the condition on the site's log.
 map $request $google_return_log {
     default 1;
-    "~*google/return" 0;
+    "~*^\S+ (https?://[^/ ]+)?/+google/return" 0;   # by the path only: nobody hides other requests with these words
 }
 
 # 2. the site of the platform's public address (its `server` with TLS) ----------------------------------------------

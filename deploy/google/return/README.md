@@ -21,11 +21,12 @@ agent, so the Google application gets one more redirect URI once and for all.
 1. Google console, the application's web client → Authorized redirect URIs: `https://platform.example.com/google/return`.
    Its domain goes to Branding → Authorized domains first.
 2. Relay: `relay.nginx` — part 1 into the `http` section, part 2 into the site; add a line per agent. Look for what the
-   site already has: `error_page`, headers of its own, a proxy in front with its own log.
+   site already has: `error_page` (the files for 400, 414 and 494 must exist, or nginx logs the address as it looks for
+   them), headers of its own, a proxy in front with its own log.
 3. The agent's server: `agent.Caddyfile` next to its «My Telegram» page.
 4. The agent's account: `~/.config/vallis/google-return.json` —
    `{"redirect": "https://platform.example.com/google/return", "label": "acme", "port": 8766}`.
-   The account needs a user manager that stays on (`loginctl enable-linger`), as the browser line does.
+   Agents of one server have different ports. The account needs a user manager that stays on (`loginctl enable-linger`), as the browser line does.
 5. `google-connect link --page --email agent@example.com --workspace <project folder>` prints the link;
    `google-connect status` says what came of it. After a restart of the server a waiting link is gone: make a new one.
 

@@ -1,10 +1,10 @@
 # Checked with Caddy 2.6.2. From 2.7 on the two buffer lines are one: `request_buffers 8KB`.
 {
 	servers {
-		# for every site of this server: a client has this long to send a request, not to get an answer
+		# for every site of this server; no read_body here — it would cut long uploads of the neighbours. This block is
+		# one per Caddyfile and comes first: if there is one, add the line to it.
 		timeouts {
 			read_header 10s
-			read_body 10s
 		}
 	}
 }
