@@ -140,12 +140,14 @@ test("a one-off schedule that has run leaves the card quietly, a paused recurrin
   const t = await setup();
   const id = await longCase(t);
   t.state.made = [
-    { id: "auto_status", projectId: "proj", enabled: false, nextRunAt: null, trigger: { triggerType: "once" }, name: "Напомнить завтра", createdByThreadId: "owner-chat" },
+    { id: "auto_status", projectId: "proj", enabled: false, nextRunAt: null, trigger: { triggerType: "once", runAt: 1 }, name: "Напомнить завтра", createdByThreadId: "owner-chat" },
+    { id: "auto_paused", projectId: "proj", enabled: false, nextRunAt: null, trigger: { triggerType: "once", runAt: Date.now() + 86400000 }, name: `${id}: напомнить`, createdByThreadId: "owner-chat" },
     { id: "auto_step", projectId: "proj", enabled: false, nextRunAt: null, trigger: { triggerType: "schedule" }, name: "Утренняя сводка", createdByThreadId: "owner-chat" },
   ];
+  await t.run("task-1", "set", id, "--schedule", "auto_paused");
   const closed = await t.run("task-1", "close", id);
-  assert.match(closed.stdout, /уже отработали: auto_status/); assert.match(closed.stdout, /Не убрано: auto_step/);
-  assert.deepEqual(t.state.deleted, []);
+  assert.match(closed.stdout, /уже отработали: auto_status\./); assert.match(closed.stdout, /Не убрано: auto_step/);
+  assert.deepEqual(t.state.deleted, ["proj:auto_paused"]);   // paused before its time: it could be switched on again
   assert.match((await t.run("task-1", "check")).stdout, /не убрано — auto_step \(/);
   await t.run("task-1", "set", id, "--unschedule", "auto_step");
   assert.doesNotMatch((await t.run("task-1", "check")).stdout, /не убрано/);

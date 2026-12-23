@@ -21,7 +21,7 @@ export interface Cleanup {
 const automations = z.array(z.object({
   id: z.string(), projectId: z.string().optional(), name: z.string().default(""), createdByThreadId: z.string().nullish(),
   enabled: z.boolean().optional(), nextRunAt: z.number().nullish(),
-  trigger: z.object({ triggerType: z.string() }).passthrough().nullish(),
+  trigger: z.object({ triggerType: z.string(), runAt: z.number().nullish() }).passthrough().nullish(),
   execution: z.object({ targetThreadId: z.string().nullish() }).passthrough().nullish(),
 }).passthrough());
 type Automation = z.infer<typeof automations>[number] & { projectId: string };
@@ -64,8 +64,8 @@ export async function cleanUpCase(
     if (live) for (const id of card.schedules) {
       const a = live.get(id);
       if (!a) { out.absent.push(id); continue; }
-      // Only a one-off one: a paused recurring schedule has no next run either, and can be switched on again.
-      if (a.trigger?.triggerType === "once" && a.enabled === false && !a.nextRunAt) { out.spent.push(id); continue; }
+      // Only a one-off one whose time has passed: a paused schedule has no next run either, and can be switched on again.
+      if (a.trigger?.triggerType === "once" && a.enabled === false && !a.nextRunAt && (a.trigger.runAt ?? Infinity) <= Date.now()) { out.spent.push(id); continue; }
       // A conversation moved to a new thread keeps its schedules on it, while their creator is a thread no longer its own.
       if (!await ours(a.createdByThreadId) && !await ours(a.execution?.targetThreadId)) { out.left.push({ what: id, why: "создано не этим разговором" }); continue; }
       if (!named(a.name, card.id)) { out.left.push({ what: id, why: `имя не начинается с «${card.id}:»` }); continue; }
