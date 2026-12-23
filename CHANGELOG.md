@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.55
 
 - `google-connect link --page`: a person signs the agent's Google account in and copies nothing. Google returns them to
   one public address of the platform, it passes the browser on to the agent's own server, and a one-time receiver there
@@ -22,6 +22,7 @@
   whose request. Needs the bridge with `turnPeople` (0.9.110): install the bridge first.
 - Statuses of a long task are posted by a separate small thread: a schedule on a busy working subthread lost its due
   times until the end of the turn. Tasks under 30 minutes get neither the schedule nor the thread.
+- A new installation gets Knowledge Base 0.3.x (the range was `^0.2.8`); installed ones are not touched.
 
 ## 0.4.54
 

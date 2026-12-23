@@ -109,7 +109,7 @@ tools:
     rollback: snapshot
     approval: auto
     kind: plugin
-    source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@^0.2.8
+    source: git:https://github.com/ainurminibaev/bb-personal-assistant.git@^0.3.0
     subdirectory: plugins/knowledge-base
     tag_prefix: knowledge-base/
     installs: [assistant]
