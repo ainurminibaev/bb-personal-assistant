@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.52
 
 - Updates: an installation removed from the mailbox no longer keeps its components "outside the list" in the
   summary.
