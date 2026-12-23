@@ -19,6 +19,8 @@
   Needs the Telegram bridge with places for schedules; with an older bridge naming a place is refused, and the agent
   removes the schedule and says so. How a run sends its result is described in one place: the bridge's skill and
   `bb telegram-projects send --help`. Schedules made before keep working as they did.
+- Schedules whose place the owner named: the participant who asked for one can pause it; changing, deleting, resuming
+  or running it stays with the owner, and the refusal says whom to ask. Needs the same bridge.
 - Telegram account: a reply to a selected fragment carries that fragment in history, search and `watch read`
   (`reply_quote`), signed as the original message's words. Messages without a selection are unchanged.
 - Updates: an installation removed from the mailbox no longer keeps its components "outside the list" in the
