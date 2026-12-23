@@ -1,4 +1,4 @@
-import base64, contextlib, hashlib, importlib.machinery, importlib.util, io, json, shutil, tempfile, threading, unittest, urllib.parse
+import base64, contextlib, hashlib, http.server, importlib.machinery, importlib.util, io, json, shutil, socket, tempfile, threading, time, unittest, urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -7,6 +7,7 @@ PATH = Path(__file__).resolve().parents[1] / "deploy" / "google" / "google-conne
 loader = importlib.machinery.SourceFileLoader("google_connect", str(PATH))
 spec = importlib.util.spec_from_loader("google_connect", loader)
 gc = importlib.util.module_from_spec(spec); loader.exec_module(gc)
+START = gc.start_receiver
 
 
 class GoogleConnect(unittest.TestCase):
@@ -117,7 +118,7 @@ class ReturnPage(unittest.TestCase):
         (home / ".bb").mkdir(); (home / ".bb/tool-sources.json").write_text('{"mcpServers": {"google-workspace": {}}}')
         self.settings = {"redirect": "https://platform.example.com/google/return", "label": "acme", "port": 0}
         (home / "return.json").write_text(json.dumps(self.settings))
-        self.sent, self.answer, self.scope = [], "agent@example.com", gc.SCOPES
+        self.sent, self.answer, self.scope, self.log_stop = [], "agent@example.com", gc.SCOPES, False
         real, sent = gc.urllib.request.urlopen, self.sent
 
         def google(request, timeout=0):
@@ -131,7 +132,8 @@ class ReturnPage(unittest.TestCase):
         for what in (patch.object(gc, "HOME", home), patch.object(gc, "STATE", home / ".secrets/state"),
                      patch.object(gc, "RESULT", home / ".secrets/result"), patch.object(gc, "RETURN", home / "return.json"),
                      patch.object(gc, "secret", lambda name: name.lower()), patch.object(gc.shutil, "which", lambda p: "/opt/bin/" + p),
-                     patch.object(gc.urllib.request, "urlopen", google), patch.object(gc, "start_receiver", lambda page: None)):
+                     patch.object(gc.urllib.request, "urlopen", google), patch.object(gc, "start_receiver", lambda page: None),
+                     patch.object(gc, "stop_receiver", lambda: self.sent.append("stopped") if self.log_stop else None)):
             what.start(); self.addCleanup(what.stop)
 
     def link(self, hours=1):
@@ -199,6 +201,90 @@ class ReturnPage(unittest.TestCase):
         for bad in (url + "?state=a&code=b", url + "/other"):
             with self.assertRaises(gc.urllib.error.HTTPError):
                 gc.urllib.request.urlopen(bad, timeout=5)
+
+    def test_a_slow_or_a_crowding_stranger_does_not_keep_the_person_out(self):
+        asked = self.link()
+        server = gc.receiver(0, self.home, patience=1, room=3)
+        thread = threading.Thread(target=server.serve_forever); thread.start()
+        self.addCleanup(lambda: (server.shutdown(), thread.join(5), server.server_close()))
+        port = server.server_address[1]
+        slow = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(6)]
+        self.addCleanup(lambda: [c.close() for c in slow])
+        until, alive = time.monotonic() + 4, set(slow)
+        for c in slow:
+            c.sendall(b"POST /google/return HTTP/1.1\r\nContent-Length: 500\r\n\r\n")
+        while alive and time.monotonic() < until:       # a byte at a time: one long timeout per read would never end it
+            time.sleep(0.2)
+            for c in list(alive):
+                try:
+                    c.sendall(b"x"); c.setblocking(False)
+                    if c.recv(1) == b"":
+                        alive.discard(c)
+                except BlockingIOError:
+                    c.setblocking(True)
+                except OSError:
+                    alive.discard(c)
+        self.assertEqual(alive, set())
+        self.assertEqual(self.post(f"http://127.0.0.1:{port}/google/return", state=asked["state"], code="c0de"), "Готово")
+
+    def test_the_receiver_ends_even_when_the_person_has_closed_the_page(self):
+        asked = self.link()
+        server, thread, url = self.serve()
+        with patch.object(server.RequestHandlerClass, "reply", side_effect=BrokenPipeError):
+            body = urllib.parse.urlencode({"state": asked["state"], "code": "c0de"}).encode()
+            with socket.create_connection(server.server_address, timeout=5) as c:
+                c.sendall(b"POST /google/return HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body); c.recv(1)
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(gc.status().startswith("done: "))
+
+    def test_a_saved_login_is_not_called_refused_when_the_servers_cannot_be_connected(self):
+        asked = self.link(); _, _, url = self.serve()
+        with patch.object(gc, "sheets_to_catalog", side_effect=PermissionError):
+            self.assertEqual(self.post(url, state=asked["state"], code="c0de"), "Готово")
+        self.assertRegex(gc.status(), r"^done: .*NOT connected \(PermissionError\)")
+
+    def test_a_link_for_a_person_names_the_account_and_ends_the_former_receiver_first(self):
+        for argv in (["link", "--page"], ["link", "--page", "--email"], ["link", "--email", "--page"], ["link", "--page", "--email", "agent"]):
+            with self.subTest(argv), self.assertRaisesRegex(SystemExit, "--email"):
+                gc.main(argv)
+        self.assertFalse((self.home / ".secrets/state").exists())
+        self.log_stop = True
+        with patch.object(gc, "private", lambda path, data: self.sent.append(path.name)):
+            self.link()
+        self.assertEqual(self.sent, ["stopped", "state"])
+
+    def test_waiting_is_said_only_while_the_receiver_answers(self):
+        self.link(); server, _, _ = self.serve()
+        until = gc.time.strftime("%Y-%m-%dT%H:%MZ", gc.time.gmtime(gc.time.time() + 3600))
+        gc.private(gc.RESULT, {"state": "waiting", "until": until})
+        self.settings["port"] = server.server_address[1]
+        (self.home / "return.json").write_text(json.dumps(self.settings))
+        self.assertEqual(gc.status(), f"waiting until {until}")
+        with http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler) as other:   # not ours
+            with patch.object(http.server.SimpleHTTPRequestHandler, "log_message", lambda *a: None):
+                stranger = threading.Thread(target=other.handle_request); stranger.start()
+                self.assertFalse(gc.answers(other.server_address[1])); stranger.join(5)
+        server.shutdown(); server.server_close()
+        self.assertIn("not running", gc.status())
+
+    def test_a_service_that_does_not_answer_is_not_a_link(self):
+        ran = []
+        with patch.object(gc, "start_receiver", START), patch.object(gc, "answers", lambda port: False), \
+                patch.object(gc.time, "sleep", lambda s: None), patch.object(gc.time, "monotonic", iter(range(0, 1000, 5)).__next__), \
+                patch.dict(gc.os.environ, {"HTTPS_PROXY": "http://user:pass@192.0.2.1:1"}), \
+                patch.object(gc.subprocess, "run", lambda argv, **k: ran.append(argv) or gc.subprocess.CompletedProcess(argv, 0, "", "")):
+            with self.assertRaisesRegex(SystemExit, "port taken"):
+                self.link()
+        self.assertNotIn("user:pass", str(ran))
+        self.assertIn("--setenv=HTTPS_PROXY", ran[0])
+        self.assertEqual([(self.home / ".secrets" / n).exists() for n in ("state", "result")], [False, False])
+
+    def test_a_restarted_receiver_ends_at_the_term_and_does_not_wait_for_a_spent_link(self):
+        gc.receive(self.home)                                             # no link: returns at once
+        self.link(hours=1 / 3600)
+        started = time.monotonic(); gc.receive(self.home)
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_without_settings_the_administrator_is_named(self):
         (self.home / "return.json").unlink()

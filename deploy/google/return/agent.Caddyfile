@@ -1,14 +1,36 @@
+# Checked with Caddy 2.6.2. From 2.7 on the two buffer lines are one: `request_buffers 8KB`.
+{
+	servers {
+		# for every site of this server: a client has this long to send a request, not to get an answer
+		timeouts {
+			read_header 10s
+			read_body 10s
+		}
+	}
+}
+
 agents.example.com {
 	# up only while a link of `google-connect link --page` is waiting; otherwise the page says so
-	handle /google/return {
-		reverse_proxy 127.0.0.1:8766
+	@return path /google/return
+	handle @return {
+		request_body {
+			max_size 8KB
+		}
+		# the whole request is taken here first: a slow client never holds the receiver
+		reverse_proxy 127.0.0.1:8766 {
+			buffer_requests
+			max_buffer_size 8KB
+		}
 	}
 	handle {
 		reverse_proxy 127.0.0.1:18342
 	}
 	handle_errors {
-		header Cache-Control no-store
-		header Referrer-Policy no-referrer
-		respond "Ссылка больше не действует. Попросите новую. / This link is no longer active." {err.status_code}
+		@return_failed path /google/return
+		handle @return_failed {
+			header Cache-Control no-store
+			header Referrer-Policy no-referrer
+			respond "Ссылка больше не действует. Попросите новую. / This link is no longer active." {err.status_code}
+		}
 	}
 }

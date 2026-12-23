@@ -1,16 +1,30 @@
-# http section: label of the agent (the part of `state` before the dot) → its own public address. Nothing else is accepted.
+# 1. http section -------------------------------------------------------------------------------------------------
+# label of the agent (the part of `state` before the dot) → its own public address. Nothing else is accepted.
 map $arg_state $google_return_to {
     default "";
     "~^acme\.[A-Za-z0-9_-]{43}$" https://agents.example.com;
 }
+# A request that nginx refuses before it looks for a location (headers too large, a broken Host, a client that gave up)
+# is logged by the site, not by the location below — with the whole address in it. Hence the condition on the site's log.
+map $request $google_return_log {
+    default 1;
+    "~*google/return" 0;
+}
 
-# the site of the platform's public address
-location = /google/return {
+# 2. the site of the platform's public address (its `server` with TLS) ----------------------------------------------
+access_log /var/log/nginx/access.log combined if=$google_return_log;   # instead of the site's own access_log line
+error_log /var/log/nginx/error.log error;                              # not `info`: there nginx quotes the request
+
+location ^~ /google/return {
     access_log off;
     error_log /dev/null crit;
+    # add_header here cancels the site's own ones: repeat them (Strict-Transport-Security), if there are any
     add_header Cache-Control "no-store" always;
     add_header Referrer-Policy "no-referrer" always;
     add_header X-Content-Type-Options "nosniff" always;
-    if ($google_return_to = "") { return 404; }
+    default_type text/plain;
+    # a text after 404 keeps the request away from the site's error_page, which would log it
+    if ($google_return_to = "") { return 404 "This link is not known here.\n"; }
     return 302 $google_return_to/google/return#$args;
+    # limit_req does not work next to `return` (it runs later); the answer is a fixed line and costs nothing
 }

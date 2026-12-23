@@ -15,7 +15,7 @@ GOOGLE_OAUTH_CLIENT_SECRET); values are never printed.
           google-sheets    — mcp-google-sheets 0.6.3
         then the account and the access to Drive are checked; FILE is erased.
 
-    google-connect link --page [--email ADDRESS] [--hours N] [--workspace DIR]
+    google-connect link --page --email ADDRESS [--hours N] [--workspace DIR]
         the same link for a person who copies nothing: Google returns them to the platform's public address, it sends
         the browser on to this server's own page, and the page hands the answer to a receiver that runs here until the
         login or N hours (24). They see «done» or the reason. Settings, put by the administrator (deploy/google/return):
@@ -33,12 +33,14 @@ allowed redirect URI of the client (Google Cloud → APIs & Services).
 """
 import base64
 import hashlib
+import http.client
 import http.server
 import json
 import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -54,6 +56,8 @@ REDIRECT = "http://localhost:8765/"
 RETURN = HOME / ".config" / "vallis" / "google-return.json"
 RESULT = HOME / ".secrets" / "google-connect.result"
 UNIT = "google-connect-return"
+PATH = "/google/return"
+SERVER = "return"
 SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile",
           "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/drive.file",
           "https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/documents",
@@ -90,6 +94,9 @@ def return_settings():
 
 
 def link(email=None, page=None):
+    if page:
+        return_settings()
+        stop_receiver()   # first: an answer to the former link must not spend the new one
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     asked = {"state": state, "verifier": verifier, "email": email, "redirect": REDIRECT}
     if page:
@@ -183,6 +190,25 @@ def google(url, data=None, headers=None):
     return json.load(urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers or {}), timeout=30))
 
 
+def connect_servers(folder):
+    """Who starts the two servers: the project's tool catalog when it is on, else the agent's Codex. Returns a line."""
+    config = HOME / ".codex" / "config.toml"
+    uvx, vault = shutil.which("uvx"), shutil.which("vallis-secret")
+    if not uvx or not vault:
+        return "the login is saved, but uvx or vallis-secret is not on PATH — add the servers later"
+    catalog = catalog_file(folder)
+    if catalog:
+        sheets_to_catalog(catalog, HOME, uvx)
+        return f"the tool catalog starts the servers ({catalog})."
+    text = config.read_text() if config.exists() else ""
+    if "mcp_servers.google-workspace" not in text:
+        config.parent.mkdir(exist_ok=True)
+        if config.exists():
+            shutil.copy2(config, str(config) + ".before-google")
+        config.write_text(text + codex_block(HOME, uvx, vault))
+    return f"servers in {config}. Restart BB for new conversations."
+
+
 def complete(q, folder):
     """Turn the parameters Google returned into a saved login. Returns a line about it or raises Refused."""
     try:
@@ -198,7 +224,10 @@ def complete(q, folder):
     if not q.get("code"):   # «Cancel» on Google's page: no code was given, the link still works
         raise Refused("denied", f"no permission was given ({q.get('error', 'no code')[:40]}); the same link can be opened again")
     cid, csec = secret("GOOGLE_OAUTH_CLIENT_ID"), secret("GOOGLE_OAUTH_CLIENT_SECRET")
-    STATE.unlink()   # one attempt per link: the address is spent here even if Google refuses it
+    try:
+        STATE.unlink()   # one attempt per link: the address is spent here even if Google refuses it
+    except FileNotFoundError:
+        raise Refused("link", "the link has just been used — run link again") from None
     try:
         token = google("https://oauth2.googleapis.com/token", {
             "code_verifier": asked["verifier"], "code": q["code"], "client_id": cid, "client_secret": csec,
@@ -221,28 +250,17 @@ def complete(q, folder):
     (HOME / ".secrets" / "google-sheets" / "token.json").write_text(json.dumps(sheets))
     (HOME / "logs-mcp").mkdir(exist_ok=True)
     os.umask(old)
-    config = HOME / ".codex" / "config.toml"
-    uvx, vault = shutil.which("uvx"), shutil.which("vallis-secret")
-    if not uvx or not vault:
-        return f"{email}: the login is saved, but uvx or vallis-secret is not on PATH — add the servers later"
-    text = config.read_text() if config.exists() else ""
-    catalog = catalog_file(folder)
-    if catalog:
-        sheets_to_catalog(catalog, HOME, uvx)
-    elif "mcp_servers.google-workspace" not in text:
-        config.parent.mkdir(exist_ok=True)
-        if config.exists():
-            shutil.copy2(config, str(config) + ".before-google")
-        config.write_text(text + codex_block(HOME, uvx, vault))
+    try:
+        servers = connect_servers(folder)
+    except (OSError, ValueError, KeyError, TypeError) as e:   # the login itself is good
+        servers = f"the servers are NOT connected ({type(e).__name__}) — the platform administrator connects them; no new login is needed"
     try:
         answers = google("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",
                          headers=auth).get("user", {}).get("emailAddress")
         drive = f"Drive answers for {answers}"
     except OSError as e:
         drive = f"Drive did not answer the check ({getattr(e, 'code', type(e).__name__)})"
-    return (f"{email} — {len(ws['scopes'])} scopes, {drive}; "
-            + (f"the tool catalog starts the servers ({catalog})." if catalog
-               else f"servers in {config}. Restart BB for new conversations."))
+    return f"{email} — {len(ws['scopes'])} scopes, {drive}; {servers}"
 
 
 def finish(file, folder):
@@ -258,17 +276,44 @@ def finish(file, folder):
 
 # --- the return page: the person copies nothing --------------------------------------------------------------
 
+def user_bus():
+    return dict(os.environ, XDG_RUNTIME_DIR=os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+
+
+def stop_receiver():
+    subprocess.run(["systemctl", "--user", "stop", UNIT], env=user_bus(), capture_output=True)
+
+
+def answers(port):
+    """Is it our receiver that listens there? Another program on the port does not count."""
+    ask = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        ask.request("GET", PATH)
+        got = ask.getresponse()
+        return got.status == 200 and got.getheader("Server", "").strip() == SERVER
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        ask.close()
+
+
 def start_receiver(page):
     """The receiver as a transient service of this account; it ends by itself after the login or at the term."""
-    env = [f"--setenv={k}={os.environ[k]}" for k in ("PATH", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
-                                                    "https_proxy", "http_proxy", "no_proxy") if os.environ.get(k)]
-    bus = dict(os.environ, XDG_RUNTIME_DIR=os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
-    subprocess.run(["systemctl", "--user", "stop", UNIT], env=bus, capture_output=True)
+    # names only: a proxy address may hold a password, and arguments are visible to every account of the server
+    env = [f"--setenv={k}" for k in ("PATH", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
+                                     "https_proxy", "http_proxy", "no_proxy") if os.environ.get(k)]
     private(RESULT, {"state": "waiting", "until": time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(time.time() + page["hours"] * 3600))})
     done = subprocess.run(["systemd-run", "--user", "--collect", "--quiet", f"--unit={UNIT}",
-                           f"--property=RuntimeMaxSec={int(page['hours'] * 3600) + 60}", *env,
+                           "--property=Restart=on-failure", "--property=RestartSec=2",
+                           "--property=MemoryMax=192M", "--property=TasksMax=64", *env,
                            sys.executable, os.path.abspath(__file__), "receive", str(page["folder"])],
-                          env=bus, capture_output=True, text=True)
+                          env=user_bus(), capture_output=True, text=True)
+    port, until = return_settings()[2], time.monotonic() + 10
+    while not done.returncode and not answers(port):   # systemd-run succeeds even when the port is taken
+        if time.monotonic() > until:
+            stop_receiver()
+            done.returncode, done.stderr = 1, f"nothing of ours answers on 127.0.0.1:{port} — is the port taken?"
+        time.sleep(0.2)
     if done.returncode:
         STATE.unlink(missing_ok=True)
         RESULT.unlink(missing_ok=True)
@@ -287,15 +332,19 @@ WORDS = {   # what the person sees; never an address, a name or a code
                     "All permissions must be ticked. Nothing was saved; ask for a new link."),
     "failed": ("Не получилось", "Вход не завершён, вашей ошибки нет. Попросите новую ссылку.",
                "The sign-in was not completed. Ask for a new link."),
+    "empty": ("Здесь завершается вход в Google", "Если вы уже видели «Готово», больше ничего не нужно. Иначе откройте ссылку, которую вам прислали.",
+              "If you have already seen «Done», that is all. Otherwise open the link you were sent."),
 }
 SCRIPT = """const box=document.querySelector('main'),q=location.hash.slice(1);history.replaceState(null,'',location.pathname);
 const show=w=>{box.replaceChildren(...w.map((t,i)=>{const e=document.createElement(i?'p':'h1');e.textContent=t;return e}))};
-fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:q,referrerPolicy:'no-referrer'})
+if(!q)show(EMPTY);else fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:q,referrerPolicy:'no-referrer'})
 .then(r=>r.json()).then(show).catch(()=>show(FAILED));"""
 
 
 def page_html():
-    script = SCRIPT.replace("FAILED", json.dumps(WORDS["failed"], ensure_ascii=False))
+    script = SCRIPT
+    for name in ("failed", "empty"):
+        script = script.replace(name.upper(), json.dumps(WORDS[name], ensure_ascii=False))
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     html = ("<!doctype html><html lang=ru><meta charset=utf-8><meta name=viewport content='width=device-width'>"
             "<meta name=robots content=noindex><title>Вход в Google</title><style>body{font:18px/1.5 system-ui;margin:15vh auto;"
@@ -305,13 +354,30 @@ def page_html():
                            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
-def receiver(port, folder, path="/google/return"):
+def receiver(port, folder, path=PATH, patience=10, room=24):
+    """`patience` — seconds for a whole request, not for one read; `room` — connections at a time, more are dropped."""
     html, policy = page_html()
-    once = threading.Lock()
+    once, places = threading.Lock(), threading.BoundedSemaphore(room)
 
     class Page(http.server.BaseHTTPRequestHandler):
-        timeout = 20
-        server_version, sys_version = "return", ""
+        timeout = patience
+        server_version, sys_version = SERVER, ""
+
+        def setup(self):
+            super().setup()
+            self.patience = threading.Timer(patience, self.give_up)
+            self.patience.daemon = True
+            self.patience.start()
+
+        def give_up(self):
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        def finish(self):
+            self.patience.cancel()
+            super().finish()
 
         def log_message(self, *args):   # nothing about a request is written anywhere
             pass
@@ -336,7 +402,11 @@ def receiver(port, folder, path="/google/return"):
             size = self.headers.get("Content-Length", "")
             if self.path != path or not size.isdigit() or not 0 < int(size) <= 8192:
                 return self.reply(404, b"", "text/plain")
-            q = dict(urllib.parse.parse_qsl(self.rfile.read(int(size)).decode("utf-8", "replace")))
+            body = self.rfile.read(int(size))
+            self.patience.cancel()   # the request is here; Google may take longer
+            if len(body) < int(size):
+                return
+            q = dict(urllib.parse.parse_qsl(body.decode("utf-8", "replace")))
             with once:
                 outcome, line = "done", ""
                 try:
@@ -348,18 +418,45 @@ def receiver(port, folder, path="/google/return"):
                 ours = outcome not in ("link", "denied")   # a stranger's address changes nothing here
                 if ours:
                     private(RESULT, {"state": "done" if outcome == "done" else "refused", "why": line})
-            self.reply(200, json.dumps(WORDS[outcome], ensure_ascii=False).encode(), "application/json")
-            if ours:
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+            try:
+                self.reply(200, json.dumps(WORDS[outcome], ensure_ascii=False).encode(), "application/json")
+            finally:   # also when the person has closed the page
+                if ours:
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Page)
+    class Server(http.server.ThreadingHTTPServer):
+        def process_request(self, request, address):
+            if not places.acquire(blocking=False):
+                return self.shutdown_request(request)
+            try:
+                super().process_request(request, address)
+            except Exception:
+                places.release()
+                raise
+
+        def process_request_thread(self, request, address):
+            try:
+                super().process_request_thread(request, address)
+            finally:
+                places.release()
+
+    server = Server(("127.0.0.1", port), Page)
     server.daemon_threads = False   # the last answer reaches the person before the end
     server.handle_error = lambda *a: None
     return server
 
 
 def receive(folder):
+    try:
+        left = json.loads(STATE.read_text())["expires"] - time.time()
+    except (OSError, ValueError, KeyError, TypeError):
+        left = 0
+    if left <= 0:   # spent or expired while the service was being restarted: nothing to wait for
+        return
     server = receiver(return_settings()[2], Path(folder))
+    term = threading.Timer(left, server.shutdown)
+    term.daemon = True
+    term.start()
     try:
         server.serve_forever()
     finally:
@@ -373,23 +470,34 @@ def status():
         return "no login through the page was asked for"
     if d.get("state") == "waiting":
         over = d.get("until", "") <= time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime())
-        return f"nobody signed in before {d.get('until')}: make a new link" if over else f"waiting until {d.get('until')}"
+        if over:
+            return f"nobody signed in before {d.get('until')}: make a new link"
+        if not answers(return_settings()[2]):
+            return "the receiver is not running (was the server restarted?): make a new link"
+        return f"waiting until {d.get('until')}"
     return f"{d.get('state')}: {d.get('why')}"
 
 
 def option(argv, name, default=None):
-    return argv[argv.index(name) + 1] if name in argv[:-1] else default
+    if name not in argv:
+        return default
+    value = argv[argv.index(name) + 1:][:1]
+    if not value or not value[0] or value[0].startswith("--"):
+        raise SystemExit(f"google-connect: {name} needs a value")
+    return value[0]
 
 
 def main(argv):
     if argv[:1] == ["link"]:
-        page = None
+        page, email = None, option(argv, "--email")
         if "--page" in argv:
+            if "@" not in (email or ""):   # the link goes to a person: without it any account would be taken
+                raise SystemExit("google-connect: --page needs --email, the address of the agent's own account")
             hours = float(option(argv, "--hours", "24"))
             if not 0 < hours <= 72:
                 raise SystemExit("google-connect: --hours is from 0 to 72")
             page = {"hours": hours, "folder": Path(option(argv, "--workspace", str(Path.cwd()))).resolve()}
-        link(option(argv, "--email"), page)
+        link(email, page)
         return 0
     if argv == ["status"]:
         print("google-connect: " + status())
