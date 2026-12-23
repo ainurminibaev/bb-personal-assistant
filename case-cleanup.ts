@@ -34,6 +34,19 @@ export async function closerOf(sdk: BbPluginApi["sdk"], threadId: string): Promi
 const giver = (card: Card, people: number[]) =>
   people.find(id => card.byId === String(id)) ?? people.find(id => card.chat.startsWith(`tg:${id}:`));
 
+/** The name in a card is the agent's words, the id is Telegram's: both are shown, neither is passed off as the other. */
+const inCard = (card: Card) => `${card.byId}${card.by ? ` (в карточке: ${card.by})` : ""}`;
+const INSTEAD = (card: Card) => `Работа сделана и проверена — запиши итог: case set ${card.id} --state done_unverified --note "<итог>"; закроет поручивший или владелец своим сообщением. `
+  + "Просят отменить или прекратить — спроси поручившего или владельца.";
+
+/** The case's subthread may close it, so one recorded at another person's request may not, nor may it replace the recorded one. */
+export async function recordingOfThread(sdk: BbPluginApi["sdk"], card: Card, thread: string | undefined, callerId: string | undefined): Promise<{ refusal?: string; by?: "other" }> {
+  if (!thread || !callerId || (thread === card.thread && card.threadBy !== "other")) return {};
+  if (!closingRefusal({ ...card, threadBy: null }, await closerOf(sdk, callerId), callerId)) return {};
+  if (!card.thread || thread === card.thread) return { by: "other" };
+  return { refusal: `В деле ${card.id} уже записан рабочий подтред ${card.thread}. Заменить его можно по просьбе того, кто поручил дело, или владельца; сейчас это не так или мост не ответил. Ничего не изменено.` };
+}
+
 /**
  * Closing a case removes its schedules, so a participant may have closed only a case they gave themselves; the owner —
  * any. A turn with no person's words (a subthread's outcome, a schedule) is the agent finishing its own work, and so is
@@ -41,25 +54,25 @@ const giver = (card: Card, people: number[]) =>
  * thread have none.
  */
 export function closingRefusal(card: Card, closer: Closer, threadId: string): string | null {
-  if (!/^tg:-?\d+:/.test(card.chat) || card.chatKind === "owner") return null;
+  if (!card.chat.startsWith("tg:") || card.chatKind === "owner") return null;
   const nothing = "Ничего не закрыто и не снято.";
   if (closer === "unknown") return `Мост не ответил, кто просит закрыть дело. ${nothing} Повтори команду через минуту; ответит так же — пусть о закрытии напишет поручивший или владелец.`;
-  if (closer === "subthread") return card.thread === threadId ? null
+  if (closer === "subthread") return card.thread === threadId && card.threadBy !== "other" ? null
+    : card.thread === threadId ? `Этот подтред записан в дело ${card.id} по просьбе не того, кто его поручил: закрыть дело он не может. ${nothing} ${INSTEAD(card)}`
     : `Закрыть дело ${card.id} может его рабочий подтред${card.thread ? ` ${card.thread}` : ""} или сам разговор. ${nothing}`;
   if (!closer.people.length || closer.owner || giver(card, closer.people) !== undefined) return null;
-  return (card.byId ? `Дело ${card.id} поручил ${card.by || "другой человек"}, а сейчас просит не он: закрыть его может поручивший или владелец.`
+  return (card.byId ? `Дело ${card.id} поручил участник ${inCard(card)}, а сейчас просит не он: закрыть его может поручивший или владелец.`
     : `В деле ${card.id} не записано, кто его поручил: по просьбе участника закрыть его может только владелец.`)
-    + ` ${nothing} Работа сделана и проверена — запиши итог (case set ${card.id} --state done_unverified --note "<итог>") и поручи закрытие рабочему подтреду дела. `
-    + "Просят отменить или прекратить — спроси поручившего или владельца, сам не закрывай.";
+    + ` ${nothing} ${INSTEAD(card)}`;
 }
 
 /** The closer in words, for the card's journal. */
 export function closerWords(card: Card, closer: Closer): string {
   if (closer === "subthread") return "закрыл рабочий подтред";
   if (closer === "unknown" || !closer.people.length) return "без просьбы в Telegram";
-  if (closer.owner) return "просил владелец";
-  const id = giver(card, closer.people);
-  return `просил ${card.byId === String(id) && card.by ? card.by : `участник ${id}`}`;
+  const id = giver(card, closer.people), who = closer.owner ? "владелец" : `поручивший, участник ${card.byId === String(id) ? inCard(card) : id}`;
+  // Which of several people asked cannot be known: all of them are named.
+  return closer.people.length === 1 ? `просил ${who}` : `в ходе писали участники ${closer.people.join(", ")}; среди них ${who}`;
 }
 
 const automations = z.array(z.object({

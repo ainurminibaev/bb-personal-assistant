@@ -51,6 +51,7 @@ export interface Card {
   byId?: string | null;    // who asked, by Telegram id: a person is told by the id, never by the start of a name
   message: string;         // the asking message, if known
   thread: string;          // the case's subthread
+  threadBy?: "other" | null;   // recorded in a turn of someone who may not have the case closed: neither may that subthread
   next: string;            // the next step in words
   waiting: { who?: string; what?: string; back?: string } | null;
   schedules: string[];     // BB schedules of this case; on a closed card — those its clean-up has not removed yet
@@ -68,7 +69,7 @@ export interface Card {
 const JOURNAL_KEEP = 10;
 const ARCHIVE_DAYS = 90;
 const DELIVERY_LEASE_MS = 120_000;
-const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "chatKind", "place", "by", "byId", "message", "thread",
+const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "chatKind", "place", "by", "byId", "message", "thread", "threadBy",
   "next", "waiting", "schedules", "statusThread", "promises", "places", "people", "deliver", "delivered", "delivering", "result"];
 
 const optStr = (v: unknown): string | undefined => {
@@ -245,7 +246,7 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
   });
 }
 
-export interface SetArgs { state?: string; next?: string; thread?: string; waitingWho?: string; waitingWhat?: string;
+export interface SetArgs { state?: string; next?: string; thread?: string; threadBy?: "other"; waitingWho?: string; waitingWhat?: string;
   statusThread?: string; waitingBack?: string; noWaiting?: boolean; promise?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
   space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string;
   quiet?: boolean }   // quiet: a housekeeping line of the installation itself, no trace
@@ -253,14 +254,14 @@ export interface SetArgs { state?: string; next?: string; thread?: string; waiti
 export function setCase(root: string, id: string, a: SetArgs, now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
-    const hadWaiting = c.waiting;
+    const hadWaiting = c.waiting, hadThread = c.thread;
     if (a.state) {
       if (!(STATES as readonly string[]).includes(a.state)) throw new Error(`state is one of: ${STATES.join(", ")}`);
       if (a.state === "closed") throw new Error("close a case with `case close`: it also removes its schedules");
       c.state = a.state as CaseState;
     }
     if (a.next !== undefined) c.next = a.next;
-    if (a.thread) c.thread = a.thread;
+    if (a.thread) { c.thread = a.thread; c.threadBy = a.threadBy ?? null; }
     if (a.statusThread !== undefined) c.statusThread = a.statusThread || null;
     if (a.noWaiting) {
       c.waiting = null;
@@ -308,6 +309,7 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     if (a.result !== undefined) c.result = a.result;
     c.since = now.toISOString();
     c.journal.push(`${stamp(now)} ${a.note ?? describe(a)}`);
+    if (a.thread && a.thread !== hadThread) c.journal.push(`${stamp(now)} рабочий подтред: ${a.thread}${a.threadBy ? " — записан не по просьбе поручившего, закрыть дело не может" : ""}`);
     c.journal = c.journal.slice(-JOURNAL_KEEP);
     save(root, c, now);
     // A trace only for what changes the picture of the work: a state, an answer received, a note of the agent.

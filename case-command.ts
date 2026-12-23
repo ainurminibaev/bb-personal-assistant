@@ -9,7 +9,7 @@ import {
   readIndex, recordCleanup, releaseDeliveryLease, setCase,
   type Card, type DeliveryTarget, type IndexRow,
 } from "./cases";
-import { cleanUpCase, closerOf, closerWords, closingRefusal, type Closer } from "./case-cleanup";
+import { cleanUpCase, closerOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
 import { appendTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, placeOf, readTraces, sameSpace, type PlaceKind, type Trace, type Viewer } from "./traces";
 import { taskFormat, employeeTrackers, trackerRights, type CatalogSource } from "./tracker-access";
@@ -465,8 +465,8 @@ export async function runCase(
         const asking = Number(f.one("--message") ?? replyHere);
         const author = chatCtx.kind === "person" ? { name: "", id: /^tg:(\d+):/.exec(chatCtx.key)?.[1] ?? "" }
           : ctx.threadId && Number.isSafeInteger(asking) && asking > 0 ? await authorOf(bb.sdk, ctx.threadId, asking, chatCtx.key, installation, until) : null;
-        // No message named: the one person whose words are in this turn. Several — none is guessed.
-        const now = author?.id || chatCtx.kind !== "group" || !ctx.threadId ? "unknown" : await closerOf(bb.sdk, ctx.threadId);
+        // No message and no name given: the one person whose words are in this turn. Several, or another name — none is guessed.
+        const now = author?.id || f.one("--by") || chatCtx.kind !== "group" || !ctx.threadId ? "unknown" : await closerOf(bb.sdk, ctx.threadId);
         const giver = typeof now === "object" && now.people.length === 1 ? String(now.people[0]) : undefined;
         const c = openCase(root, { title: f.one("--title") ?? "", chat, chatKind: chatCtx.kind, place: f.one("--place"),
           by: f.one("--by") || author?.name || undefined, byId: author?.id || giver, message: f.one("--message"),
@@ -476,10 +476,12 @@ export async function runCase(
         return { exitCode: 0, stdout: `${c.id}\nОткрыто дело «${c.title}».${dest} Расписание шага — с именем «${c.id}: <шаг>», затем case set ${c.id} --schedule <auto_…>.` };
       }
       case "set": {
-        const id = f.pos[0]; mine(id);
+        const id = f.pos[0]; const held = mine(id);
         const exp = explicitDeliveryFromFlags(f);
         if (exp.error) return { exitCode: 2, stderr: exp.error };
-        const c = setCase(root, id, { state: f.one("--state"), next: f.one("--next"), thread: f.one("--thread"), statusThread: f.one("--status-thread"),
+        const worker = await recordingOfThread(bb.sdk, held, f.one("--thread"), terminal ? undefined : ctx.threadId);
+        if (worker.refusal) return { exitCode: 1, stderr: worker.refusal };
+        const c = setCase(root, id, { state: f.one("--state"), next: f.one("--next"), thread: f.one("--thread"), threadBy: worker.by, statusThread: f.one("--status-thread"),
           waitingWho: f.one("--waiting-who"), waitingWhat: f.one("--waiting-what"), waitingBack: f.one("--waiting-back"),
           noWaiting: f.has("--no-waiting"), promise: f.one("--promise"), scheduleAdd: f.many("--schedule"),
           scheduleRemove: f.many("--unschedule"), space: f.one("--space"), person: f.one("--person"),

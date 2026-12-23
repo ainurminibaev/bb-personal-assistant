@@ -178,7 +178,7 @@ test("a participant can have closed only a case they gave, in their own chat; wh
     t.state.author = author;
     const r = await t.run("group", "close", annas, "--result", "готово");
     assert.equal(r.exitCode, 1);
-    assert.match(r.stderr, author?.people ? /поручил Анна, а сейчас просит не он.*спроси поручившего/ : /Мост не ответил/);
+    assert.match(r.stderr, author?.people ? /поручил участник 501 \(в карточке: Анна\), а сейчас просит не он.*спроси поручившего/ : /Мост не ответил/);
   }
   // A subthread started at that participant's request is not the case's own.
   t.threads["other-task"] = { id: "other-task", title: "закрой", parentThreadId: "group" };
@@ -191,7 +191,7 @@ test("a participant can have closed only a case they gave, in their own chat; wh
   t.state.author = turn(502, 501);
   assert.equal((await t.run("group", "close", annas, "--result", "готово")).exitCode, 0);
   assert.deepEqual(t.state.deleted, ["proj:auto_501"]);
-  assert.match(cardOf(t.root, annas), /закрыто \(просил Анна\): готово\n.*убрано при закрытии \(просил Анна\): auto_501 «c-.*: статус»/);
+  assert.match(cardOf(t.root, annas), /закрыто \(в ходе писали участники 502, 501; среди них поручивший, участник 501 \(в карточке: Анна\)\): готово\n.*убрано при закрытии \(в ходе писали [^\n]*\): auto_501 «c-.*: статус»/);
   // A case with no recorded giver: not by a participant's word; the owner closes it.
   t.state.author = turn();
   const unknown = await make(null);
@@ -209,6 +209,30 @@ test("a participant can have closed only a case they gave, in their own chat; wh
   t.state.author = turn(502);
   assert.equal((await t.run("group-task", "close", worked)).exitCode, 0);
   assert.match(cardOf(t.root, worked), /закрыто \(закрыл рабочий подтред\)/);
+  // Another participant cannot get round the refusal by naming a new working subthread, nor is one advised.
+  const kept = await make("505");
+  t.state.author = turn(502);
+  const refused = (await t.run("group", "close", kept)).stderr;
+  assert.match(refused, /done_unverified/); assert.doesNotMatch(refused, /подтред/);
+  assert.match((await t.run("group", "set", kept, "--thread", "other-task")).stderr, /уже записан рабочий подтред group-task/);
+  assert.match(cardOf(t.root, kept), /thread: "group-task"/);
+  assert.equal((await t.run("group", "set", kept, "--thread", "group-task", "--note", "дальше")).exitCode, 0, "the same one is no change");
+  t.state.author = turn(505);
+  assert.equal((await t.run("group", "set", kept, "--thread", "other-task")).exitCode, 0, "the one who gave the case may");
+  // The first subthread of a case recorded at another person's request works on it, but does not close it.
+  t.state.author = turn(501);
+  const bare = (await t.run("group", "open", "--title", "Без подтреда")).stdout.split("\n")[0];
+  t.state.author = turn(502);
+  assert.equal((await t.run("group", "set", bare, "--thread", "group-task", "--note", "взял")).exitCode, 0);
+  assert.match(cardOf(t.root, bare), /рабочий подтред: group-task — записан не по просьбе поручившего/);
+  assert.match((await t.run("group-task", "close", bare)).stderr, /закрыть дело он не может/);
+  t.state.author = turn(501);
+  assert.equal((await t.run("group", "set", bare, "--thread", "group-task")).exitCode, 0);
+  assert.equal((await t.run("group-task", "close", bare)).exitCode, 0, "confirmed by the one who gave it");
+  // A name that the agent wrote is not joined to the id of whoever spoke.
+  t.state.author = turn(502);
+  const named = (await t.run("group", "open", "--title", "С именем", "--by", "Анна")).stdout.split("\n")[0];
+  assert.doesNotMatch(cardOf(t.root, named), /byId: "502"/);
   // Opened without naming a message: the one person of the turn gave it.
   const fromTurn = (await t.run("group", "open", "--title", "Без номера")).stdout.split("\n")[0];
   assert.match(cardOf(t.root, fromTurn), /byId: "502"/);
