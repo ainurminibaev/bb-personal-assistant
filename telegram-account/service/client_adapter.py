@@ -66,6 +66,17 @@ class TgQrLoginHandle:
     wait: Callable[[float], Awaitable[TgUser]]
 
 
+# How many messages of a private chat or a topic are looked through for the account's own ones: ten requests to Telegram.
+OWN_LOOK_THROUGH = 1000
+
+
+class History(list):
+    """Messages of a chat, new to old. `complete` is False when own messages were sought and older ones were left unseen:
+    then a missing message does not mean that there is none."""
+
+    complete = True
+
+
 class PasswordNeededError(Exception):
     """Raised when Telegram account requires a 2FA cloud password."""
 
@@ -422,19 +433,34 @@ class TelethonAdapter:
             kwargs["min_id"] = after_id
         if before_id:
             kwargs["offset_id"] = before_id
-        if from_me:
+        # Telegram filters by sender only in a whole group or channel. In a private chat and in a topic the library takes
+        # `limit` messages of everybody and drops the others' afterwards: with the other person's message last, "my last
+        # one" came back empty. There the messages are looked through here, and `limit` counts the account's own ones.
+        look_through = from_me and ids is None and (chat_id > 0 or topic_id is not None)
+        if look_through:
+            kwargs["limit"] = OWN_LOOK_THROUGH
+        elif from_me:
             kwargs["from_user"] = "me"
         since_dt = dt.datetime.fromisoformat(since_iso) if since_iso else None
         until_dt = dt.datetime.fromisoformat(until_iso) if until_iso else None
         if until_dt:
             kwargs["offset_date"] = until_dt
-        out: list[TgMessage] = []
+        out = History()
+        seen = 0
         async for msg in self._client.iter_messages(entity, **kwargs):
+            seen += 1
             if msg is None:
                 continue
             if since_dt and msg.date and msg.date < since_dt:
                 break
+            if look_through and not getattr(msg, "out", False):
+                continue
             out.append(_to_tg_message(msg, chat_id, entity, topic_id))
+            if look_through and len(out) >= limit:
+                break
+        else:
+            # The look-through ended at its own bound, not at the start of the chat or of the period.
+            out.complete = not (look_through and seen >= OWN_LOOK_THROUGH)
         return out
 
     async def download_media(self, chat_id: int, message_id: int, dest_path: Path, max_size_bytes: int) -> Path:

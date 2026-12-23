@@ -349,6 +349,8 @@ class ReadOperations:
             "chat_id": chat_id,
             "chat_title": rec.get_chat_permissions(chat_id).title,
             "messages": [_serialize_message(m, rec.telegram_user_id) for m in msgs],
+            # Own messages only: False — not all were looked through, an empty list is «не знаю», not «не писал».
+            **({"complete": getattr(msgs, "complete", True)} if extra.get("from_me") else {}),
         }
 
     async def search_messages(self, caller: TrustedCaller, params: dict[str, Any]) -> dict[str, Any]:

@@ -203,7 +203,7 @@ export function registerTelegramIntegrationTools(
       ids: z.array(z.number().int().positive()).max(100).optional(),
       after_id: z.number().int().min(0).optional().describe("read_history: only messages newer than this id"),
       before_id: z.number().int().positive().optional().describe("read_history: only messages older than this id (paging back)"),
-      from_me: z.boolean().optional().describe("read_history: only the account's own messages (how the owner writes here)"),
+      from_me: z.boolean().optional().describe("read_history: only the account's own messages (how the owner writes here); `limit` counts them. `complete: false` in the answer — older ones were not looked through: nothing found is not «did not write»"),
     }),
     async execute(args, ctx) {
       const caller = await requireCaller(bridge.resolveCaller, ctx.threadId);

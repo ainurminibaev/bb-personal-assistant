@@ -248,6 +248,8 @@ class InstallationScriptsThroughTheServiceTest(unittest.TestCase):
             self.assertEqual(sorted(m["id"] for m in newer["result"]["messages"]), [2, 3])
             mine = await call("read_history", {"chat_id": FRIEND_CHAT, "from_me": True})
             self.assertEqual([(m["text"], m["own"]) for m in mine["result"]["messages"]], [("mine", True)])
+            self.assertIs(mine["result"]["complete"], True)
+            self.assertNotIn("complete", newer["result"])
             sent = await call("execute_write", {"chat_id": FRIEND_CHAT, "text": "ok", "no_preview": True})
             self.assertTrue(sent["ok"], sent)
             album = await call("execute_write", {"chat_id": FRIEND_CHAT, "text": "photos", "attachments": [
