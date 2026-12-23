@@ -524,7 +524,7 @@ export async function runCase(
 
         // Atomically acquire an in-flight lease and validate closed / delivered / uncertain guards under withLock.
         const before = readCard(root, id);
-        const term = before.delivered && !f.has("--force") ? await termOf(bb.sdk, before) : undefined;
+        const term = before.delivered && !f.has("--force") ? await termOf(bb.sdk, before, ctx.threadId) : undefined;
         const acquired = acquireDeliveryLease(root, id, { force: f.has("--force"), byThread: ctx.threadId, term });
         if (!acquired.ok) return { exitCode: 1, stderr: acquired.message };
 

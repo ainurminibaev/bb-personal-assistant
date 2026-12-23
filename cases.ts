@@ -24,6 +24,7 @@ export interface DeliveryTarget {
 
 export interface DeliveryRecord {
   at: string;              // ISO timestamp of confirmed (or uncertain) delivery
+  started?: string;        // when the sending began: a term that came due meanwhile is a later one
   messageId?: number;      // Telegram messageId returned by the bridge
   target: string;          // human-readable destination
   byThread?: string;       // BB threadId that ran the delivery
@@ -352,7 +353,7 @@ export function acquireDeliveryLease(
       return { ok: false as const, code: "no_delivery_target", message: `no_delivery_target: у дела ${c.id} не задан адрес ответа. Задай его через case set ${c.id} --deliver-chat … [--deliver-topic …] или --deliver-person …` };
     }
     // Once per term of the case's schedule: what was sent before the last term belongs to an earlier one.
-    const term = opts.term, earlier = term?.last != null && term.last > new Date(c.delivered?.at ?? NaN).getTime();
+    const term = opts.term, earlier = term?.last != null && term.last > new Date(c.delivered?.started ?? c.delivered?.at ?? NaN).getTime();
     if (c.delivered && !opts.force && !earlier) {
       const when = `${c.delivered.at}${typeof c.delivered.messageId === "number" ? `, msg ${c.delivered.messageId}` : ""}`;
       const next = term?.unknown ? ` Срок расписания узнать не удалось (${term.unknown}): если это итог нового срока, повтори ту же команду через минуту.`
@@ -398,7 +399,7 @@ export function releaseDeliveryLease(root: string, id: string, nonce: string, no
 export function recordDelivery(root: string, id: string, rec: DeliveryRecord, now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
-    c.delivered = rec;
+    c.delivered = { ...rec, ...(c.delivering ? { started: c.delivering.at } : {}) };
     c.delivering = null;
     if (rec.uncertain) {
       if (c.state !== "closed") c.state = "undelivered";

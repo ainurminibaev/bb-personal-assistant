@@ -712,9 +712,9 @@ else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
   const prevPath = process.env.PATH, prevCli = process.env.BB_CLI;
   process.env.PATH = `${binDir}:${prevPath}`; process.env.BB_CLI = join(binDir, "bb");
   try {
-    const conversations = { group: { kind: "group", chatId: -100555, topicId: 7 } }, DAY = 86_400_000, term = Date.now() - 60_000;
+    const chat = { kind: "group", chatId: -100555, topicId: 7 }, conversations = { group: chat, "group-task": chat }, DAY = 86_400_000, term = Math.floor(Date.now() / 60_000 - 5) * 60_000;
     const daily = { id: "auto_daily", name: "Просрочки", enabled: true, nextRunAt: term + DAY, trigger: { triggerType: "schedule" } };
-    const ran = (scheduledFor, more = {}) => ({ status: "succeeded", trigger: "schedule", scheduledFor, ...more });
+    const ran = (scheduledFor, more = {}) => ({ status: "succeeded", trigger: "schedule", threadId: "group", scheduledFor, ...more });
     let h = await setup({ conversations }); h.state.made = [daily];
     const id = (await h.run("group", "open", "--title", "Просрочки", "--message", "5", "--schedule", "auto_daily")).stdout.split("\n")[0].trim();
     const card = async () => JSON.parse((await h.run("group", "show", id)).stdout);
@@ -724,11 +724,11 @@ else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
     h.state.runs = { auto_daily: [ran(term - DAY)] };
     assert.equal((await deliver("вчера")).exitCode, 0);
     const file = join(h.root, "local", "cases", `${id}.md`), yesterday = new Date(term - DAY + 60_000).toISOString();
-    const backdate = () => writeFileSync(file, readFileSync(file, "utf8").replace(/("at":\s*")[^"]+/, `$1${yesterday}`));
+    const backdate = (to = yesterday) => writeFileSync(file, readFileSync(file, "utf8").replace(/("(?:at|started)":\s*")[^"]+/g, `$1${to}`));
     backdate(); assert.equal((await card()).delivered.at, yesterday);
 
-    // The next day before the term, and after a run by hand or a skipped one: still yesterday's result.
-    for (const more of [[], [ran(term, { trigger: "manual" })], [ran(term, { status: "skipped" })]]) {
+    // The next day before the term; a run by hand, a skipped one, a run in another thread: still yesterday's result.
+    for (const more of [[], [ran(term, { trigger: "manual" })], [ran(term, { status: "skipped" })], [ran(term, { threadId: "plain" })]]) {
       h.state.runs = { auto_daily: [...more, ran(term - DAY)] };
       const again = await deliver("ещё раз"); assert.equal(again.exitCode, 1); assert.match(again.stderr, /already_delivered/);
       assert.doesNotMatch(again.stderr, /--force/, "the refusal does not teach to go around it");
@@ -747,6 +747,16 @@ else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
     assert.match((await deliver("сегодня")).stderr, /already_delivered/);
     assert.deepEqual(sentTexts(), ["вчера", "сегодня"]);
 
+    // The turn broke after the sending: BB's quick repeat is the same term.
+    h.state.runs.auto_daily = [ran(Date.now() + 30_123, { status: "running" }), ran(term, { status: "failed" }), ran(term - DAY)];
+    assert.match((await deliver("сегодня")).stderr, /already_delivered/);
+    // Twice a day: the second term of the same day is a new one; a working subthread delivers it as well.
+    h.state.runs.auto_daily = [ran(term), ran(term - 8 * 3_600_000)]; backdate(new Date(term - 8 * 3_600_000 + 60_000).toISOString());
+    await h.run("group", "set", id, "--waiting-who", "Пётр", "--waiting-what", "ответ");
+    assert.equal((await h.run("group-task", "deliver", id, "--text", "вечер")).exitCode, 0);
+    assert.equal((await card()).state, "waiting", "delivering does not end the waiting");
+    await h.run("group", "set", id, "--no-waiting"); h.state.runs = runs;
+
     // Unclear whether it arrived: not repeated in its term, the next term goes out and says to look.
     backdate(); writeFileSync(mode, "unknown");
     assert.equal((await deliver("неясно")).exitCode, 1);
@@ -754,7 +764,13 @@ else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
     backdate(); writeFileSync(mode, "ok");
     const next = await deliver("новый срок"); assert.equal(next.exitCode, 0, next.stderr); assert.match(next.stdout, /не подтверждена/);
     assert.equal((await card()).state, "open");
-    assert.deepEqual(sentTexts(), ["вчера", "сегодня", "неясно", "новый срок"]);
+    // A long task: its statuses run in a small thread of their own, a one-off step in the conversation. Neither opens the result again.
+    const at = Math.floor(Date.now() / 60_000 + 1) * 60_000;
+    h.state.made = [{ ...daily, id: "auto_status" }, { ...daily, id: "auto_step", trigger: { triggerType: "once" } }];
+    await h.run("group", "set", id, "--schedule", "auto_status", "--schedule", "auto_step");
+    h.state.runs = { auto_status: [ran(at, { threadId: "group-task" })], auto_step: [ran(at)] };
+    assert.match((await deliver("итог ещё раз")).stderr, /already_delivered/);
+    assert.deepEqual(sentTexts(), ["вчера", "сегодня", "вечер", "неясно", "новый срок"]);
   } finally {
     process.env.PATH = prevPath;
     if (prevCli === undefined) delete process.env.BB_CLI; else process.env.BB_CLI = prevCli;
