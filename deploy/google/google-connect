@@ -141,6 +141,9 @@ def main(argv):
     if argv[:1] == ["finish"] and len(argv) == 2:
         finish(argv[1])
         return 0
+    if argv in (["--help"], ["-h"]):
+        print(__doc__)
+        return 0
     print(__doc__, file=sys.stderr)
     return 2
 

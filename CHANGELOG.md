@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Agents ask for a platform connection the right way: the request goes to the platform's curator with the exact action
+  from the tools list; «Yes / No» buttons are only for what the agent itself can do after «Yes». A module answered
+  «no» or «later» now says who turns it on.
+- Google: a login of a published application has no term — the outdated 7-day count is gone from the tools list and the
+  skill (`max_age_days` stays available for an application in testing mode). `google-connect` answers `--help`, and
+  the installer no longer reports a working copy as an error.
+
 ## 0.4.52
 
 - Updates: an installation removed from the mailbox no longer keeps its components "outside the list" in the

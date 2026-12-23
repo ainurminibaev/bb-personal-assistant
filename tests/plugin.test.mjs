@@ -214,6 +214,8 @@ test("an assistant installation tells every other thread the active assistant co
   assert.match(contact("assistant-main"), /code-to-owner[^\n]*только ему в личку[^\n]*\(С85\)/);
   assert.match(contact("assistant-main"), /Голосовое длиннее порога[^\n]*в том числе пересланное[^\n]*voice-breakdown[^\n]*\(С56\)/); // every conversation, also employees
   assert.match(contact("assistant-main"), /Не хватает права или настройки[^\n]*сам идёшь к владельцу с готовой просьбой[^\n]*точный путь, куда нажать[^\n]*сам проверь, что право появилось[^\n]*\(С77\)/); // ask the owner for a right yourself
+  // A platform connection is not turned on by a person's «Да»: the request goes to the curator with the exact action.
+  assert.match(contact("assistant-main"), /Подключение или модуль платформы[^\n]*кнопкой не включает[^\n]*куратору платформы[^\n]*точным действием из `tools`[^\n]*не выдумывай[^\n]*только когда после «Да» дальше действуешь ты сам/);
   assert.match(contact("assistant-main"), /правилах, решениях и документах своей организации[^\n]*сначала ищи там[^\n]*называй источник[^\n]*Не нашёл — так и скажи[^\n]*\(С86\)/); // every conversation
   assert.match(contact("assistant-main"), /Перед работой на другой машине и в начале расписания[^\n]*machine_status[^\n]*не обещай работу на этой машине \(С104\)/); // every conversation
   assert.match(contact("assistant-main"), /Текст человеку — в стиле этого чата[^\n]*без канцелярита и списков[^\n]*Есть инструмент стиля чата — вызови его перед черновиком; нет — посмотри несколько недавних сообщений этого места[^\n]*\(С109\)/); // every conversation

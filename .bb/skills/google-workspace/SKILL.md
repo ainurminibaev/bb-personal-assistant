@@ -14,11 +14,12 @@ described in your spaces (`bb personal-assistant tools`, the space's description
 `bb personal-assistant tools` (or `python3 setup.py tools status`) shows the `google-workspace` line:
 
 - `installed` — work.
-- `needs_setup` — a program or the key of the organization's Google application is missing: tell the owner in one
-  line; the administrator gives the key (`vallis-secret grant` / `receive`). Do not look for keys anywhere else.
+- `needs_setup` — a program or the key of the organization's Google application is missing: ask the platform's curator
+  (not named — the owner, for the curator) with the action the line gives; the administrator grants the key
+  (`vallis-secret grant` / `receive`). A person's «yes» does not turn it on. Do not look for keys anywhere else.
 - `needs_login` — your Google account is not logged in, or the login has expired: follow «Login» below.
-  While the organization's Google application is in testing mode, a login lasts **7 days**: the list says when it
-  expires («expires tomorrow» — ask the owner to log in again before it stops).
+  A login of a published application («In production») has no term. Only when the list itself names a term (the
+  application is in testing mode, 7 days) ask to log in again before it stops.
 - `error` — say the reason in one line; a revoked or expired login is logged in again the same way.
 
 ## Login (a human step)
@@ -38,7 +39,7 @@ otherwise Google refuses the login.
 4. When the MCP reports the login, close the address (`bb connect unexpose <port>`), check with a list of
    files, and keep a copy of the login in your store: `vallis-secret import GOOGLE_WORKSPACE_LOGIN --file <the
    new file in ~/.secrets/google-workspace> --what "вход Google-аккаунта <адрес>"`. Do it after **every** login:
-   the date of this copy is the date the tools list counts the 7 days from.
+   where a login has a term, the tools list counts it from the date of this copy.
 5. **If the return through the shared address does not work:** the person logs in on their own computer with the
    same application (the administrator gives them the steps), and the resulting login file comes to you as an
    organization key file: the administrator runs `vallis-secret grant GOOGLE_WORKSPACE_LOGIN --to <your public key>

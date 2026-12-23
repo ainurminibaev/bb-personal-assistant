@@ -707,9 +707,14 @@ class McpProcess(unittest.TestCase):
         self.assertEqual(row["state"], "needs_login")
         (folder / "agent@example.com.json").write_text("{}")
         row = tools.tool_state("google-workspace", self.tool, (True, "organization", ""), account, {}, self.home, {})
-        self.assertEqual(row["state"], "installed")
-        self.assertIn("date is unknown", row["reason"])
+        self.assertEqual((row["state"], row["reason"]), ("installed", ""))
+        off = tools.tool_state("google-workspace", self.tool, (False, "employee", "answered no in modules"), account, {}, self.home, {})
+        self.assertIn("administrator turns it on: google-workspace", off["action"])
+        other = tools.tool_state("google-workspace", self.tool, (False, "platform", "not for this kind of installation"), account, {}, self.home, {})
+        self.assertEqual(other["action"], "")
         import datetime
+        self.assertNotIn("max_age_days", self.tool["login"])   # a published application: a login has no term
+        self.tool = dict(self.tool, login=dict(self.tool["login"], max_age_days=7))   # in testing mode it has
         for age, state, part in ((2, "installed", "5 more day"), (6, "installed", "expires tomorrow"),
                                  (7, "needs_login", "testing mode")):
             day = (datetime.date.today() - datetime.timedelta(days=age)).isoformat()
