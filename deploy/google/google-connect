@@ -16,7 +16,8 @@ GOOGLE_OAUTH_CLIENT_SECRET); values are never printed.
 
 The address of that page is useless to anyone else: Google exchanges its code only with the app's secret (from the
 store) and the one-time key of this very link (PKCE, kept in the agent's folder). The first `finish` spends both the
-code and the link. A login of another account than --email, or without all the permissions, is refused and revoked.
+code and the link. A login of another account than --email, or without all the permissions, is refused: nothing is
+saved, and nothing is revoked — Google takes back the account's whole access to the app, and the app is shared.
 
 If the app is in testing mode, the agent's address must be in its test users, and http://localhost:8765/ must be an
 allowed redirect URI of the client (Google Cloud → APIs & Services).
@@ -102,7 +103,9 @@ startup_timeout_sec = 120
 def refusal(token, email, wanted):
     """Why this login must not be kept, or None."""
     if wanted and (email or "").lower() != wanted.lower():
-        return f"signed in as {email}, not as {wanted}"
+        return (f"signed in as {email}, not as {wanted}. If {email} is a person's account, its owner can remove the app at "
+                "https://myaccount.google.com/connections; if it is another agent's account, leave it: that ends the "
+                "agent's own login")
     lacking = [s.rsplit("/", 1)[1] for s in SCOPES
                if s.endswith(("/drive", "/documents", "/spreadsheets")) and s not in token.get("scope", "").split()]
     return f"not all permissions were ticked: {', '.join(lacking)}" if lacking else None
@@ -141,11 +144,7 @@ def finish(file):
         "https://www.googleapis.com/oauth2/v3/userinfo", headers=auth), timeout=30)).get("email")
     problem = refusal(token, email, asked.get("email"))
     if problem:
-        try:
-            urllib.request.urlopen(urllib.request.Request("https://oauth2.googleapis.com/revoke", data=urllib.parse.urlencode(
-                {"token": token.get("refresh_token") or token["access_token"]}).encode()), timeout=30)
-        except OSError:
-            problem += " (Google did not confirm the revocation: remove the app in the account's settings)"
+        # Not revoked here: a revocation ends every login of this account to the shared app, another agent's too.
         raise SystemExit(f"google-connect: {problem} — nothing is saved; run link again")
     ws, sheets = token_files(token, cid, csec)
     old = os.umask(0o077)

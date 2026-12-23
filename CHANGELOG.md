@@ -9,7 +9,7 @@
   skill (`max_age_days` stays available for an application in testing mode). `google-connect` answers `--help`, and
   the installer no longer reports a working copy as an error.
 - `google-connect`: the returned address works once and only with the one-time key of its own link (PKCE); a login of
-  another account or without all the permissions is refused and revoked; with the tool catalog on, nothing is added to
+  another account or without all the permissions is refused and not saved; with the tool catalog on, nothing is added to
   Codex settings.
 
 ## 0.4.52

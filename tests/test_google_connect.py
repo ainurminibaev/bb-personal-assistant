@@ -73,13 +73,16 @@ class GoogleConnect(unittest.TestCase):
         self.assertIn("mcp_servers.google-workspace", (home / ".codex/config.toml").read_text())
 
     def test_a_foreign_address_account_or_partial_consent_leaves_nothing(self):
-        for case, words, revoked in (({"state": "other"}, "state differs", False),
-                                     ({"answer": "someone@example.com"}, "signed in as someone@example.com", True),
-                                     ({"scope": [s for s in gc.SCOPES if not s.endswith("/documents")]}, "ticked: documents", True)):
+        for case, words in (({"state": "other"}, "state differs"),
+                            ({"answer": "someone@example.com"}, "signed in as someone@example.com"),
+                            ({"scope": [s for s in gc.SCOPES if not s.endswith("/documents")]}, "ticked: documents")):
             with self.subTest(case=case):
                 results, _, sent, home = self.login(**case)
                 self.assertIn(words, results[0])
-                self.assertEqual(any(url.endswith("/revoke") for url, _ in sent), revoked)
+                # A revocation would end the account's other logins to the shared app (another agent's working one).
+                self.assertFalse([url for url, _ in sent if "revoke" in url])
+                self.assertEqual("myaccount.google.com/connections" in results[0], "answer" in case)
+                self.assertNotIn("c0de", results[0])
                 self.assertFalse((home / ".secrets/google-workspace").exists())
 
 
