@@ -1,12 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- `case deliver` counts a duplicate within one term of the case's schedule: a daily report goes out every day without
-  `--force`, a turn repeated within its term is still refused, after a restart too. The term is BB's own record of the run;
-  a run by hand, a status of a long task and BB's quick repeat after a failure are not a new one. The refusals no longer advise `--force`, except when a sent message is known not to
-  have arrived.
-
 ## 0.4.55
 
 - `google-connect link --page`: a person signs the agent's Google account in and copies nothing. Google returns them to
@@ -31,6 +24,10 @@
 - Statuses of a long task are posted by a separate small thread: a schedule on a busy working subthread lost its due
   times until the end of the turn. Tasks under 30 minutes get neither the schedule nor the thread.
 - A new installation gets Knowledge Base 0.3.x (the range was `^0.2.8`); installed ones are not touched.
+- `case deliver` counts a duplicate within one term of the case's schedule: a daily report goes out every day without
+  `--force`, a turn repeated within its term is still refused, after a restart too. The term is BB's own record of the run;
+  a run by hand, a status of a long task and BB's quick repeat after a failure are not a new one. The refusals no longer advise `--force`, except when a sent message is known not to
+  have arrived.
 
 ## 0.4.54
 
