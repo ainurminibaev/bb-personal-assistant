@@ -22,6 +22,20 @@ described in your spaces (`bb personal-assistant tools`, the space's description
   application is in testing mode, 7 days) ask to log in again before it stops.
 - `error` — say the reason in one line; a revoked or expired login is logged in again the same way.
 
+## A file someone gave you
+
+- **There is a link — open the file by the ID in it** (`…/d/<ID>/…` or `?id=<ID>`): `read_sheet_values`,
+  `get_doc_content`, `get_drive_file_content`. Do not look for it with search first: a file open to «всем, у кого есть
+  ссылка» is not in the search or in the lists. An empty list does not mean «нет доступа».
+- **«Нет доступа» — only after Google refused to open that ID** (403, or 404 «not found»: it answers so for a closed file
+  too). Say in the same message what to do: «Откройте доступ адресу <your address>, роль „Редактор“». Then open it by the ID again.
+- **Anyone with the link can edit it** (`get_drive_shareable_link` shows the access) — tell the file's owner about it once.
+  Do not change the access yourself.
+- **Your Google is not connected, but there is a link** — read it without a login first:
+  `curl -sL -o <file> -w '%{http_code} %{url_effective}' 'https://docs.google.com/spreadsheets/d/<ID>/export?format=csv&gid=<gid>'`
+  (a document — `/document/d/<ID>/export?format=txt`). 200 and not accounts.google.com — the file is open by link: use it and
+  say that this way you can only read, not edit. Otherwise it is closed to you: ask for the connection as in «State».
+
 ## Login (a human step)
 
 Never log in on your own and never use a person's Google account. While the application is in testing mode,

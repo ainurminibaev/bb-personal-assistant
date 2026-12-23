@@ -7,6 +7,8 @@
   finishes the login. Off until the administrator sets it up — `deploy/google/return`.
 - The google-workspace skill leads a sign-in through that page only: one link, nothing to copy, honest words about
   Google's warning, no second question to an owner who has said yes.
+- The same skill: a file given by a link is opened by its ID — files open to «anyone with the link» are not in the search, and
+  «no access» is said only after Google refused that ID, with what to do. Without a login such a file is read by its export.
 - The owner's answer holds in all conversations of the agent: it is not asked again, and it goes word for word, with
   what the owner added later, to the conversation where the work is. A step that waits for a person is «Жду», not a failure.
 
