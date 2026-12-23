@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.53
 
 - Agents ask for a platform connection the right way: the request goes to the platform's curator with the exact action
   from the tools list; «Yes / No» buttons are only for what the agent itself can do after «Yes». A module answered
