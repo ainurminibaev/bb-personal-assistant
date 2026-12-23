@@ -430,6 +430,14 @@ test("all .bb/skills/*/SKILL.md files have valid YAML frontmatter without unquot
   }
 });
 
+test("С147: the rule names the place of a schedule and points at the bridge for how a result goes", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const rule = (await readFile(new URL("../server.ts", import.meta.url), "utf8")).split("\n").find(l => l.includes("Создал расписание"));
+  assert.match(rule, /bind-schedule --automation <ID> --here/);
+  assert.match(rule, /send --help/);
+  assert.doesNotMatch(rule, /командой/, "sending by command is an ordinary tool in a scheduled run too");
+});
+
 test("0.4.14 step 1 mycelium: turn rules and task-tracking skill instruct saving delivery address and using case deliver", async () => {
   const { readFileSync } = await import("node:fs");
   const skill = readFileSync(new URL("../.bb/skills/task-tracking/SKILL.md", import.meta.url), "utf8");
