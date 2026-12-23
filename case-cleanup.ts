@@ -42,9 +42,12 @@ const INSTEAD = (card: Card) => `Работа сделана и проверен
 /** The case's subthread may close it, so one recorded at another person's request may not, nor may it replace the recorded one. */
 export async function recordingOfThread(sdk: BbPluginApi["sdk"], card: Card, thread: string | undefined, callerId: string | undefined): Promise<{ refusal?: string; by?: "other" }> {
   if (!thread || !callerId || (thread === card.thread && card.threadBy !== "other")) return {};
-  if (!closingRefusal({ ...card, threadBy: null }, await closerOf(sdk, callerId), callerId)) return {};
-  if (!card.thread || thread === card.thread) return { by: "other" };
-  return { refusal: `В деле ${card.id} уже записан рабочий подтред ${card.thread}. Заменить его можно по просьбе того, кто поручил дело, или владельца; сейчас это не так или мост не ответил. Ничего не изменено.` };
+  const closer = await closerOf(sdk, callerId);
+  if (!closingRefusal(card, closer, callerId)) return {};
+  // A case opened by its schedule names the conversation itself: no working subthread yet.
+  const none = !card.thread || (card.thread === callerId && closer !== "subthread");
+  if (none || thread === card.thread) return { by: "other" };
+  return { refusal: `В деле ${card.id} уже записан рабочий подтред ${card.thread}. Заменить его можно по просьбе того, кто поручил дело, или владельца; сейчас просит не он, или узнать это не удалось. Ничего не изменено.` };
 }
 
 /**
@@ -56,7 +59,7 @@ export async function recordingOfThread(sdk: BbPluginApi["sdk"], card: Card, thr
 export function closingRefusal(card: Card, closer: Closer, threadId: string): string | null {
   if (!card.chat.startsWith("tg:") || card.chatKind === "owner") return null;
   const nothing = "Ничего не закрыто и не снято.";
-  if (closer === "unknown") return `Мост не ответил, кто просит закрыть дело. ${nothing} Повтори команду через минуту; ответит так же — пусть о закрытии напишет поручивший или владелец.`;
+  if (closer === "unknown") return `Не удалось узнать у моста, кто просит закрыть дело. ${nothing} Повтори команду через минуту; ответит так же — пусть о закрытии напишет поручивший или владелец.`;
   if (closer === "subthread") return card.thread === threadId && card.threadBy !== "other" ? null
     : card.thread === threadId ? `Этот подтред записан в дело ${card.id} по просьбе не того, кто его поручил: закрыть дело он не может. ${nothing} ${INSTEAD(card)}`
     : `Закрыть дело ${card.id} может его рабочий подтред${card.thread ? ` ${card.thread}` : ""} или сам разговор. ${nothing}`;

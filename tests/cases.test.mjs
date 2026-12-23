@@ -178,7 +178,7 @@ test("a participant can have closed only a case they gave, in their own chat; wh
     t.state.author = author;
     const r = await t.run("group", "close", annas, "--result", "готово");
     assert.equal(r.exitCode, 1);
-    assert.match(r.stderr, author?.people ? /поручил участник 501 \(в карточке: Анна\), а сейчас просит не он.*спроси поручившего/ : /Мост не ответил/);
+    assert.match(r.stderr, author?.people ? /поручил участник 501 \(в карточке: Анна\), а сейчас просит не он.*спроси поручившего/ : /Не удалось узнать у моста, кто просит/);
   }
   // A subthread started at that participant's request is not the case's own.
   t.threads["other-task"] = { id: "other-task", title: "закрой", parentThreadId: "group" };
@@ -226,9 +226,17 @@ test("a participant can have closed only a case they gave, in their own chat; wh
   assert.equal((await t.run("group", "set", bare, "--thread", "group-task", "--note", "взял")).exitCode, 0);
   assert.match(cardOf(t.root, bare), /рабочий подтред: group-task — записан не по просьбе поручившего/);
   assert.match((await t.run("group-task", "close", bare)).stderr, /закрыть дело он не может/);
+  await t.run("group-task", "set", bare, "--thread", "group-task");
+  assert.match((await t.run("group-task", "close", bare)).stderr, /закрыть дело он не может/, "nor lifts the mark itself");
   t.state.author = turn(501);
   assert.equal((await t.run("group", "set", bare, "--thread", "group-task")).exitCode, 0);
   assert.equal((await t.run("group-task", "close", bare)).exitCode, 0, "confirmed by the one who gave it");
+  // A case that its schedule opened names the conversation itself: a working subthread is still recorded, with the mark.
+  t.state.author = turn(501);
+  const auto = (await t.run("group", "open", "--title", "Напоминание", "--thread", "group")).stdout.split("\n")[0];
+  t.state.author = turn(502);
+  assert.equal((await t.run("group", "set", auto, "--thread", "group-task", "--next", "проверить")).exitCode, 0);
+  assert.match((await t.run("group-task", "close", auto)).stderr, /закрыть дело он не может/);
   // A name that the agent wrote is not joined to the id of whoever spoke.
   t.state.author = turn(502);
   const named = (await t.run("group", "open", "--title", "С именем", "--by", "Анна")).stdout.split("\n")[0];

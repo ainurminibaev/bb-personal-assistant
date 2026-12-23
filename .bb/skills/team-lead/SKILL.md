@@ -109,7 +109,7 @@ your own login in the browser; without a place in it — ask the one who keeps i
 
 ## Memory between walks
 
-- **A case per pushed task** (`bb personal-assistant case open --title … --by <who set it> --place <chat> --next …`):
+- **A case per pushed task** (`bb personal-assistant case open --title … --by <who set it> --message <their message id> --place <chat> --next …`):
   what was asked, when, how many approaches without an answer, the deadline. Close it when the task closes.
 - **Your notes folder** `notes/team-lead/` in your project folder: one file per day `YYYY-MM-DD.md` — who got a
   message today (the one-per-day limit), what the walk found, what you changed in the documents and the tracker.
