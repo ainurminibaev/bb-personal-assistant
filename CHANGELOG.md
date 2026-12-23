@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.53
 
 - `google-connect link --page`: a person signs the agent's Google account in and copies nothing. Google returns them to
   one public address of the platform, it passes the browser on to the agent's own server, and a one-time receiver there
