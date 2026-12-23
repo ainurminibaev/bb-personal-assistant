@@ -251,7 +251,7 @@ const automationsList = z.array(z.object({ id: z.string(), enabled: z.boolean() 
 
 /** Enabled schedules of the project, or of every project of this BB when there is none (a terminal). */
 async function liveSchedules(sdk: BbPluginApi["sdk"], projectId?: string): Promise<Set<string>> {
-  const ids = projectId ? [projectId] : ((await sdk.projects.list({})) as { id: string }[]).map(p => p.id);
+  const ids = projectId ? [projectId] : ((await sdk.projects.list({ includePersonal: true })) as { id: string }[]).map(p => p.id);
   const out = new Set<string>();
   for (const id of ids) {
     const list = await sdk.plugins.callRpc({ pluginId: "automations", method: "automations_list", input: { projectId: id }, outputSchema: automationsList });
@@ -597,14 +597,15 @@ export async function runCase(
         const cleaned = await cleanUpCase(bb.sdk, closed, ctx.threadId, async threadId => {
           const c = await chatContextOf(bb.sdk, threadId);
           return c.silent ? null : c.key;
-        });
+        }, new Set(readIndex(root).flatMap(r => { try { return [readCard(root, r.id).thread]; } catch { return []; } }).filter(Boolean)));
         const card = recordCleanup(root, id, cleaned);
         const lines = [`${card.id}: закрыто.`];
         if (done) lines.push(`У дела есть отметка итога (${ORIGIN_WORDS[done.from]}, `
           + `${done.at.slice(0, 16).replace("T", " ")} UTC): если в итоге закрытия написано «не получено» — исправь: case set ${card.id} --note …`);
         if (cleaned.schedules.length) lines.push(`Расписания дела сняты: ${cleaned.schedules.join(", ")}.`);
+        if (cleaned.absent.length) lines.push(`Этих расписаний в BB уже нет: ${cleaned.absent.join(", ")}.`);
         if (cleaned.thread) lines.push("Тред статуса убран в архив.");
-        for (const l of cleaned.left) lines.push(`Не убрано: ${l.what} — ${l.why}. Записано в карточке; повтори case close ${card.id} или убери сам${l.what.startsWith("auto_") ? `: bb automation delete ${l.what}` : ""}.`);
+        for (const l of cleaned.left) lines.push(`Не убрано: ${l.what} — ${l.why}. Записано в карточке; повтори case close ${card.id} или ${l.what.startsWith("auto_") ? `сними сам: bb automation delete ${l.what}` : "скажи владельцу: тред остался открытым"}.`);
         lines.push(`Найди и сними забытые: bb automation list --project ${ctx.projectId} — имена, начинающиеся с «${card.id}:».`);
         if (card.thread) lines.push(`Отметка уборки: bb thread-cleanup task ${card.thread} closed`);
         return { exitCode: 0, stdout: lines.join("\n") };

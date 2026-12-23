@@ -29,9 +29,11 @@ A run of a schedule cannot create a new schedule (BB refuses: «Threads executin
 
 - On request («что с задачей?») — answer at once, in the same place.
 - Every 30 minutes, only for a task that will take or has taken longer than 30 minutes; a shorter one gets neither the schedule nor the thread. The schedule stands on **a separate small status thread** — not on the working subthread (a long turn there swallows the due times) and not on this conversation (every run would carry all of it). Three steps, both names start with the case id:
-  1. `bb thread spawn --parent-self --parent-notifications stuck --project <project> --title "<case id>: статус" --prompt "This thread only posts the statuses of the case. Wait for the schedule."`
-  2. `bb automation create --project <project> --name "<case id>: статус" --cron "*/30 * * * *" --timezone <IANA zone> --target-thread <status thread> --provider <providerId> --model <model> --reasoning low --prompt "case show <case id>, then the last lines of bb thread log <working subthread>; one short status. Do not do the task itself."`
+  1. `bb thread spawn --parent-self --parent-notifications stuck --project <project> --provider <providerId> --model <model> --reasoning-level low --title "<case id>: статус" --prompt "This thread only posts the statuses of the case. Wait for the schedule."` — a run works with what its thread was created with, so the low level is set here.
+  2. `bb automation create --project <project> --name "<case id>: статус" --cron "*/30 * * * *" --timezone <IANA zone> --target-thread <status thread> --provider <providerId> --model <model> --reasoning low --prompt "bb personal-assistant case show <case id>: one short status from the card. Do not do the task itself."` — the status thread reads only the card.
   3. `case set <case id> --schedule <automation id> --status-thread <status thread>` — closing the case removes both.
+
+  The working subthread keeps the card fresh while it works: at every finished step `case set <case id> --next "<what goes on now>" --note "<what is done>"`. A card without news since the last status means «no news since <time>», said in one line.
 - Right after creating it name the place where the task was given: `bb telegram-projects bind-schedule --automation <id> --here` (or `--topic "<topic>"`, `--person <person>|owner`). One message per run: done / going on / left / waiting for whom, next step. If nothing changed since the last status, say so in one line. Several open tasks in one place: each posts its own short line.
 
 ## Reminders to people

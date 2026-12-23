@@ -32,10 +32,11 @@ async function setup({ conversations = null, binding = { projectId: "proj", thre
     background: { schedule: (name, cron, fn) => { if (name === "guest-schedule-alerts") minute.push(fn); }, service() {} },
     experimental_aiServices: { register: () => ({ dispose() {} }) },
     sdk: {
-      projects: { list: async () => [{ id: "proj", sources: [{ path: root, isDefault: true }] },
+      projects: { list: async ({ includePersonal } = {}) => [...(includePersonal ? [{ id: "personal", sources: [] }] : []), { id: "proj", sources: [{ path: root, isDefault: true }] },
                                      { id: "group-proj", sources: [{ path: mkdtempSync(join(tmpdir(), "group-")), isDefault: true }] }],
                   get: async () => ({ sources: [{ path: root }] }) },
-      threads: { get: async ({ threadId }) => threads[threadId], list: async () => [], send: async a => { sent.push(a); return {}; },
+      threads: { get: async ({ threadId }) => threads[threadId], list: async ({ parentThreadId } = {}) => parentThreadId ? Object.values(threads).filter(t => t.parentThreadId === parentThreadId && !t.archivedAt) : [],
+                 send: async a => { sent.push(a); return {}; },
                  archive: async ({ threadId }) => { if (state.broken) throw Error(state.broken); state.archived.push(threadId); threads[threadId].archivedAt = 1; } },
       plugins: {
         getSettings: async () => ({ values: { installKind: "assistant" } }),
@@ -123,6 +124,40 @@ test("closing a case cleans up after it in any turn: its schedules in every proj
   assert.equal(again.exitCode, 0);
   assert.equal(t.state.deleted.length, 2); assert.equal(t.state.archived.length, 1);
   assert.equal(cardOf(t.root, id), card);
+});
+
+test("closing finds a schedule of the personal project; one that is really gone is not called deleted", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  t.state.made[0].projectId = "personal";
+  t.state.made = t.state.made.filter(a => a.id !== "auto_step");
+  const closed = await t.run("task-1", "close", id);
+  assert.deepEqual(t.state.deleted, ["personal:auto_status"]);
+  assert.match(closed.stdout, /сняты: auto_status\.\nЭтих расписаний в BB уже нет: auto_step\./);
+});
+
+test("a conversation moved to a new thread still cleans up the schedules that stand on it", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  Object.assign(t.state.made[0], { createdByThreadId: "plain", execution: { targetThreadId: "status-1" } });
+  await t.run("task-1", "close", id);
+  assert.deepEqual(t.state.deleted.sort(), ["group-proj:auto_step", "proj:auto_status"]);
+});
+
+test("another case's working subthread, or a thread with children, is not archived as a status thread", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  t.threads["task-2"] = { id: "task-2", title: `${id}: x`, parentThreadId: "owner-chat" };
+  const other = (await t.run("task-2", "open", "--title", "Другое дело", "--thread", "task-2")).stdout.split("\n")[0];
+  await t.run("task-1", "set", id, "--status-thread", "task-2");
+  assert.match((await t.run("task-1", "close", id)).stdout, /task-2 — это рабочий подтред/);
+  t.threads["child"] = { id: "child", title: "шаг", parentThreadId: "status-1" };
+  await t.run("task-1", "set", id, "--status-thread", "status-1");
+  assert.match((await t.run("task-1", "close", id)).stdout, /status-1 — у треда есть свои подтреды/);
+  assert.deepEqual(t.state.archived, []);
+  assert.ok(other);
+  const check = (await t.run("task-1", "check")).stdout;   // the daily check does not forget what a closed case left
+  assert.match(check, /закрыто, но не убрано — status-1/);
 });
 
 test("closing a case leaves what is foreign or not of this case, and says so in the card", async () => {
