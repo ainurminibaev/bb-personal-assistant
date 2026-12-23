@@ -16,6 +16,39 @@ export interface Cleanup {
   spent: string[];                  // one-off schedules that have run: BB only switches them off, nothing to delete
   thread: boolean;                  // the status thread is archived (now or before)
   left: { what: string; why: string }[];
+  names: Record<string, string>;    // what the removed things were called, for the card
+}
+
+const turnAuthor = z.object({ by: z.number(), role: z.enum(["owner", "access", "member"]) }).passthrough().nullable();
+/** Whose message this turn answers: one person, nobody the bridge can name, or the bridge did not say. */
+export type Closer = { by: number; owner: boolean } | "nobody" | "unknown";
+
+export async function closerOf(sdk: BbPluginApi["sdk"], threadId: string): Promise<Closer> {
+  try {
+    const a = await timed(sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "turnAuthor", input: { threadId }, outputSchema: turnAuthor }));
+    return a ? { by: a.by, owner: a.role === "owner" } : "nobody";
+  } catch { return "unknown"; }
+}
+
+/**
+ * Closing a case removes its schedules, so a participant may have closed only a case they gave themselves; the owner —
+ * any. A turn of no person (the outcome of a subthread, a schedule) is the agent finishing its own work.
+ */
+export function closingRefusal(card: Card, closer: Closer): string | null {
+  if (closer === "nobody") return null;
+  if (closer === "unknown") return card.chatKind === "group" || card.chatKind === "person"
+    ? "Мост не ответил, кто просит закрыть дело: ничего не закрыто и не снято. Повтори команду через минуту." : null;
+  if (closer.owner || card.byId === String(closer.by) || card.chat.startsWith(`tg:${closer.by}:`)) return null;
+  return `Дело ${card.id} поручил ${card.by || "другой человек"}, а сейчас просит не он: закрыть его может поручивший или владелец. `
+    + `Ничего не закрыто и не снято. Работа сделана — запиши итог: case set ${card.id} --state done_unverified --note "<итог>"; закроешь в ходе проверки по расписанию или по слову поручившего.`;
+}
+
+/** The closer in words, for the card's journal. */
+export function closerWords(card: Card, closer: Closer): string {
+  if (closer === "nobody") return "без просьбы человека: итог подтреда, расписание или ход нескольких людей";
+  if (closer === "unknown") return "кто просил, мост не сообщил";
+  if (closer.owner) return "просил владелец";
+  return `просил ${card.by || `участник ${closer.by}`}`;   // only the one who gave the case gets this far
 }
 
 const automations = z.array(z.object({
@@ -52,7 +85,7 @@ export async function cleanUpCase(
   sdk: BbPluginApi["sdk"], card: Card, callerThread: string | undefined,
   conversationOf: (threadId: string) => Promise<string | null>, workThreads: ReadonlySet<string>,
 ): Promise<Cleanup> {
-  const out: Cleanup = { schedules: [], absent: [], spent: [], thread: false, left: [] };
+  const out: Cleanup = { schedules: [], absent: [], spent: [], thread: false, left: [], names: {} };
   const ours = async (threadId: string | null | undefined) =>
     Boolean(threadId) && await conversationOf(threadId!).catch(() => null) === card.chat;
 
@@ -64,6 +97,7 @@ export async function cleanUpCase(
     if (live) for (const id of card.schedules) {
       const a = live.get(id);
       if (!a) { out.absent.push(id); continue; }
+      out.names[id] = a.name;
       // Only a one-off one whose time has passed: a paused schedule has no next run either, and can be switched on again.
       if (a.trigger?.triggerType === "once" && a.enabled === false && !a.nextRunAt && (a.trigger.runAt ?? Infinity) <= Date.now()) { out.spent.push(id); continue; }
       // A conversation moved to a new thread keeps its schedules on it, while their creator is a thread no longer its own.
@@ -84,6 +118,7 @@ export async function cleanUpCase(
   if (id) {
     try {
       const t = await timed(sdk.threads.get({ threadId: id })) as unknown as StatusThread;
+      out.names[id] = t.title ?? "";
       if (t.archivedAt) out.thread = true;
       else if (!t.parentThreadId || !await ours(id)) out.left.push({ what: id, why: "тред заведён не этим разговором" });
       else if (!named(t.title, card.id)) out.left.push({ what: id, why: `название не начинается с «${card.id}:»` });

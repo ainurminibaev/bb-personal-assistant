@@ -9,7 +9,7 @@ import {
   readIndex, recordCleanup, releaseDeliveryLease, setCase,
   type Card, type DeliveryTarget, type IndexRow,
 } from "./cases";
-import { cleanUpCase } from "./case-cleanup";
+import { cleanUpCase, closerOf, closerWords, closingRefusal, type Closer } from "./case-cleanup";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
 import { appendTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, placeOf, readTraces, sameSpace, type PlaceKind, type Trace, type Viewer } from "./traces";
 import { taskFormat, employeeTrackers, trackerRights, type CatalogSource } from "./tracker-access";
@@ -590,15 +590,19 @@ export async function runCase(
         }
       }
       case "close": {
-        const id = f.pos[0]; mine(id);
+        const id = f.pos[0]; const asked = mine(id);
+        const closer: Closer = terminal ? "nobody" : await closerOf(bb.sdk, ctx.threadId!);
+        const refusal = closingRefusal(asked, closer);
+        if (refusal) return { exitCode: 1, stderr: refusal };
+        const by = terminal ? "из терминала сервера" : closerWords(asked, closer);
         // Not a refusal: the result line is the agent's words. Only a reminder of the mark the case has, as seen here.
         const done = (await receivedHere())(id);
-        const closed = closeCase(root, id, f.one("--result") ?? "");
+        const closed = closeCase(root, id, f.one("--result") ?? "", by);
         const cleaned = await cleanUpCase(bb.sdk, closed, ctx.threadId, async threadId => {
           const c = await chatContextOf(bb.sdk, threadId);
           return c.silent ? null : c.key;
         }, new Set(readIndex(root).flatMap(r => { try { return [readCard(root, r.id).thread]; } catch { return []; } }).filter(Boolean)));
-        const card = recordCleanup(root, id, cleaned);
+        const card = recordCleanup(root, id, cleaned, by);
         const lines = [`${card.id}: закрыто.`];
         if (done) lines.push(`У дела есть отметка итога (${ORIGIN_WORDS[done.from]}, `
           + `${done.at.slice(0, 16).replace("T", " ")} UTC): если в итоге закрытия написано «не получено» — исправь: case set ${card.id} --note …`);

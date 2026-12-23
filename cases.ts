@@ -428,7 +428,7 @@ export function recordDeliveryFailure(root: string, id: string, reason: string, 
 
 /** Close: the card says closed with its result. Its schedules and status thread stay on the card until the clean-up
  * removes them (`recordCleanup`), so a clean-up cut short is seen there and finished by closing again. */
-export function closeCase(root: string, id: string, result: string, now = new Date()): Card {
+export function closeCase(root: string, id: string, result: string, by = "", now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
     // Closing again only finishes the clean-up (or corrects the result): no second «закрыто» in the journal and traces.
@@ -438,7 +438,7 @@ export function closeCase(root: string, id: string, result: string, now = new Da
     c.waiting = null;
     c.delivering = null;
     c.since = now.toISOString();
-    c.journal.push(`${stamp(now)} закрыто${result ? `: ${result}` : ""}`);
+    c.journal.push(`${stamp(now)} закрыто${by ? ` (${by})` : ""}${result ? `: ${result}` : ""}`);
     c.journal = c.journal.slice(-JOURNAL_KEEP);
     save(root, c, now);
     caseTrace(root, c, "closed", result ? `закрыто: ${result}` : "закрыто", now, "done");
@@ -447,8 +447,8 @@ export function closeCase(root: string, id: string, result: string, now = new Da
 }
 
 /** What the clean-up removed leaves the card; what it could not remove stays there, with the reason in the journal. */
-export function recordCleanup(root: string, id: string, done: { schedules: string[]; absent: string[]; spent: string[]; thread: boolean; left: { what: string; why: string }[] },
-  now = new Date()): Card {
+export function recordCleanup(root: string, id: string, done: { schedules: string[]; absent: string[]; spent: string[]; thread: boolean; left: { what: string; why: string }[]; names: Record<string, string> },
+  by = "", now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
     const gone = new Set([...done.schedules, ...done.absent, ...done.spent]);
@@ -456,7 +456,7 @@ export function recordCleanup(root: string, id: string, done: { schedules: strin
     c.schedules = c.schedules.filter(s => !gone.has(s));
     if (done.thread && c.statusThread) { removed.push(c.statusThread); c.statusThread = null; }
     const lines = [
-      ...(removed.length ? [`убрано при закрытии: ${removed.join(", ")}`] : []),
+      ...(removed.length ? [`убрано при закрытии${by ? ` (${by})` : ""}: ${removed.map(r => done.names[r] ? `${r} «${done.names[r]!.replace(/\s+/g, " ").slice(0, 80)}»` : r).join(", ")}`] : []),
       ...done.left.map(l => `не убрано при закрытии: ${l.what} — ${l.why}`),
     ].filter(l => !c.journal.some(j => j.endsWith(` ${l}`)));   // the same refusal again is not a new line
     if (!removed.length && !lines.length) return c;

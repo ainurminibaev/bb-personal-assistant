@@ -20,7 +20,7 @@ async function setup({ conversations = null, binding = { projectId: "proj", thre
     "plain": { id: "plain", title: "Обычный тред", parentThreadId: null },
     "plain-next": { id: "plain-next", title: "Обычный тред", parentThreadId: null, sourceThreadId: "plain" },
   };
-  const state = { owner: "owner-chat", live: new Set(["auto_a"]), made: [], broken: null, deleted: [], archived: [] };
+  const state = { owner: "owner-chat", live: new Set(["auto_a"]), made: [], broken: null, deleted: [], archived: [], author: null };
   const sent = [], minute = [];
   let command, contributed;
   await plugin({
@@ -43,6 +43,7 @@ async function setup({ conversations = null, binding = { projectId: "proj", thre
         callRpc: async ({ pluginId, method, input, outputSchema }) => {
           if (pluginId === "telegram-projects" && method === "status")
             return outputSchema.parse({ chatBindings: [{ topicId: 0, threadId: state.owner }] });
+          if (method === "turnAuthor") { if (state.author instanceof Error) throw state.author; return outputSchema.parse(state.author); }
           if (method === "automations_delete") {
             if (state.broken) throw Error(state.broken);
             state.deleted.push(`${input.projectId}:${input.automationId}`);
@@ -154,6 +155,47 @@ test("a one-off schedule that has run leaves the card quietly, a paused recurrin
   rmSync(join(t.root, "local", "cases", `${id}.md`));
   await t.run("task-1", "open", "--title", "Открытое");
   assert.match((await t.run("task-1", "check")).stdout, /Открытое.*нет ни расписания/);
+});
+
+test("a participant can have closed only a case they gave, in their own chat; what was removed and at whose request is in the card", async () => {
+  const t = await setup({ conversations: {
+    "group": { kind: "group", chatId: -10077, topicId: 12 }, "group-task": { kind: "group", chatId: -10077, topicId: 12 },
+    "plain": { kind: "group", chatId: -10088, topicId: 0 },
+  } });
+  const make = async byId => {
+    const id = (await t.run("group", "open", "--title", `Отчёт ${byId}`, "--by", "Анна", "--thread", "group-task")).stdout.split("\n")[0];
+    const file = join(t.root, "local", "cases", `${id}.md`);
+    writeFileSync(file, readFileSync(file, "utf8").replace(/byId: null/, `byId: ${JSON.stringify(byId)}`));
+    t.state.made.push({ id: `auto_${byId}`, projectId: "proj", enabled: true, name: `${id}: статус`, createdByThreadId: "group" });
+    await t.run("group", "set", id, "--schedule", `auto_${byId}`);
+    return id;
+  };
+  const annas = await make("501"), before = cardOf(t.root, annas);
+  // Another participant of the same chat, with or without wider access; and the bridge that does not say who asks.
+  for (const author of [{ by: 502, role: "member", place: "" }, { by: 502, role: "access", place: "" }, Error("timeout")]) {
+    t.state.author = author;
+    const r = await t.run("group", "close", annas, "--result", "готово");
+    assert.equal(r.exitCode, 1);
+    assert.match(r.stderr, author instanceof Error ? /Мост не ответил/ : /поручил Анна, а сейчас просит не он.*done_unverified/);
+  }
+  // The one who gave it, but from another chat: the case is not there.
+  t.state.author = { by: 501, role: "member", place: "" };
+  assert.match((await t.run("plain", "close", annas)).stderr, /no case .* in this chat/);
+  assert.deepEqual(t.state.deleted, []); assert.equal(cardOf(t.root, annas), before);
+  // In their own chat: closed, and the card says what was removed and who asked.
+  assert.equal((await t.run("group", "close", annas, "--result", "готово")).exitCode, 0);
+  assert.deepEqual(t.state.deleted, ["proj:auto_501"]);
+  assert.match(cardOf(t.root, annas), /закрыто \(просил Анна\): готово\n.*убрано при закрытии \(просил Анна\): auto_501 «c-.*: статус»/);
+  // A case with no recorded giver is nobody's among the participants: the owner closes it, or the agent itself.
+  const unknown = await make(null);
+  assert.equal((await t.run("group", "close", unknown)).exitCode, 1);
+  t.state.author = { by: 1, role: "owner", place: "" };
+  assert.equal((await t.run("group", "close", unknown)).exitCode, 0);
+  assert.match(cardOf(t.root, unknown), /закрыто \(просил владелец\)/);
+  const own = await make("503");
+  t.state.author = null;   // the outcome of a subthread
+  assert.equal((await t.run("group", "close", own)).exitCode, 0);
+  assert.match(cardOf(t.root, own), /закрыто \(без просьбы человека/);
 });
 
 test("a conversation moved to a new thread still cleans up the schedules that stand on it", async () => {
