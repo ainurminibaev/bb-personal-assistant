@@ -604,6 +604,7 @@ export async function runCase(
           + `${done.at.slice(0, 16).replace("T", " ")} UTC): если в итоге закрытия написано «не получено» — исправь: case set ${card.id} --note …`);
         if (cleaned.schedules.length) lines.push(`Расписания дела сняты: ${cleaned.schedules.join(", ")}.`);
         if (cleaned.absent.length) lines.push(`Этих расписаний в BB уже нет: ${cleaned.absent.join(", ")}.`);
+        if (cleaned.spent.length) lines.push(`Разовые расписания уже отработали: ${cleaned.spent.join(", ")}.`);
         if (cleaned.thread) lines.push("Тред статуса убран в архив.");
         for (const l of cleaned.left) lines.push(`Не убрано: ${l.what} — ${l.why}. Записано в карточке; повтори case close ${card.id} или ${l.what.startsWith("auto_") ? `сними сам: bb automation delete ${l.what}` : "скажи владельцу: тред остался открытым"}.`);
         lines.push(`Найди и сними забытые: bb automation list --project ${ctx.projectId} — имена, начинающиеся с «${card.id}:».`);

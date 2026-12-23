@@ -1,7 +1,7 @@
 import "./host-isolation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin from "../dist/server.js";
@@ -134,6 +134,24 @@ test("closing finds a schedule of the personal project; one that is really gone 
   const closed = await t.run("task-1", "close", id);
   assert.deepEqual(t.state.deleted, ["personal:auto_status"]);
   assert.match(closed.stdout, /сняты: auto_status\.\nЭтих расписаний в BB уже нет: auto_step\./);
+});
+
+test("a one-off schedule that has run leaves the card quietly, a paused recurring one does not; a lost closed card does not break the check", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  t.state.made = [
+    { id: "auto_status", projectId: "proj", enabled: false, nextRunAt: null, trigger: { triggerType: "once" }, name: "Напомнить завтра", createdByThreadId: "owner-chat" },
+    { id: "auto_step", projectId: "proj", enabled: false, nextRunAt: null, trigger: { triggerType: "schedule" }, name: "Утренняя сводка", createdByThreadId: "owner-chat" },
+  ];
+  const closed = await t.run("task-1", "close", id);
+  assert.match(closed.stdout, /уже отработали: auto_status/); assert.match(closed.stdout, /Не убрано: auto_step/);
+  assert.deepEqual(t.state.deleted, []);
+  assert.match((await t.run("task-1", "check")).stdout, /не убрано — auto_step \(/);
+  await t.run("task-1", "set", id, "--unschedule", "auto_step");
+  assert.doesNotMatch((await t.run("task-1", "check")).stdout, /не убрано/);
+  rmSync(join(t.root, "local", "cases", `${id}.md`));
+  await t.run("task-1", "open", "--title", "Открытое");
+  assert.match((await t.run("task-1", "check")).stdout, /Открытое.*нет ни расписания/);
 });
 
 test("a conversation moved to a new thread still cleans up the schedules that stand on it", async () => {

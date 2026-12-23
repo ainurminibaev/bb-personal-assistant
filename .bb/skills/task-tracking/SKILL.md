@@ -33,7 +33,7 @@ A run of a schedule cannot create a new schedule (BB refuses: «Threads executin
   2. `bb automation create --project <project> --name "<case id>: статус" --cron "*/30 * * * *" --timezone <IANA zone> --target-thread <status thread> --provider <providerId> --model <model> --reasoning low --prompt "bb personal-assistant case show <case id>: one short status from the card. Do not do the task itself."` — the status thread reads only the card.
   3. `case set <case id> --schedule <automation id> --status-thread <status thread>` — closing the case removes both.
 
-  The working subthread keeps the card fresh while it works: at every finished step `case set <case id> --next "<what goes on now>" --note "<what is done>"`. A card without news since the last status means «no news since <time>», said in one line.
+  The working subthread keeps the card fresh while it works — write this into its assignment: at every finished step `case set <case id> --next "<what goes on now>" --note "<what is done>"`. A card without news since the last status means «no news since <time>», said in one line.
 - Right after creating it name the place where the task was given: `bb telegram-projects bind-schedule --automation <id> --here` (or `--topic "<topic>"`, `--person <person>|owner`). One message per run: done / going on / left / waiting for whom, next step. If nothing changed since the last status, say so in one line. Several open tasks in one place: each posts its own short line.
 
 ## Reminders to people

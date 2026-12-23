@@ -447,11 +447,11 @@ export function closeCase(root: string, id: string, result: string, now = new Da
 }
 
 /** What the clean-up removed leaves the card; what it could not remove stays there, with the reason in the journal. */
-export function recordCleanup(root: string, id: string, done: { schedules: string[]; absent: string[]; thread: boolean; left: { what: string; why: string }[] },
+export function recordCleanup(root: string, id: string, done: { schedules: string[]; absent: string[]; spent: string[]; thread: boolean; left: { what: string; why: string }[] },
   now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
-    const gone = new Set([...done.schedules, ...done.absent]);
+    const gone = new Set([...done.schedules, ...done.absent, ...done.spent]);
     const removed = c.schedules.filter(s => gone.has(s));
     c.schedules = c.schedules.filter(s => !gone.has(s));
     if (done.thread && c.statusThread) { removed.push(c.statusThread); c.statusThread = null; }
@@ -544,9 +544,11 @@ export function checkCases(root: string, chat: string | null, liveSchedules: Rea
   }
   for (const r of listCases(root, chat, true)) {
     if (r.state !== "closed") continue;
-    const c = readCard(root, r.id);
+    let c: Card;
+    try { c = readCard(root, r.id); } catch { continue; }   // a lost card of a closed case must not hide the open ones
     const left = [...c.schedules, ...(c.statusThread ? [c.statusThread] : [])];
-    if (left.length) out.push(`${c.id} «${c.title}»: закрыто, но не убрано — ${left.join(", ")} (причина в карточке); повтори case close ${c.id}`);
+    if (left.length) out.push(`${c.id} «${c.title}»: закрыто, но не убрано — ${left.join(", ")} (причина в карточке); повтори case close ${c.id}, а оставляешь намеренно — `
+      + "case set: --unschedule <расписание> или --status-thread \"\"");
   }
   return out;
 }

@@ -13,12 +13,15 @@ import type { Card } from "./cases";
 export interface Cleanup {
   schedules: string[];              // deleted now
   absent: string[];                 // no such schedule in any project of this BB, the personal one included
+  spent: string[];                  // one-off schedules that have run: BB only switches them off, nothing to delete
   thread: boolean;                  // the status thread is archived (now or before)
   left: { what: string; why: string }[];
 }
 
 const automations = z.array(z.object({
   id: z.string(), projectId: z.string().optional(), name: z.string().default(""), createdByThreadId: z.string().nullish(),
+  enabled: z.boolean().optional(), nextRunAt: z.number().nullish(),
+  trigger: z.object({ triggerType: z.string() }).passthrough().nullish(),
   execution: z.object({ targetThreadId: z.string().nullish() }).passthrough().nullish(),
 }).passthrough());
 type Automation = z.infer<typeof automations>[number] & { projectId: string };
@@ -49,7 +52,7 @@ export async function cleanUpCase(
   sdk: BbPluginApi["sdk"], card: Card, callerThread: string | undefined,
   conversationOf: (threadId: string) => Promise<string | null>, workThreads: ReadonlySet<string>,
 ): Promise<Cleanup> {
-  const out: Cleanup = { schedules: [], absent: [], thread: false, left: [] };
+  const out: Cleanup = { schedules: [], absent: [], spent: [], thread: false, left: [] };
   const ours = async (threadId: string | null | undefined) =>
     Boolean(threadId) && await conversationOf(threadId!).catch(() => null) === card.chat;
 
@@ -61,6 +64,8 @@ export async function cleanUpCase(
     if (live) for (const id of card.schedules) {
       const a = live.get(id);
       if (!a) { out.absent.push(id); continue; }
+      // Only a one-off one: a paused recurring schedule has no next run either, and can be switched on again.
+      if (a.trigger?.triggerType === "once" && a.enabled === false && !a.nextRunAt) { out.spent.push(id); continue; }
       // A conversation moved to a new thread keeps its schedules on it, while their creator is a thread no longer its own.
       if (!await ours(a.createdByThreadId) && !await ours(a.execution?.targetThreadId)) { out.left.push({ what: id, why: "создано не этим разговором" }); continue; }
       if (!named(a.name, card.id)) { out.left.push({ what: id, why: `имя не начинается с «${card.id}:»` }); continue; }
