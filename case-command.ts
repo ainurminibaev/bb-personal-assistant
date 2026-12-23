@@ -334,7 +334,7 @@ export async function settleHandover(root: string, id: string, ctx: { threadId?:
     }
     case "unknown":
       return uncertain(words || "мог дойти, мост не уверен");
-    case "failed": case "no_right": case "no_place": case "silent":
+    case "failed": case "no_right": case "no_place": case "silent": case "self_send":
       // Several places and one of them has it: a second send would double it there.
       if (places.some(p => came(p.state) || p.state === "unknown")) return uncertain(`дошло не везде — ${words}`);
       recordDeliveryFailure(root, id, run.state === "silent" ? "ход закончился без итога (NO_REPLY или пусто)" : words || run.state, new Date(), h.run);

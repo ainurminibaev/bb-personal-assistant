@@ -532,7 +532,7 @@ process.stdout.write(JSON.stringify({ automationId: "auto_1", placed: true, plac
     assert.equal((await run("group", "close", a, "--result", "отдал")).exitCode, 0);
 
     // Not delivered: the card says so, and a new send is allowed.
-    for (const state of ["failed", "no_right", "no_place", "silent"]) {
+    for (const state of ["failed", "no_right", "no_place", "self_send", "silent"]) {
       const id = await handed(`Не ушло ${state}`);
       bridge(runs(state, { place: "тема", state, messageIds: [], reason: "нет права писать" }));
       card = await show(id);
