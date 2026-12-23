@@ -1,7 +1,7 @@
 import "./host-isolation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin from "../dist/server.js";
@@ -20,7 +20,7 @@ async function setup({ conversations = null, binding = { projectId: "proj", thre
     "plain": { id: "plain", title: "Обычный тред", parentThreadId: null },
     "plain-next": { id: "plain-next", title: "Обычный тред", parentThreadId: null, sourceThreadId: "plain" },
   };
-  const state = { owner: "owner-chat", live: new Set(["auto_a"]), made: [] };
+  const state = { owner: "owner-chat", live: new Set(["auto_a"]), made: [], broken: null, deleted: [], archived: [] };
   const sent = [], minute = [];
   let command, contributed;
   await plugin({
@@ -32,15 +32,24 @@ async function setup({ conversations = null, binding = { projectId: "proj", thre
     background: { schedule: (name, cron, fn) => { if (name === "guest-schedule-alerts") minute.push(fn); }, service() {} },
     experimental_aiServices: { register: () => ({ dispose() {} }) },
     sdk: {
-      projects: { list: async () => [{ id: "proj", sources: [{ path: root, isDefault: true }] },
+      projects: { list: async ({ includePersonal } = {}) => [...(includePersonal ? [{ id: "personal", sources: [] }] : []), { id: "proj", sources: [{ path: root, isDefault: true }] },
                                      { id: "group-proj", sources: [{ path: mkdtempSync(join(tmpdir(), "group-")), isDefault: true }] }],
                   get: async () => ({ sources: [{ path: root }] }) },
-      threads: { get: async ({ threadId }) => threads[threadId], list: async () => [], send: async a => { sent.push(a); return {}; } },
+      threads: { get: async ({ threadId }) => threads[threadId], list: async ({ parentThreadId } = {}) => parentThreadId ? Object.values(threads).filter(t => t.parentThreadId === parentThreadId && !t.archivedAt) : [],
+                 send: async a => { sent.push(a); return {}; },
+                 archive: async ({ threadId }) => { if (state.broken) throw Error(state.broken); state.archived.push(threadId); threads[threadId].archivedAt = 1; } },
       plugins: {
         getSettings: async () => ({ values: { installKind: "assistant" } }),
         callRpc: async ({ pluginId, method, input, outputSchema }) => {
           if (pluginId === "telegram-projects" && method === "status")
             return outputSchema.parse({ chatBindings: [{ topicId: 0, threadId: state.owner }] });
+          if (method === "automations_delete") {
+            if (state.broken) throw Error(state.broken);
+            state.deleted.push(`${input.projectId}:${input.automationId}`);
+            state.made = state.made.filter(a => a.id !== input.automationId);
+            return outputSchema.parse({ ok: true });
+          }
+          if (pluginId === "automations" && state.made.some(a => a.projectId)) return outputSchema.parse(state.made.filter(a => a.projectId === input.projectId));
           if (pluginId === "automations") return outputSchema.parse(state.made.length ? state.made : [...state.live].map(id => ({ id, enabled: true })));
           if (pluginId === "telegram-projects" && method === "conversationOf" && conversations)
             return outputSchema.parse(conversations[input.threadId] ?? null);
@@ -53,7 +62,7 @@ async function setup({ conversations = null, binding = { projectId: "proj", thre
   const run = async (threadId, ...argv) => command.run(["case", ...argv], { threadId, projectId: threadId.startsWith("moved") ? "group-proj" : "proj" });
   const terminal = async (...argv) => command.run(["case", ...argv], {});
   const tick = async () => { for (const fn of minute) await fn(); };
-  return { root, run, terminal, state, sent, tick, hint: threadId => contributed({ threadId, projectId: "proj" }) };
+  return { root, run, terminal, state, threads, sent, tick, hint: threadId => contributed({ threadId, projectId: "proj" }) };
 }
 
 test("a case opened in a task subthread lives on disk: card and index line, written together", async () => {
@@ -79,11 +88,144 @@ test("reminders belong to the case: check finds a case without a next step, clos
   assert.match((await run("task-1", "check")).stdout, /расписания нет или выключено — auto_a/);
   state.live.add("auto_a");
   const closed = await run("task-1", "close", id, "--result", "итог отправлен Анне");
-  assert.match(closed.stdout, /bb automation delete auto_a/);
+  assert.match(closed.stdout, /Не убрано: auto_a — создано не этим разговором.*bb automation delete auto_a/);   // no creator known
   assert.match(closed.stdout, /bb thread-cleanup task task-1 closed/);
   assert.equal((await run("task-1", "list")).stdout, "Открытых дел нет.");
   assert.match((await run("task-1", "list", "--closed")).stdout, /closed \| Отчёт/);
   assert.match((await run("task-1", "set", id, "--state", "closed")).stderr, /case close/);
+});
+
+const cardOf = (root, id) => readFileSync(join(root, "local", "cases", `${id}.md`), "utf8");
+async function longCase(t) {
+  const { run, state, threads } = t;
+  const id = (await run("task-1", "open", "--title", "Долгий отчёт", "--thread", "task-1")).stdout.split("\n")[0];
+  threads["status-1"] = { id: "status-1", title: `${id}: статус`, parentThreadId: "owner-chat" };
+  state.made = [
+    { id: "auto_status", projectId: "proj", enabled: true, name: `${id}: статус`, createdByThreadId: "owner-chat" },
+    { id: "auto_step", projectId: "group-proj", enabled: false, name: `${id}: проверить ответ`, createdByThreadId: "task-1" },
+    { id: "auto_near", projectId: "proj", enabled: true, name: `${id}: забытое`, createdByThreadId: "owner-chat" },
+  ];
+  await run("task-1", "set", id, "--schedule", "auto_status", "--schedule", "auto_step", "--status-thread", "status-1");
+  return id;
+}
+
+test("closing a case cleans up after it in any turn: its schedules in every project and its status thread; closing again is harmless", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  const closed = await t.run("task-1", "close", id, "--result", "отчёт сдан");   // a subthread's turn: no person in it
+  assert.deepEqual(t.state.deleted.sort(), ["group-proj:auto_step", "proj:auto_status"]);
+  assert.deepEqual(t.state.archived, ["status-1"]);
+  assert.match(closed.stdout, /Расписания дела сняты: auto_status, auto_step\./);
+  assert.doesNotMatch(closed.stdout, /Не убрано/);
+  assert.deepEqual(t.state.made.map(a => a.id), ["auto_near"]);   // not recorded in the card — not touched
+  const card = cardOf(t.root, id);
+  assert.match(card, /schedules: \[\]\n/); assert.match(card, /statusThread: null/);
+  const again = await t.run("task-1", "close", id);
+  assert.equal(again.exitCode, 0);
+  assert.equal(t.state.deleted.length, 2); assert.equal(t.state.archived.length, 1);
+  assert.equal(cardOf(t.root, id), card);
+});
+
+test("closing finds a schedule of the personal project; one that is really gone is not called deleted", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  t.state.made[0].projectId = "personal";
+  t.state.made = t.state.made.filter(a => a.id !== "auto_step");
+  const closed = await t.run("task-1", "close", id);
+  assert.deepEqual(t.state.deleted, ["personal:auto_status"]);
+  assert.match(closed.stdout, /сняты: auto_status\.\nЭтих расписаний в BB уже нет: auto_step\./);
+});
+
+test("a one-off schedule that has run leaves the card quietly, a paused recurring one does not; a lost closed card does not break the check", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  t.state.made = [
+    { id: "auto_status", projectId: "proj", enabled: false, nextRunAt: null, trigger: { triggerType: "once", runAt: 1 }, name: "Напомнить завтра", createdByThreadId: "owner-chat" },
+    { id: "auto_paused", projectId: "proj", enabled: false, nextRunAt: null, trigger: { triggerType: "once", runAt: Date.now() + 86400000 }, name: `${id}: напомнить`, createdByThreadId: "owner-chat" },
+    { id: "auto_step", projectId: "proj", enabled: false, nextRunAt: null, trigger: { triggerType: "schedule" }, name: "Утренняя сводка", createdByThreadId: "owner-chat" },
+  ];
+  await t.run("task-1", "set", id, "--schedule", "auto_paused");
+  const closed = await t.run("task-1", "close", id);
+  assert.match(closed.stdout, /уже отработали: auto_status\./); assert.match(closed.stdout, /Не убрано: auto_step/);
+  assert.deepEqual(t.state.deleted, ["proj:auto_paused"]);   // paused before its time: it could be switched on again
+  assert.match((await t.run("task-1", "check")).stdout, /не убрано — auto_step \(/);
+  await t.run("task-1", "set", id, "--unschedule", "auto_step");
+  assert.doesNotMatch((await t.run("task-1", "check")).stdout, /не убрано/);
+  rmSync(join(t.root, "local", "cases", `${id}.md`));
+  await t.run("task-1", "open", "--title", "Открытое");
+  assert.match((await t.run("task-1", "check")).stdout, /Открытое.*нет ни расписания/);
+});
+
+test("a conversation moved to a new thread still cleans up the schedules that stand on it", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  Object.assign(t.state.made[0], { createdByThreadId: "plain", execution: { targetThreadId: "status-1" } });
+  await t.run("task-1", "close", id);
+  assert.deepEqual(t.state.deleted.sort(), ["group-proj:auto_step", "proj:auto_status"]);
+});
+
+test("another case's working subthread, or a thread with children, is not archived as a status thread", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  t.threads["task-2"] = { id: "task-2", title: `${id}: x`, parentThreadId: "owner-chat" };
+  const other = (await t.run("task-2", "open", "--title", "Другое дело", "--thread", "task-2")).stdout.split("\n")[0];
+  await t.run("task-1", "set", id, "--status-thread", "task-2");
+  assert.match((await t.run("task-1", "close", id)).stdout, /task-2 — это рабочий подтред/);
+  t.threads["child"] = { id: "child", title: "шаг", parentThreadId: "status-1" };
+  await t.run("task-1", "set", id, "--status-thread", "status-1");
+  assert.match((await t.run("task-1", "close", id)).stdout, /status-1 — у треда есть свои подтреды/);
+  assert.deepEqual(t.state.archived, []);
+  assert.ok(other);
+  const check = (await t.run("task-1", "check")).stdout;   // the daily check does not forget what a closed case left
+  assert.match(check, /закрыто, но не убрано — status-1/);
+});
+
+test("closing a case leaves what is foreign or not of this case, and says so in the card", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  t.state.made = [
+    { id: "auto_foreign", projectId: "group-proj", enabled: true, name: `${id}: чужое`, createdByThreadId: "group-task" },
+    { id: "auto_other", projectId: "proj", enabled: true, name: "Утренняя сводка", createdByThreadId: "owner-chat" },
+  ];
+  t.threads["status-1"].parentThreadId = "group";
+  await t.run("task-1", "set", id, "--unschedule", "auto_status", "--unschedule", "auto_step", "--schedule", "auto_foreign", "--schedule", "auto_other");
+  const closed = await t.run("task-1", "close", id);
+  assert.deepEqual(t.state.deleted, []); assert.deepEqual(t.state.archived, []);
+  const card = cardOf(t.root, id);
+  assert.match(card, /state: "closed"/);
+  assert.match(card, /schedules: \["auto_foreign","auto_other"\]/); assert.match(card, /statusThread: "status-1"/);
+  for (const text of [closed.stdout, card]) {
+    assert.match(text, /auto_foreign — создано не этим разговором/);
+    assert.match(text, /auto_other — имя не начинается с/);
+    assert.match(text, /status-1 — тред заведён не этим разговором/);
+  }
+  // A conversation itself, its working subthread and a thread not named after the case are never archived.
+  for (const [thread, why] of [["owner-chat", /заведён не этим/], ["task-1", /название не начинается/]]) {
+    await t.run("task-1", "set", id, "--status-thread", thread);
+    assert.match((await t.run("owner-chat", "close", id)).stdout, why);
+  }
+  t.threads["task-1"].title = `${id}: работа`;
+  assert.match((await t.run("owner-chat", "close", id)).stdout, /рабочий подтред дела/);
+  assert.deepEqual(t.state.archived, []);
+});
+
+test("a failed clean-up is seen in the card and finished by closing again; the status thread does not archive itself", async () => {
+  const t = await setup();
+  const id = await longCase(t);
+  t.state.broken = "HTTP 500: storage is busy";
+  const closed = await t.run("task-1", "close", id, "--result", "отчёт сдан");
+  assert.equal(closed.exitCode, 0);
+  assert.match(closed.stdout, /Не убрано: auto_status — HTTP 500/);
+  assert.match(cardOf(t.root, id), /schedules: \["auto_status","auto_step"\][\s\S]*не убрано при закрытии: status-1 — HTTP 500/);
+  await t.run("task-1", "close", id);
+  assert.equal(cardOf(t.root, id).match(/не убрано при закрытии: auto_status/g).length, 1);   // the same trouble is one line
+  t.state.broken = null;
+  assert.match((await t.run("status-1", "close", id)).stdout, /status-1 — команда запущена в нём самом/);
+  assert.deepEqual(t.state.archived, []);
+  assert.match((await t.run("owner-chat", "close", id)).stdout, /Тред статуса убран в архив/);
+  const card = cardOf(t.root, id);
+  assert.match(card, /schedules: \[\]/); assert.match(card, /statusThread: null/);
+  assert.equal(card.match(/ закрыто/g).length, 1);
 });
 
 test("after a restart the new conversation of the same chat gets its open cases, and only them", async () => {

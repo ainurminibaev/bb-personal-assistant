@@ -55,6 +55,8 @@ class TgMessage:
     reply_to_id: int | None = None
     reactions: list[str] = field(default_factory=list)
     grouped_id: int | None = None
+    quote_text: str | None = None       # the part of the original message the sender selected to reply to
+    quote_other_chat: bool = False      # that original message is in another chat
 
 
 @dataclass(frozen=True)
@@ -612,6 +614,8 @@ def _to_tg_message(msg: Any, chat_id: int, entity: Any, topic_id: int | None) ->
         reply_to_id=_reply_of(msg, topic_id),
         reactions=_reactions_of(msg),
         grouped_id=int(msg.grouped_id) if getattr(msg, "grouped_id", None) else None,
+        quote_text=_quote_of(msg),
+        quote_other_chat=_replies_elsewhere(msg, chat_id),
     )
 
 
@@ -643,6 +647,25 @@ def _reply_of(msg: Any, topic_id: int | None) -> int | None:
     if not target or (topic_id is not None and int(target) == topic_id and not getattr(reply, "reply_to_top_id", None)):
         return None  # a plain message in a forum topic points at the topic, not at a message
     return int(target)
+
+
+def _quote_of(msg: Any) -> str | None:
+    """С148: the selected fragment of the original message. Telegram shows it to everyone who sees this message."""
+    quote = getattr(getattr(msg, "reply_to", None), "quote_text", None)
+    return quote if isinstance(quote, str) and quote.strip() else None
+
+
+def _replies_elsewhere(msg: Any, chat_id: int) -> bool:
+    """A reply to a message of another chat: Telegram names its peer, or only its origin when the chat is closed to us."""
+    reply = getattr(msg, "reply_to", None)
+    peer = getattr(reply, "reply_to_peer_id", None)
+    if peer is None:
+        return getattr(reply, "reply_from", None) is not None
+    for kind, marked in (("channel_id", lambda i: -(10**12 + i)), ("chat_id", lambda i: -i), ("user_id", lambda i: i)):
+        value = getattr(peer, kind, None)
+        if value is not None:
+            return marked(int(value)) != chat_id
+    return True
 
 
 def _dialog_of(dialog: Any) -> TgDialog:

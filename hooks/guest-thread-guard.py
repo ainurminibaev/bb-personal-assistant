@@ -561,6 +561,7 @@ class Scope:
     def __init__(self, thread, bb, data_dir):
         self.thread, self.bb, self.data_dir = thread, bb, data_dir
         self.authorized_schedule_edits = set()
+        self.authorized_schedule_stops = set()   # may pause it, and nothing more
         row = bb.execute("select project_id from threads where id=?", (thread,)).fetchone() if bb and thread else None
         self.project = row[0] if row else None
 
@@ -780,7 +781,9 @@ def guest_bb_allowed(args, scope):
         ids = positionals(args[2:])
         # For a bound edit the author controls the schedule, not the existing target. Forcing a run
         # still acts in the target conversation, and choosing a new target still requires reach there.
-        edits = scope.authorized_schedule_edits if head[1] in {"update", "delete", "pause", "resume"} else ()
+        edits = scope.authorized_schedule_edits if head[1] in {"update", "delete", "pause", "resume"} else set()
+        if head[1] == "pause":
+            edits = edits | scope.authorized_schedule_stops
         return (bool(ids) and all(a in edits or scope.owns_automation(a) for a in ids)
                 and (target is None or scope.owns(target)))
     return False
@@ -788,6 +791,8 @@ def guest_bb_allowed(args, scope):
 
 SCHEDULE_EDIT_REASON = ("Only the person who requested this bound schedule or the owner can change or delete it. "
                         "Their current Telegram request could not be verified.")
+# The bridge's own words for a schedule whose place the owner named: they say whom to ask.
+OWNER_PLACE = "schedule_place_by_owner: "
 SCHEDULE_MUTATIONS = {"update", "delete", "pause", "resume", "run"}
 SCHEDULE_ID = re.compile(r"auto_[a-zA-Z0-9_-]{1,120}")
 
@@ -807,11 +812,15 @@ def bound_schedule_problem(commands, mutations, scope):
         return None
     try:
         for args in mutations:
+            # С147: a participant may stop a schedule made at their request even when the owner named its place. A pause can
+            # be undone, so only it asks for the narrower right, and that right is remembered apart from the right to edit.
+            stop = args[1] == "pause"
+            granted = scope.authorized_schedule_stops if stop else scope.authorized_schedule_edits
             ids = positionals(args[2:])
             if not ids or any(not SCHEDULE_ID.fullmatch(a) for a in ids):
                 return SCHEDULE_EDIT_REASON
             for automation in ids:
-                if automation in scope.authorized_schedule_edits:
+                if automation in granted or automation in scope.authorized_schedule_edits:
                     continue
                 bound = bridge.execute("select 1 from state where key glob ? limit 1",
                                        ("schedule:req:*:" + automation,)).fetchone()
@@ -819,11 +828,13 @@ def bound_schedule_problem(commands, mutations, scope):
                     continue
                 if not scope.thread or any(overrides_identity(command) for command in commands):
                     return SCHEDULE_EDIT_REASON
-                check = subprocess.run([os.environ.get("BB_CLI") or "bb", "telegram-projects", "check-schedule-edit", automation],
-                                       capture_output=True, timeout=5, env={**os.environ, "BB_THREAD_ID": scope.thread})
+                check = subprocess.run([os.environ.get("BB_CLI") or "bb", "telegram-projects", "check-schedule-edit", automation,
+                                        *(["--stop"] if stop else [])],
+                                       capture_output=True, text=True, timeout=5, env={**os.environ, "BB_THREAD_ID": scope.thread})
                 if check.returncode != 0:
-                    return SCHEDULE_EDIT_REASON
-                scope.authorized_schedule_edits.add(automation)
+                    said = (check.stderr or "").strip()
+                    return (said.startswith(OWNER_PLACE) and said[len(OWNER_PLACE):].strip()) or SCHEDULE_EDIT_REASON
+                granted.add(automation)
         return None
     finally:
         bridge.close()

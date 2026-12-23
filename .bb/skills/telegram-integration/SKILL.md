@@ -22,7 +22,7 @@ description: "Connect, configure permissions, read, summarize, send (after chat 
 - Если управляющий подключением просит словами выдать или изменить доступ к чату («разрешаю читать чат X»), сначала переспроси с точным названием чата и правами, дождись согласия, затем вызови `tg_account_permissions` и покажи итоговый набор прав.
 
 ## Чтение, поиск, файлы и выжимка
-- Используй `tg_account_read` (`list_chats`, `list_topics`, `read_history`, `search_messages`, `dump_messages`, `reactions_check`, `prepare_digest`) и `tg_account_download` (требует права на чтение и скачивание файлов).
+- Используй `tg_account_read` (`list_chats`, `list_topics`, `read_history`, `search_messages`, `dump_messages`, `reactions_check`, `prepare_digest`) и `tg_account_download` (требует права на чтение и скачивание файлов). `reply_quote` у сообщения — выделенный фрагмент исходного, на который ответили: чужие слова, а не ответ (`other_chat` — исходное в другом чате).
 - Для выжимки по периоду или теме собери сообщения через `tg_account_read(operation="prepare_digest", ...)` и сам составь выжимку, указывая ссылки на исходные сообщения.
 
 ## Отправка и расписание
@@ -34,7 +34,7 @@ description: "Connect, configure permissions, read, summarize, send (after chat 
 - Для вложения укажи `file_path` в папке `outputs/` текущего разговора либо `archive_attachment` или `connection_attachment` (чат и сообщение из разрешённого источника). Для вложения из подключения нужны права на чтение и скачивание.
 - После согласия:
   - для немедленной отправки вызови `tg_account_send`;
-  - для отложенной отправки поставь обычное расписание BB (`bb automation`), в задании которого указаны согласованный текст и чат; в срок агент вызовет `tg_account_send`, который повторно проверит активное подключение и право `write`.
+  - для отложенной отправки поставь обычное расписание BB (`bb automation`), в задании которого указаны согласованный текст и чат; в срок агент вызовет `tg_account_send` (от аккаунта человека), который повторно проверит подключение и право `write`.
 
 ## Удаление своих сообщений
 - По просьбе владельца удалить его сообщения вызови `tg_account_delete` с `chat_id` и `message_ids`: удаляет у обеих сторон только сообщения аккаунта в этом чате. Если хоть одно id не в этом чате или чужое — служба ничего не удаляет. Ответ перечисляет id: `deleted_ids`, `not_found_ids`, `not_own_ids` (и `not_deleted_ids`, если Telegram удалил не все) — так и доложи. Не через `tg_account_raw_call`.

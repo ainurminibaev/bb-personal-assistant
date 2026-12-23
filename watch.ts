@@ -56,6 +56,7 @@ export interface WatchMessage {
   text: string;
   own: boolean;           // written from the connected account itself (the owner), not by the person
   file?: { name: string; size?: number };
+  quote?: { text: string; from?: number; otherChat: boolean };   // С148: the fragment of the original message replied to
 }
 
 export type ReadResult =
@@ -192,16 +193,21 @@ export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number
   const rows = messages.filter(m => m.id > w.after).sort((a, b) => a.id - b.id).map(m => {
     const who = m.own ? "владелец" : (m.sender || "собеседник");
     const file = m.file ? `\n  [файл: ${m.file.name}${files.has(m.id) ? ` → ${files.get(m.id)}` : ""}]` : "";
-    return `№${m.id} · ${m.date ?? ""} · ${who}: ${m.text}${file}`;
+    // The quote is the original message's words: signed, so that it is not taken for the answer.
+    const quote = m.quote ? `\n  [ответ на выделенный фрагмент ${m.quote.otherChat ? "сообщения из другого чата" : `сообщения${m.quote.from ? ` №${m.quote.from}` : ""}`}; `
+      + `это слова исходного сообщения, не ответ: «${m.quote.text.replace(/\s+/g, " ").trim()}»]` : "";
+    return `№${m.id} · ${m.date ?? ""} · ${who}: ${m.text}${quote}${file}`;
   });
   return [`Переписка «${w.title}» после сообщения №${w.after} (подписка ${w.id}):`, ...(rows.length ? rows : ["новых сообщений нет"])].join("\n");
 }
 
-type ServiceMessage = { id: number; date?: string; sender_name?: string; text?: string; own?: boolean; attachment?: { filename?: string; size_bytes?: number } };
+type ServiceMessage = { id: number; date?: string; sender_name?: string; text?: string; own?: boolean; reply_to_id?: number;
+  reply_quote?: { text?: string; other_chat?: boolean }; attachment?: { filename?: string; size_bytes?: number } };
 type ServiceResult = { ok: true; result?: Record<string, unknown> } | { ok: false; error: { code?: string; message?: string } };
 
 const toMessages = (list: unknown): WatchMessage[] => ((list ?? []) as ServiceMessage[]).map(m => ({
   id: m.id, date: m.date, sender: m.sender_name, text: String(m.text ?? ""), own: m.own === true,
+  ...(m.reply_quote?.text ? { quote: { text: String(m.reply_quote.text), from: m.reply_to_id, otherChat: m.reply_quote.other_chat === true } } : {}),
   ...(m.attachment ? { file: { name: m.attachment.filename || `файл ${m.id}`, size: m.attachment.size_bytes } } : {}),
 }));
 

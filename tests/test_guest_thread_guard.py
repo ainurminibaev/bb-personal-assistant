@@ -472,6 +472,59 @@ class GuestGuard(unittest.TestCase):
         with patch.dict(os.environ, {"PATH":self.dir+os.pathsep+os.environ.get("PATH", ""), "FIXTURE_APPROVED":"yes"}):
             self.assertEqual(self.run_hook("s-group", {"command":"bb automation update auto_mine --prompt fixture"}),0)
 
+    def test_owner_named_place_leaves_the_requester_only_the_pause(self):
+        # С147: the owner named the place; the participant who asked for the schedule may stop it and nothing more.
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.execute("insert into state values(?,?)", ("schedule:req:5:thr_group:auto_mine", "102"))
+        stub, calls = os.path.join(self.dir, "bb"), os.path.join(self.dir, "calls")
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "$FIXTURE_CALLS"\n'
+                    '[ "$*" = "telegram-projects check-schedule-edit auto_mine --stop" ] && [ "$FIXTURE_STOP" = yes ] && exit 0\n'
+                    'echo "$FIXTURE_SAYS" >&2; exit 1\n')
+        os.chmod(stub, 0o700)
+
+        def ask(command, says="schedule_place_by_owner: Ask the owner to change it.", stop="yes"):
+            open(calls, "w").close()
+            env = {k: v for k, v in os.environ.items() if not k.startswith("BB_")}
+            env.update(XDG_RUNTIME_DIR=self.dir, PATH=self.dir + os.pathsep + os.environ.get("PATH", ""),
+                       FIXTURE_CALLS=calls, FIXTURE_SAYS=says, FIXTURE_STOP=stop)
+            event = {"session_id": "s-group", "tool_name": "Bash", "tool_input": {"command": command}}
+            r = subprocess.run([sys.executable, self.hook], input=json.dumps(event), capture_output=True, text=True, env=env)
+            with open(calls) as f:
+                return r.returncode, r.stderr.strip(), [c.split("auto_mine")[1].strip() for c in f.read().splitlines()]
+
+        pause, update = "bb automation pause auto_mine", "bb automation update auto_mine --prompt fixture"
+        self.assertEqual(ask(pause), (0, "", ["--stop"]))
+        for command in (update, "bb automation delete auto_mine", "bb automation resume auto_mine", "bb automation run auto_mine"):
+            with self.subTest(command=command):
+                self.assertEqual(ask(command), (2, "Ask the owner to change it.", [""]))
+        # Leave to pause is not leave to edit, in either order within one command.
+        self.assertEqual(ask(pause + " && " + update), (2, "Ask the owner to change it.", ["--stop", ""]))
+        self.assertEqual(ask(update + " && " + pause), (2, "Ask the owner to change it.", [""]))
+        # Any other refusal keeps the general words.
+        for says in ("schedule_requester_unverified", "note schedule_place_by_owner: x", "schedule_place_by_owner: ", ""):
+            for command in (pause, update):
+                with self.subTest(says=says, command=command):
+                    code, words, _ = ask(command, says, stop="no")
+                    self.assertEqual(code, 2)
+                    self.assertTrue(words.startswith("Only the person who requested this bound schedule"), words)
+
+    def test_leave_to_pause_reaches_a_schedule_of_another_target_only_for_the_pause(self):
+        spec = importlib.util.spec_from_file_location("schedule_stop_guard", HOOK)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as bridge:
+            bridge.execute("insert into state values(?,?)", ("schedule:req:5:thr_origin:auto_owner", "102"))
+        ok = SimpleNamespace(returncode=0, stderr="")
+        with sqlite3.connect(os.path.join(self.data, "bb.db")) as db:
+            for granted, reach in (("pause", {"pause"}), ("update", {"pause", "update", "delete", "resume"})):
+                scope = guard.Scope("thr_group", db, self.data)
+                with patch.object(guard.subprocess, "run", return_value=ok):
+                    self.assertIsNone(guard.bound_schedule_problem([], [["automation", granted, "auto_owner"]], scope))
+                for verb in ("pause", "update", "delete", "resume", "run"):
+                    with self.subTest(granted=granted, verb=verb):
+                        self.assertEqual(guard.guest_bb_allowed(["automation", verb, "auto_owner"], scope), verb in reach)
+
     SCHEDULE_VERBS = ("show {}", "runs {}", "update {} --in 5m", "update {} --target-thread {own}", "delete {}",
                       "pause {}", "resume {}", "run {}")
     PLACES = ("", " --project proj_former")
@@ -523,7 +576,7 @@ class GuestGuard(unittest.TestCase):
                     with self.subTest(thread=thread, verb=verb):
                         scope = guard.Scope(thread, db, self.data)
                         args = ["automation", verb, "auto_owner"]
-                        with patch.object(guard.subprocess, "run", return_value=SimpleNamespace(returncode=0 if allowed else 1)) as verify:
+                        with patch.object(guard.subprocess, "run", return_value=SimpleNamespace(returncode=0 if allowed else 1, stderr="")) as verify:
                             self.assertEqual(guard.bound_schedule_problem([], [args], scope),
                                              None if allowed else guard.SCHEDULE_EDIT_REASON)
                         self.assertEqual(verify.call_args.args[0][-2:], ["check-schedule-edit", "auto_owner"])

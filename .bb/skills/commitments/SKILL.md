@@ -29,6 +29,8 @@ Only on the owner's word, and only for groups you are in: private chats are neve
    `bb thread spawn --parent-self --parent-notifications stuck --project <project> --title "Сводка поручений" --prompt "This thread makes the daily digest of commitments. Wait for the scheduled run."`
 4. One recurring schedule on that subthread, at the end of the working day unless the owner named a time:
    `bb automation create --project <project> --name "Сводка поручений" --cron "0 19 * * 1-5" --timezone <zone> --target-thread <subthread> --provider <providerId> --model <model> --reasoning low --prompt "Daily digest of commitments: run vallis-commitments guide and follow it."`
+   In the same turn: `bb telegram-projects bind-schedule --automation <id> --person owner`; a refusal — delete the schedule and
+   tell the owner why. The run sends the digests with `vallis-commitments post` and ends with `NO_REPLY`.
    Check it with `bb automation list --project <project>`, then tell the owner in the same message: which group, at what
    time the digest comes, and that people's words «сделал», «вопрос снят», «решили иначе» in the chat close and change
    the records by themselves at the next digest.

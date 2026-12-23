@@ -12,7 +12,25 @@
 - The same skill is split: the main file holds only what the tools do not say themselves (17 lines instead of 69); states and
   the login moved to `login.md` next to it, read only at `needs_setup`, `needs_login` or `error`.
 - The owner's answer holds in all conversations of the agent: it is not asked again, and it goes word for word, with
-  what the owner added later, to the conversation where the work is. A step that waits for a person is «Жду», not a failure.
+  what the owner added later, to the conversation where the work is. A step that waits for a person is «Жду», not a failure
+  (after a question with buttons — `ask-outcome --waiting`, needs the bridge that has it).
+- `case close` cleans up by itself, also in a turn started by a subthread's outcome: it deletes the schedules recorded
+  in the card and archives the status thread recorded there (`case set <id> --status-thread <thread>`), when this very
+  conversation created them and they are named after the case (`<case id>: …`). Anything else is left alone and named
+  with the reason, in the answer and in the card; closing again finishes what failed and changes nothing otherwise.
+- Statuses of a long task are posted by a separate small thread: a schedule on a busy working subthread lost its due
+  times until the end of the turn. Tasks under 30 minutes get neither the schedule nor the thread.
+
+## 0.4.54
+
+- Schedules: the agent names the place once, right after creating a schedule, and the result of its runs goes there.
+  Needs the Telegram bridge with places for schedules; with an older bridge naming a place is refused, and the agent
+  removes the schedule and says so. How a run sends its result is described in one place: the bridge's skill and
+  `bb telegram-projects send --help`. Schedules made before keep working as they did.
+- Schedules whose place the owner named: the participant who asked for one can pause it; changing, deleting, resuming
+  or running it stays with the owner, and the refusal says whom to ask. Needs the same bridge.
+- Telegram account: a reply to a selected fragment carries that fragment in history, search and `watch read`
+  (`reply_quote`), signed as the original message's words. Messages without a selection are unchanged.
 
 ## 0.4.53
 

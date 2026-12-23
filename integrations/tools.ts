@@ -181,6 +181,7 @@ export function registerTelegramIntegrationTools(
     mcpAnnotations: { readOnlyHint: false, openWorldHint: true },
     description:
       "Read permitted Telegram chats: list_chats, list_topics, read_history, search_messages, dump_messages, reactions_check (dry-run), or prepare_digest. Returns needs_setup=true when Telegram is not connected or the chat lacks read permission. " +
+      "A message that answers a selected fragment has reply_quote: words of the original message, not of the sender. " +
       "Waiting for a person's answer: do not re-read on a schedule — subscribe with `bb personal-assistant watch add --chat <id> --until <when>`; one message per batch of answers comes to the thread, read it with `watch read` (skill people-messages).",
     parameters: z.object({
       operation: z.enum([
