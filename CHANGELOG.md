@@ -19,7 +19,7 @@
   conversation created them and they are named after the case (`<case id>: …`). Anything else is left alone and named
   with the reason, in the answer and in the card; closing again finishes what failed and changes nothing otherwise.
   A participant can have closed only a case they gave themselves, the owner any; the card says what was removed and at
-  whose request. Needs the bridge 0.9.88 or later.
+  whose request. Needs the bridge with `turnPeople` (0.9.110): install the bridge first.
 - Statuses of a long task are posted by a separate small thread: a schedule on a busy working subthread lost its due
   times until the end of the turn. Tasks under 30 minutes get neither the schedule nor the thread.
 

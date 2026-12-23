@@ -19,36 +19,47 @@ export interface Cleanup {
   names: Record<string, string>;    // what the removed things were called, for the card
 }
 
-const turnAuthor = z.object({ by: z.number(), role: z.enum(["owner", "access", "member"]) }).passthrough().nullable();
-/** Whose message this turn answers: one person, nobody the bridge can name, or the bridge did not say. */
-export type Closer = { by: number; owner: boolean } | "nobody" | "unknown";
+const turnPeople = z.object({ conversation: z.boolean(), people: z.array(z.number()), owner: z.boolean() }).passthrough().nullable();
+/** Whose words are in this turn: people (none — the agent's own work), a subthread, or the bridge did not say. */
+export type Closer = { people: number[]; owner: boolean } | "subthread" | "unknown";
 
 export async function closerOf(sdk: BbPluginApi["sdk"], threadId: string): Promise<Closer> {
   try {
-    const a = await timed(sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "turnAuthor", input: { threadId }, outputSchema: turnAuthor }));
-    return a ? { by: a.by, owner: a.role === "owner" } : "nobody";
+    const a = await timed(sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "turnPeople", input: { threadId }, outputSchema: turnPeople }));
+    return !a ? "unknown" : a.conversation ? { people: a.people, owner: a.owner } : "subthread";
   } catch { return "unknown"; }
 }
 
+/** The person among the turn's people who gave the case: by the recorded id, or by being this private chat's person. */
+const giver = (card: Card, people: number[]) =>
+  people.find(id => card.byId === String(id)) ?? people.find(id => card.chat.startsWith(`tg:${id}:`));
+
 /**
  * Closing a case removes its schedules, so a participant may have closed only a case they gave themselves; the owner —
- * any. A turn of no person (the outcome of a subthread, a schedule) is the agent finishing its own work.
+ * any. A turn with no person's words (a subthread's outcome, a schedule) is the agent finishing its own work, and so is
+ * the case's own working subthread. Only a chat with other people in it is asked about: the owner's chat and a plain
+ * thread have none.
  */
-export function closingRefusal(card: Card, closer: Closer): string | null {
-  if (closer === "nobody") return null;
-  if (closer === "unknown") return card.chatKind === "group" || card.chatKind === "person"
-    ? "Мост не ответил, кто просит закрыть дело: ничего не закрыто и не снято. Повтори команду через минуту." : null;
-  if (closer.owner || card.byId === String(closer.by) || card.chat.startsWith(`tg:${closer.by}:`)) return null;
-  return `Дело ${card.id} поручил ${card.by || "другой человек"}, а сейчас просит не он: закрыть его может поручивший или владелец. `
-    + `Ничего не закрыто и не снято. Работа сделана — запиши итог: case set ${card.id} --state done_unverified --note "<итог>"; закроешь в ходе проверки по расписанию или по слову поручившего.`;
+export function closingRefusal(card: Card, closer: Closer, threadId: string): string | null {
+  if (!/^tg:-?\d+:/.test(card.chat) || card.chatKind === "owner") return null;
+  const nothing = "Ничего не закрыто и не снято.";
+  if (closer === "unknown") return `Мост не ответил, кто просит закрыть дело. ${nothing} Повтори команду через минуту; ответит так же — пусть о закрытии напишет поручивший или владелец.`;
+  if (closer === "subthread") return card.thread === threadId ? null
+    : `Закрыть дело ${card.id} может его рабочий подтред${card.thread ? ` ${card.thread}` : ""} или сам разговор. ${nothing}`;
+  if (!closer.people.length || closer.owner || giver(card, closer.people) !== undefined) return null;
+  return (card.byId ? `Дело ${card.id} поручил ${card.by || "другой человек"}, а сейчас просит не он: закрыть его может поручивший или владелец.`
+    : `В деле ${card.id} не записано, кто его поручил: по просьбе участника закрыть его может только владелец.`)
+    + ` ${nothing} Работа сделана и проверена — запиши итог (case set ${card.id} --state done_unverified --note "<итог>") и поручи закрытие рабочему подтреду дела. `
+    + "Просят отменить или прекратить — спроси поручившего или владельца, сам не закрывай.";
 }
 
 /** The closer in words, for the card's journal. */
 export function closerWords(card: Card, closer: Closer): string {
-  if (closer === "nobody") return "без просьбы человека: итог подтреда, расписание или ход нескольких людей";
-  if (closer === "unknown") return "кто просил, мост не сообщил";
+  if (closer === "subthread") return "закрыл рабочий подтред";
+  if (closer === "unknown" || !closer.people.length) return "без просьбы в Telegram";
   if (closer.owner) return "просил владелец";
-  return `просил ${card.by || `участник ${closer.by}`}`;   // only the one who gave the case gets this far
+  const id = giver(card, closer.people);
+  return `просил ${card.byId === String(id) && card.by ? card.by : `участник ${id}`}`;
 }
 
 const automations = z.array(z.object({

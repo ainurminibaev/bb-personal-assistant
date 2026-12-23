@@ -465,8 +465,11 @@ export async function runCase(
         const asking = Number(f.one("--message") ?? replyHere);
         const author = chatCtx.kind === "person" ? { name: "", id: /^tg:(\d+):/.exec(chatCtx.key)?.[1] ?? "" }
           : ctx.threadId && Number.isSafeInteger(asking) && asking > 0 ? await authorOf(bb.sdk, ctx.threadId, asking, chatCtx.key, installation, until) : null;
+        // No message named: the one person whose words are in this turn. Several — none is guessed.
+        const now = author?.id || chatCtx.kind !== "group" || !ctx.threadId ? "unknown" : await closerOf(bb.sdk, ctx.threadId);
+        const giver = typeof now === "object" && now.people.length === 1 ? String(now.people[0]) : undefined;
         const c = openCase(root, { title: f.one("--title") ?? "", chat, chatKind: chatCtx.kind, place: f.one("--place"),
-          by: f.one("--by") || author?.name || undefined, byId: author?.id || undefined, message: f.one("--message"),
+          by: f.one("--by") || author?.name || undefined, byId: author?.id || giver, message: f.one("--message"),
           thread: f.one("--thread"), next: f.one("--next"), promise: f.one("--promise"), schedule: f.one("--schedule"), space: f.one("--space"),
           deliver, refs: taskRefs([f.one("--title"), f.one("--text"), f.one("--next"), f.one("--promise")].filter(Boolean).join("\n"), taskFormat(installation)) });
         const dest = c.deliver ? ` Адрес ответа: ${formatDeliveryTarget(c.deliver)}.` : "";
@@ -591,8 +594,8 @@ export async function runCase(
       }
       case "close": {
         const id = f.pos[0]; const asked = mine(id);
-        const closer: Closer = terminal ? "nobody" : await closerOf(bb.sdk, ctx.threadId!);
-        const refusal = closingRefusal(asked, closer);
+        const closer: Closer = terminal ? "unknown" : await closerOf(bb.sdk, ctx.threadId!);
+        const refusal = terminal ? null : closingRefusal(asked, closer, ctx.threadId!);
         if (refusal) return { exitCode: 1, stderr: refusal };
         const by = terminal ? "из терминала сервера" : closerWords(asked, closer);
         // Not a refusal: the result line is the agent's words. Only a reminder of the mark the case has, as seen here.

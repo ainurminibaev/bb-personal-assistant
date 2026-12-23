@@ -67,7 +67,7 @@ async function setup({ organization = true, binding = { projectId: "proj", threa
           // The bridge's list of people with rights (Telegram ids and names).
           if (pluginId === "telegram-projects" && method === "rightsAccess" && rights) return outputSchema.parse(rights);
           if (pluginId === "automations") return outputSchema.parse(automations && method === "automations_list" && input?.projectId === "proj" ? automations : [{ id: "auto_a", enabled: true }]);
-          if (pluginId === "telegram-projects" && method === "turnAuthor") return null;
+          if (pluginId === "telegram-projects" && method === "turnPeople") return { conversation: true, people: [], owner: false };
           if (pluginId === "telegram-projects" && method === "conversationOf") return outputSchema.parse(conversations[input.threadId] ?? null);
           if (pluginId === "tool-catalog" && method === "registry" && catalog) return outputSchema.parse({ sources: catalog });
           // The bridge's archive, read as a conversation reads it: one list of messages per chat, all its topics together
