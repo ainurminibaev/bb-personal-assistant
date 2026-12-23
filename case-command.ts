@@ -9,6 +9,7 @@ import {
   readIndex, recordCleanup, releaseDeliveryLease, setCase,
   type Card, type DeliveryTarget, type IndexRow,
 } from "./cases";
+import { termOf } from "./case-term";
 import { cleanUpCase, closerOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
 import { appendTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, placeOf, readTraces, sameSpace, type PlaceKind, type Trace, type Viewer } from "./traces";
@@ -522,7 +523,9 @@ export async function runCase(
         }
 
         // Atomically acquire an in-flight lease and validate closed / delivered / uncertain guards under withLock.
-        const acquired = acquireDeliveryLease(root, id, { force: f.has("--force"), byThread: ctx.threadId });
+        const before = readCard(root, id);
+        const term = before.delivered && !f.has("--force") ? await termOf(bb.sdk, before) : undefined;
+        const acquired = acquireDeliveryLease(root, id, { force: f.has("--force"), byThread: ctx.threadId, term });
         if (!acquired.ok) return { exitCode: 1, stderr: acquired.message };
 
         const c = acquired.card;
@@ -556,7 +559,8 @@ export async function runCase(
             });
             const msg = typeof parsed.messageId === "number" ? `, msg ${parsed.messageId}` : "";
             const note = parsed.note ? ` ${parsed.note}` : "";
-            return { exitCode: 0, stdout: `Доставлено по делу ${c.id} (${targetText}${msg}).${note}` };
+            const lost = before.delivered?.uncertain && !f.has("--force") ? ` Прошлая отправка (${before.delivered.at}) так и не подтверждена: посмотри в чате, дошла ли она.` : "";
+            return { exitCode: 0, stdout: `Доставлено по делу ${c.id} (${targetText}${msg}).${note}${lost}` };
           }
 
           const reason = (res.stderr || parsed?.note || res.stdout || "bridge_send_failed").trim();

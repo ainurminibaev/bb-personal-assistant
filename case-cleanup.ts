@@ -88,11 +88,11 @@ type Automation = z.infer<typeof automations>[number] & { projectId: string };
 type StatusThread = { title?: string | null; parentThreadId?: string | null; archivedAt?: unknown };
 
 const CALL_MS = 10_000;
-const words = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").slice(0, 160);
+export const words = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").slice(0, 160);
 const absent = (e: unknown) => /not[ _-]?found|\b404\b/i.test(words(e));
 const named = (name: string | null | undefined, id: string) => String(name ?? "").replace(/^\P{L}+/u, "").startsWith(`${id}:`);
 
-async function timed<T>(call: Promise<T>): Promise<T> {
+export async function timed<T>(call: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("BB не ответил вовремя")), CALL_MS); });
   return Promise.race([call, late]).finally(() => clearTimeout(timer));
@@ -100,7 +100,7 @@ async function timed<T>(call: Promise<T>): Promise<T> {
 
 /** Every schedule of this BB: one may be stored in another project than the conversation's present one, or in the
  * personal project, which BB lists only when asked. */
-async function allSchedules(sdk: BbPluginApi["sdk"]): Promise<Map<string, Automation>> {
+export async function allSchedules(sdk: BbPluginApi["sdk"]): Promise<Map<string, Automation>> {
   const projects = await sdk.projects.list({ includePersonal: true }) as { id: string }[];
   const lists = await Promise.all(projects.map(async p => (await sdk.plugins.callRpc({
     pluginId: "automations", method: "automations_list", input: { projectId: p.id }, outputSchema: automations,

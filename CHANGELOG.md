@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `case deliver` counts a duplicate within one term of the case's schedule: a daily report goes out every day without
+  `--force`, a turn repeated within its term is still refused, after a restart too. The term is BB's own record of the run;
+  a run by hand is not a new one. The refusals no longer advise `--force`, except when a sent message is known not to
+  have arrived.
+
 ## 0.4.55
 
 - `google-connect link --page`: a person signs the agent's Google account in and copies nothing. Google returns them to

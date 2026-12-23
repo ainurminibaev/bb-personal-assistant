@@ -8,8 +8,8 @@ import plugin from "../dist/server.js";
 
 // An installation folder and a BB with: the owner's private chat (bound to topic 0), a group topic conversation, and
 // subthreads of both. Schedules: the case's own one is on until removed.
-async function setup({ conversations = null, binding = { projectId: "proj", threadId: "owner-chat" }, pluginDir = null } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "cases-"));
+async function setup({ conversations = null, binding = { projectId: "proj", threadId: "owner-chat" }, pluginDir = null, root: kept = null } = {}) {
+  const root = kept ?? mkdtempSync(join(tmpdir(), "cases-"));
   const threads = {
     "owner-chat": { id: "owner-chat", title: "🟢 Действующий · Личный помощник", parentThreadId: null },
     "owner-chat-2": { id: "owner-chat-2", title: "⏸ Резерв · Личный помощник", parentThreadId: null },
@@ -50,6 +50,10 @@ async function setup({ conversations = null, binding = { projectId: "proj", thre
             state.deleted.push(`${input.projectId}:${input.automationId}`);
             state.made = state.made.filter(a => a.id !== input.automationId);
             return outputSchema.parse({ ok: true });
+          }
+          if (method === "automations_runs") {
+            if (state.broken) throw Error(state.broken);
+            return outputSchema.parse({ runs: state.runs?.[input.automationId] ?? [], nextCursor: null });
           }
           if (pluginId === "automations" && state.made.some(a => a.projectId)) return outputSchema.parse(state.made.filter(a => a.projectId === input.projectId));
           if (pluginId === "automations") return outputSchema.parse(state.made.length ? state.made : [...state.live].map(id => ({ id, enabled: true })));
@@ -691,6 +695,68 @@ setTimeout(() => {
     assert.match(blocked[0].stderr, /delivery_in_progress/);
     assert.equal(readFileSync(logFile, "utf8").trim().split("\n").length, 1);
   } finally {
+    if (prevCli === undefined) delete process.env.BB_CLI; else process.env.BB_CLI = prevCli;
+  }
+});
+
+test("a daily result goes out once per term of the case's schedule, without --force", async () => {
+  const binDir = mkdtempSync(join(tmpdir(), "fake-bb-")), log = join(binDir, "calls"), mode = join(binDir, "mode");
+  writeFileSync(mode, "ok"); writeFileSync(log, "");
+  writeFileSync(join(binDir, "bb"), `#!/usr/bin/env node
+const fs = process.getBuiltinModule("node:fs");
+fs.appendFileSync(${JSON.stringify(log)}, process.argv.at(-1) + "\\n");
+if (fs.readFileSync(${JSON.stringify(mode)}, "utf8") === "ok") process.stdout.write(JSON.stringify({ sent: true, messageId: 253 }));
+else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
+`, { mode: 0o755 });
+  const sentTexts = () => readFileSync(log, "utf8").trim().split("\n").filter(Boolean);
+  const prevPath = process.env.PATH, prevCli = process.env.BB_CLI;
+  process.env.PATH = `${binDir}:${prevPath}`; process.env.BB_CLI = join(binDir, "bb");
+  try {
+    const conversations = { group: { kind: "group", chatId: -100555, topicId: 7 } }, DAY = 86_400_000, term = Date.now() - 60_000;
+    const daily = { id: "auto_daily", name: "Просрочки", enabled: true, nextRunAt: term + DAY, trigger: { triggerType: "schedule" } };
+    const ran = (scheduledFor, more = {}) => ({ status: "succeeded", trigger: "schedule", scheduledFor, ...more });
+    let h = await setup({ conversations }); h.state.made = [daily];
+    const id = (await h.run("group", "open", "--title", "Просрочки", "--message", "5", "--schedule", "auto_daily")).stdout.split("\n")[0].trim();
+    const card = async () => JSON.parse((await h.run("group", "show", id)).stdout);
+    assert.deepEqual((await card()).schedules, ["auto_daily"]);
+    const deliver = text => h.run("group", "deliver", id, "--text", text);
+    // Yesterday's report went out a minute after its term.
+    h.state.runs = { auto_daily: [ran(term - DAY)] };
+    assert.equal((await deliver("вчера")).exitCode, 0);
+    const file = join(h.root, "local", "cases", `${id}.md`), yesterday = new Date(term - DAY + 60_000).toISOString();
+    const backdate = () => writeFileSync(file, readFileSync(file, "utf8").replace(/("at":\s*")[^"]+/, `$1${yesterday}`));
+    backdate(); assert.equal((await card()).delivered.at, yesterday);
+
+    // The next day before the term, and after a run by hand or a skipped one: still yesterday's result.
+    for (const more of [[], [ran(term, { trigger: "manual" })], [ran(term, { status: "skipped" })]]) {
+      h.state.runs = { auto_daily: [...more, ran(term - DAY)] };
+      const again = await deliver("ещё раз"); assert.equal(again.exitCode, 1); assert.match(again.stderr, /already_delivered/);
+      assert.doesNotMatch(again.stderr, /--force/, "the refusal does not teach to go around it");
+      assert.match(again.stderr, /следующего срока/);
+    }
+    // BB does not tell the runs: refused, and said why.
+    h.state.runs = { auto_daily: [ran(term), ran(term - DAY)] }; h.state.broken = "сбой"; const list = h.state.made;
+    const unknown = await deliver("сегодня"); assert.equal(unknown.exitCode, 1); assert.match(unknown.stderr, /узнать не удалось \(сбой\).*через минуту/);
+    h.state.broken = null; h.state.made = list;
+
+    // Today's term: a new report. The same turn repeated, also after a restart of everything, is refused.
+    h.state.runs = { auto_daily: [ran(term, { status: "running" }), ran(term - DAY)] };
+    const today = await deliver("сегодня"); assert.equal(today.exitCode, 0, today.stderr);
+    assert.match((await deliver("сегодня")).stderr, /already_delivered/);
+    const runs = h.state.runs; h = await setup({ conversations, root: h.root }); h.state.made = [daily]; h.state.runs = runs;
+    assert.match((await deliver("сегодня")).stderr, /already_delivered/);
+    assert.deepEqual(sentTexts(), ["вчера", "сегодня"]);
+
+    // Unclear whether it arrived: not repeated in its term, the next term goes out and says to look.
+    backdate(); writeFileSync(mode, "unknown");
+    assert.equal((await deliver("неясно")).exitCode, 1);
+    assert.match((await deliver("неясно")).stderr, /delivery_uncertain/);
+    backdate(); writeFileSync(mode, "ok");
+    const next = await deliver("новый срок"); assert.equal(next.exitCode, 0, next.stderr); assert.match(next.stdout, /не подтверждена/);
+    assert.equal((await card()).state, "open");
+    assert.deepEqual(sentTexts(), ["вчера", "сегодня", "неясно", "новый срок"]);
+  } finally {
+    process.env.PATH = prevPath;
     if (prevCli === undefined) delete process.env.BB_CLI; else process.env.BB_CLI = prevCli;
   }
 });

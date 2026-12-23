@@ -338,26 +338,30 @@ function describe(a: SetArgs): string {
 export function acquireDeliveryLease(
   root: string,
   id: string,
-  opts: { force?: boolean; byThread?: string; ttlMs?: number } = {},
+  opts: { force?: boolean; byThread?: string; ttlMs?: number; term?: { last: number | null; next: number | null; unknown?: string } } = {},
   now = new Date(),
 ): { ok: true; card: Card; lease: DeliveryLease } | { ok: false; code: string; message: string } {
   const ttl = opts.ttlMs ?? DELIVERY_LEASE_MS;
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
     if (c.state === "closed" && !opts.force) {
-      return { ok: false as const, code: "case_closed", message: `case_closed: дело ${c.id} уже закрыто. Если действительно нужно отправить сообщение по закрытому делу — добавь --force.` };
+      return { ok: false as const, code: "case_closed", message: `case_closed: дело ${c.id} уже закрыто, итог по нему больше не отправляется. Просят что-то ещё — ответь обычным итогом хода или открой новое дело.` };
     }
     const d = c.deliver;
     if (!d || (!d.person && !d.chat && !d.topic)) {
       return { ok: false as const, code: "no_delivery_target", message: `no_delivery_target: у дела ${c.id} не задан адрес ответа. Задай его через case set ${c.id} --deliver-chat … [--deliver-topic …] или --deliver-person …` };
     }
-    if (c.delivered && !opts.force) {
+    // Once per term of the case's schedule: what was sent before the last term belongs to an earlier one.
+    const term = opts.term, earlier = term?.last != null && term.last > new Date(c.delivered?.at ?? NaN).getTime();
+    if (c.delivered && !opts.force && !earlier) {
+      const when = `${c.delivered.at}${typeof c.delivered.messageId === "number" ? `, msg ${c.delivered.messageId}` : ""}`;
+      const next = term?.unknown ? ` Срок расписания узнать не удалось (${term.unknown}): если это итог нового срока, повтори ту же команду через минуту.`
+        : term?.next ? ` Итог следующего срока (${new Date(term.next).toISOString()}) уйдёт как обычно.` : "";
       if (c.delivered.uncertain) {
         const note = c.delivered.note ? ` (${c.delivered.note})` : "";
-        return { ok: false as const, code: "delivery_uncertain", message: `delivery_uncertain: предыдущая отправка по делу ${c.id} (${c.delivered.at}) не подтверждена или выполнена частично${note}. Проверь чат перед повтором; если нужно отправить снова — добавь --force.` };
+        return { ok: false as const, code: "delivery_uncertain", message: `delivery_uncertain: предыдущая отправка по делу ${c.id} (${when}) не подтверждена или выполнена частично${note}. Посмотри в чате, дошло ли: дошло — ничего не отправляй; точно не дошло — повтори с --force.${next}` };
       }
-      const msg = typeof c.delivered.messageId === "number" ? `, msg ${c.delivered.messageId}` : "";
-      return { ok: false as const, code: "already_delivered", message: `already_delivered: итог по делу ${c.id} уже доставлен (${c.delivered.at}${msg}). Не повторяй отправку без нужды; если нужно отправить ещё раз — добавь --force.` };
+      return { ok: false as const, code: "already_delivered", message: `already_delivered: итог по делу ${c.id} уже доставлен (${when}), второй раз не отправляй: человек его видит.${next}` };
     }
     if (c.delivering) {
       const age = now.getTime() - new Date(c.delivering.at).getTime();
