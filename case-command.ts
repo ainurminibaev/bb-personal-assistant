@@ -6,9 +6,10 @@ import { z } from "zod";
 import {
   acquireDeliveryLease, checkCases, closeCase, findCases, formatDeliveryTarget, listCases,
   normalizeDeliveryTarget, noteElsewhere, openCase, readCard, recordDelivery, recordDeliveryFailure,
-  readIndex, releaseDeliveryLease, setCase,
+  readIndex, recordCleanup, releaseDeliveryLease, setCase,
   type Card, type DeliveryTarget, type IndexRow,
 } from "./cases";
+import { cleanUpCase } from "./case-cleanup";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
 import { appendTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, placeOf, readTraces, sameSpace, type PlaceKind, type Trace, type Viewer } from "./traces";
 import { taskFormat, employeeTrackers, trackerRights, type CatalogSource } from "./tracker-access";
@@ -335,9 +336,9 @@ export function flags(argv: string[]): { pos: string[]; one: (k: string) => stri
 const row = (r: IndexRow) => `${r.id} | ${r.state} | ${r.title} | ${r.next} | ${r.place} | ${r.by} | ${r.date}`;
 
 export const CASE_USAGE = "bb personal-assistant case open --title … [--by …] [--place …] [--message …] [--thread …] [--next …] [--promise …] [--schedule auto_…] [--space …] [--text <the assignment as given>] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …]\n"
-  + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--no-waiting] [--promise …] [--schedule auto_…] [--unschedule auto_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …]\n"
+  + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--no-waiting] [--promise …] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …]\n"
   + "  | deliver <id> (--text … | --text-file …) [--file …] [--reply-to …] [--force]\n"
-  + "  | close <id> [--result …] | show <id> | list [--here|--all] [--closed] | find <words> [--all] | check [--here|--all]";
+  + "  | close <id> [--result …] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed] | find <words> [--all] | check [--here|--all]";
 
 const isPosInt = (v: string | undefined): boolean => Boolean(v && /^\d+$/.test(v.trim()) && Number(v.trim()) > 0);
 
@@ -475,7 +476,7 @@ export async function runCase(
         const id = f.pos[0]; mine(id);
         const exp = explicitDeliveryFromFlags(f);
         if (exp.error) return { exitCode: 2, stderr: exp.error };
-        const c = setCase(root, id, { state: f.one("--state"), next: f.one("--next"), thread: f.one("--thread"),
+        const c = setCase(root, id, { state: f.one("--state"), next: f.one("--next"), thread: f.one("--thread"), statusThread: f.one("--status-thread"),
           waitingWho: f.one("--waiting-who"), waitingWhat: f.one("--waiting-what"), waitingBack: f.one("--waiting-back"),
           noWaiting: f.has("--no-waiting"), promise: f.one("--promise"), scheduleAdd: f.many("--schedule"),
           scheduleRemove: f.many("--unschedule"), space: f.one("--space"), person: f.one("--person"),
@@ -592,11 +593,18 @@ export async function runCase(
         const id = f.pos[0]; mine(id);
         // Not a refusal: the result line is the agent's words. Only a reminder of the mark the case has, as seen here.
         const done = (await receivedHere())(id);
-        const { card, schedules } = closeCase(root, id, f.one("--result") ?? "");
+        const closed = closeCase(root, id, f.one("--result") ?? "");
+        const cleaned = await cleanUpCase(bb.sdk, closed, ctx.threadId, async threadId => {
+          const c = await chatContextOf(bb.sdk, threadId);
+          return c.silent ? null : c.key;
+        });
+        const card = recordCleanup(root, id, cleaned);
         const lines = [`${card.id}: закрыто.`];
         if (done) lines.push(`У дела есть отметка итога (${ORIGIN_WORDS[done.from]}, `
           + `${done.at.slice(0, 16).replace("T", " ")} UTC): если в итоге закрытия написано «не получено» — исправь: case set ${card.id} --note …`);
-        if (schedules.length) lines.push(`Сними расписания дела: ${schedules.map(s => `bb automation delete ${s}`).join("; ")}`);
+        if (cleaned.schedules.length) lines.push(`Расписания дела сняты: ${cleaned.schedules.join(", ")}.`);
+        if (cleaned.thread) lines.push("Тред статуса убран в архив.");
+        for (const l of cleaned.left) lines.push(`Не убрано: ${l.what} — ${l.why}. Записано в карточке; повтори case close ${card.id} или убери сам${l.what.startsWith("auto_") ? `: bb automation delete ${l.what}` : ""}.`);
         lines.push(`Найди и сними забытые: bb automation list --project ${ctx.projectId} — имена, начинающиеся с «${card.id}:».`);
         if (card.thread) lines.push(`Отметка уборки: bb thread-cleanup task ${card.thread} closed`);
         return { exitCode: 0, stdout: lines.join("\n") };

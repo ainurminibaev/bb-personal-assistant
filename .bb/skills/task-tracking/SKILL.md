@@ -28,8 +28,11 @@ A run of a schedule cannot create a new schedule (BB refuses: «Threads executin
 ## Status
 
 - On request («что с задачей?») — answer at once, in the same place.
-- Every 30 minutes while a task is open longer than 30 minutes: one recurring schedule on **the task's subthread**, not on this conversation's thread — a run there reads only the task's own state, a run here would carry the whole conversation. `bb automation create --project <project> --name "Статус: <task>" --cron "*/30 * * * *" --timezone <IANA zone> --target-thread <subthread> --provider <providerId> --model <model> --reasoning low --prompt "<status of this task>"`. Set it when the task passes 30 minutes; remove it when the task closes.
-- Right after creating it name the place where the task was given: `bb telegram-projects bind-schedule --automation <id> --here` (or `--topic "<topic>"`, `--person <person>|owner`). The run came in the middle of your work — post the status with `bb telegram-projects send --text "…"` (it goes to that place) and go on working. One message per run: done / going on / left / waiting for whom, next step. If nothing changed since the last status, say so in one line. Several open tasks in one place: each posts its own short line.
+- Every 30 minutes, only for a task that will take or has taken longer than 30 minutes; a shorter one gets neither the schedule nor the thread. The schedule stands on **a separate small status thread** — not on the working subthread (a long turn there swallows the due times) and not on this conversation (every run would carry all of it). Three steps, both names start with the case id:
+  1. `bb thread spawn --parent-self --parent-notifications stuck --project <project> --title "<case id>: статус" --prompt "This thread only posts the statuses of the case. Wait for the schedule."`
+  2. `bb automation create --project <project> --name "<case id>: статус" --cron "*/30 * * * *" --timezone <IANA zone> --target-thread <status thread> --provider <providerId> --model <model> --reasoning low --prompt "case show <case id>, then the last lines of bb thread log <working subthread>; one short status. Do not do the task itself."`
+  3. `case set <case id> --schedule <automation id> --status-thread <status thread>` — closing the case removes both.
+- Right after creating it name the place where the task was given: `bb telegram-projects bind-schedule --automation <id> --here` (or `--topic "<topic>"`, `--person <person>|owner`). One message per run: done / going on / left / waiting for whom, next step. If nothing changed since the last status, say so in one line. Several open tasks in one place: each posts its own short line.
 
 ## Reminders to people
 
@@ -53,7 +56,7 @@ When you promised to come back with an answer later, deliver the finished result
 
 ## Closing
 
-A question, a partial answer or a sent request keep the task open. Close it only after checking the result against its condition and handing it to whoever asked (via `case deliver <id> --text "…"` when returning to a saved chat/topic) — or when they accept a partial result or cancel. Then: `case close <id> --result "<what was handed over, where>"` — it prints the schedules to remove and the cleanup mark; run them. Cancel its schedules, give the subthread the title «готово, проверено» (or «отменено») without ⏳, and mark it closed: `bb thread-cleanup task <subthread> closed` — only then may the thread cleanup archive it, and remove the 30-minute status schedule if no other task is open here.
+A question, a partial answer or a sent request keep the task open. Close it only after checking the result against its condition and handing it to whoever asked (via `case deliver <id> --text "…"` when returning to a saved chat/topic) — or when they accept a partial result or cancel. Then: `case close <id> --result "<what was handed over, where>"` — it deletes the schedules and archives the status thread recorded in the card by itself, in any turn. A line «Не убрано» names what stayed and why (it is in the card too): close again, or ask the owner when the thing is not of this conversation. Then give the subthread the title «готово, проверено» (or «отменено») without ⏳, and mark it closed: `bb thread-cleanup task <subthread> closed` — only then may the thread cleanup archive it.
 
 ## A new conversation
 

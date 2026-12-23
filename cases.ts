@@ -53,7 +53,8 @@ export interface Card {
   thread: string;          // the case's subthread
   next: string;            // the next step in words
   waiting: { who?: string; what?: string; back?: string } | null;
-  schedules: string[];     // BB schedules of this case
+  schedules: string[];     // BB schedules of this case; on a closed card — those its clean-up has not removed yet
+  statusThread?: string | null;   // the small thread that posts the statuses of a long task
   promises: string[];      // what was promised to people, with dates
   places: string[];        // links to spaces (tracker task, document, branch)
   people: string[];
@@ -68,7 +69,7 @@ const JOURNAL_KEEP = 10;
 const ARCHIVE_DAYS = 90;
 const DELIVERY_LEASE_MS = 120_000;
 const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "chatKind", "place", "by", "byId", "message", "thread",
-  "next", "waiting", "schedules", "promises", "places", "people", "deliver", "delivered", "delivering", "result"];
+  "next", "waiting", "schedules", "statusThread", "promises", "places", "people", "deliver", "delivered", "delivering", "result"];
 
 const optStr = (v: unknown): string | undefined => {
   if (v === null || v === undefined) return undefined;
@@ -245,7 +246,7 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
 }
 
 export interface SetArgs { state?: string; next?: string; thread?: string; waitingWho?: string; waitingWhat?: string;
-  waitingBack?: string; noWaiting?: boolean; promise?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
+  statusThread?: string; waitingBack?: string; noWaiting?: boolean; promise?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
   space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string;
   quiet?: boolean }   // quiet: a housekeeping line of the installation itself, no trace
 
@@ -260,6 +261,7 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     }
     if (a.next !== undefined) c.next = a.next;
     if (a.thread) c.thread = a.thread;
+    if (a.statusThread !== undefined) c.statusThread = a.statusThread || null;
     if (a.noWaiting) {
       c.waiting = null;
       if (!a.state && c.state === "waiting") c.state = "open";   // the answer came: nobody is awaited any more
@@ -424,22 +426,44 @@ export function recordDeliveryFailure(root: string, id: string, reason: string, 
   });
 }
 
-/** Close: the card says closed with its result; the schedules to remove are returned to the caller. */
-export function closeCase(root: string, id: string, result: string, now = new Date()): { card: Card; schedules: string[] } {
+/** Close: the card says closed with its result. Its schedules and status thread stay on the card until the clean-up
+ * removes them (`recordCleanup`), so a clean-up cut short is seen there and finished by closing again. */
+export function closeCase(root: string, id: string, result: string, now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
-    const schedules = c.schedules;
+    // Closing again only finishes the clean-up (or corrects the result): no second «закрыто» in the journal and traces.
+    if (c.state === "closed" && (!result || result === c.result)) return c;
     c.state = "closed";
     c.result = result || c.result;
     c.waiting = null;
-    c.schedules = [];
     c.delivering = null;
     c.since = now.toISOString();
     c.journal.push(`${stamp(now)} закрыто${result ? `: ${result}` : ""}`);
     c.journal = c.journal.slice(-JOURNAL_KEEP);
     save(root, c, now);
     caseTrace(root, c, "closed", result ? `закрыто: ${result}` : "закрыто", now, "done");
-    return { card: c, schedules };
+    return c;
+  });
+}
+
+/** What the clean-up removed leaves the card; what it could not remove stays there, with the reason in the journal. */
+export function recordCleanup(root: string, id: string, done: { schedules: string[]; thread: boolean; left: { what: string; why: string }[] },
+  now = new Date()): Card {
+  return withLock(casesDir(root), () => {
+    const c = readCard(root, id);
+    const gone = new Set(done.schedules);
+    const removed = c.schedules.filter(s => gone.has(s));
+    c.schedules = c.schedules.filter(s => !gone.has(s));
+    if (done.thread && c.statusThread) { removed.push(c.statusThread); c.statusThread = null; }
+    const lines = [
+      ...(removed.length ? [`убрано при закрытии: ${removed.join(", ")}`] : []),
+      ...done.left.map(l => `не убрано при закрытии: ${l.what} — ${l.why}`),
+    ].filter(l => !c.journal.some(j => j.endsWith(` ${l}`)));   // the same refusal again is not a new line
+    if (!removed.length && !lines.length) return c;
+    c.journal.push(...lines.map(l => `${stamp(now)} ${l}`));
+    c.journal = c.journal.slice(-JOURNAL_KEEP);
+    save(root, c, now);
+    return c;
   });
 }
 
