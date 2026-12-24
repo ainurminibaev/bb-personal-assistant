@@ -19,6 +19,7 @@ from pathlib import Path
 
 import codex_requirements
 import organization
+import work_tools
 
 OK, FAIL, OWNER, UNCHECKED = "прошло", "не прошло", "решение владельца", "не проверено"
 # Fingerprints of the model logins of the server's employees (only 8 hex of a hash, never a value): a folder the
@@ -129,6 +130,49 @@ def check_guest_guard(root, data_dir, home, run=subprocess.run):
         return failed(f"не удалось проверить защиту гостевых разговоров ({type(error).__name__})", "проверить вручную")
     where = f"Claude Code и Codex ({codex_home})" if codex else "Claude Code, Codex не установлен"
     return _row("guest_guard", OK, f"защита гостевых разговоров стоит и разрешена: {where}, папок {len(folders)}")
+
+
+def check_guest_tools(root, data_dir, run=subprocess.run, lists=Path("/etc/vallis-guest-guard")):
+    """The organisation's own working tools, named for the guard by the administrator; no list, no line."""
+    try:
+        done = run([sys.executable, str(GUARD), "--work-tools-check", *guest_folders(root, data_dir)], capture_output=True, text=True, timeout=60)
+        said = json.loads(done.stdout)
+        count, wrong = said["count"], said["wrong"]
+        source = Path(root) / "guest-tools.json"
+        if not wrong and source.is_file():   # lost or changed on the way to this server
+            named = work_tools.flat(work_tools.read(source))
+            if any(sorted(named.get(kind, [])) != sorted(said["tools"].get(kind, [])) for kind in ("commands", "sockets", "keyFiles")):
+                wrong = [f"на сервере стоит не тот список, что в {source.name}"]
+        listed = lists / f"{os.getuid()}.json"
+        if listed.exists():   # what the guard skips is a conversation left with the owner's rights
+            on_server = json.loads(listed.read_text(encoding="utf-8"))
+            if work_tools.misspelled(on_server):
+                wrong.append(f"в {listed} незнакомые поля: " + ", ".join(work_tools.misspelled(on_server)))
+            if source.is_file() and work_tools.read(source).get("guestThreads", {}) != on_server.get("guestThreads", {}):
+                wrong.append(f"гостевые разговоры (guestThreads) на сервере не те, что в {source.name}")
+    except Exception as error:
+        count, wrong = 0, [f"список не проверен ({type(error).__name__})"]
+    if wrong:
+        return _row("guest_tools", FAIL, "рабочие инструменты организации в гостевых разговорах: " + "; ".join(wrong)[:600],
+                    "администратору сервера: исправить список и повторить sudo python3 setup.py server-modules --account <учётка> --guest-tools <файл>")
+    return _row("guest_tools", OK, f"рабочие инструменты организации названы для защиты: {count}") if count else None
+
+
+def check_unrecorded(root, home, description, employee, **where):
+    """С36: whatever gives the organisation's data on this server is written down as a tool; the rest is named here."""
+    try:
+        source = Path(root) / work_tools.FILE
+        data = work_tools.read(source) if source.is_file() else {}
+        described = {str(n) for d in (description, employee) for n in ((d or {}).get("mcp") or {})}
+        found = work_tools.unrecorded(root, home, data, described, **where)
+    except Exception as error:
+        return _row("work_tools", FAIL, f"инструменты организации не сверены: {str(error)[:300] or type(error).__name__}",
+                    f"исправить {work_tools.FILE} в папке сотрудника")
+    if found:
+        return _row("work_tools", FAIL, "не записано как инструмент организации: " + ", ".join(found)[:900],
+                    f"записать в {work_tools.FILE} папки сотрудника: инструмент — в tools, служебная программа без данных организации — в service")
+    return _row("work_tools", OK, "всё, чем агент работает с данными организации, записано: " +
+                (", ".join(t["name"] for t in data.get("tools", [])) or "своих инструментов нет"))
 
 
 def check_codex_hooks(home, path=None):
@@ -494,6 +538,8 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_access(description, status.get("owner"), approved),
         check_org_copy(clone, run),
         check_guest_guard(root, data_dir, home, run),
+        check_guest_tools(root, data_dir, run),
+        check_unrecorded(root, home, description, employee) if clone else None,
         check_codex_hooks(home) if clone else None,
         check_login(login_fingerprint(home), others if others is not None else exchange_prints(root.name, login_fingerprint(home))),
         check_resources(meminfo if meminfo is not None else Path("/proc/meminfo").read_text()),

@@ -178,7 +178,16 @@ class TelegramClientProtocol(Protocol):
         no_preview: bool = False,
         album: list[Path] | None = None,
     ) -> int: ...
-    async def edit_message(self, chat_id: int, message_id: int, new_text: str, *, no_preview: bool = False) -> bool: ...
+    async def edit_message(
+        self,
+        chat_id: int,
+        message_id: int,
+        new_text: str,
+        *,
+        no_preview: bool = False,
+        file_path: Path | None = None,
+        as_media: bool = False,
+    ) -> bool: ...
     async def forward_message(
         self,
         source_chat_id: int,
@@ -514,24 +523,59 @@ class TelethonAdapter:
         affected = await self._client.delete_messages(entity, list(message_ids), revoke=True)
         return sum(int(getattr(a, "pts_count", 0) or 0) for a in (affected or []))
 
-    async def edit_message(self, chat_id: int, message_id: int, new_text: str, *, no_preview: bool = False) -> bool:
+    async def edit_message(
+        self,
+        chat_id: int,
+        message_id: int,
+        new_text: str,
+        *,
+        no_preview: bool = False,
+        file_path: Path | None = None,
+        as_media: bool = False,
+    ) -> bool:
         from telethon import errors  # type: ignore[import-not-found]
 
         from .models import ServiceError
 
         entity = await self._entity(chat_id)
+        extra: dict[str, Any] = {}
+        if file_path is not None:
+            extra = {"file": str(file_path), "force_document": not as_media}
         if not new_text:
-            # Preview only: Telegram applies no_webpage together with the text, so the current text goes again
-            # (the markdown form keeps its formatting), as the installation's old edit script did.
+            # Preview or file only: Telegram applies them together with the text, so the current text goes again with
+            # its own formatting: a markdown copy would lose what markdown cannot say (custom emoji, underline).
             current = await self._client.get_messages(entity, ids=message_id)
             if current is None:
                 raise ServiceError("message_not_found", "There is no such message in this chat.")
-            new_text = current.text or ""
+            new_text = current.message or ""
+            extra["formatting_entities"] = [await self._sendable_entity(e) for e in current.entities or []]
         try:
-            await self._client.edit_message(entity, message_id, new_text, link_preview=not no_preview)
+            await self._client.edit_message(entity, message_id, new_text, link_preview=not no_preview, **extra)
         except errors.MessageNotModifiedError:
             raise ServiceError("not_modified", "The message already looks like this; nothing was changed.") from None
+        except (errors.ServerError, errors.FloodError, errors.TimedOutError, errors.UnauthorizedError, errors.AuthKeyError):
+            raise       # Telegram is down, asks to wait or closed the session: the service has its own answers to these
+        except errors.RPCError as exc:
+            # Too late to edit, a caption too long, another kind of file in an album: the agent must be able to say why.
+            why = str(exc).split(" (caused by")[0]
+            raise ServiceError("telegram_rejected",
+                               f"Telegram refused the edit, nothing was changed: {why} ({type(exc).__name__}).") from exc
         return True
+
+    async def _sendable_entity(self, entity: Any) -> Any:
+        """A mention of a person without a username is read with the user's id but must be sent with the user himself."""
+        if type(entity).__name__ != "MessageEntityMentionName":
+            return entity
+        from telethon import errors, types, utils  # type: ignore[import-not-found]
+
+        from .models import ServiceError
+
+        try:
+            user = utils.get_input_user(await self._client.get_input_entity(entity.user_id))
+        except (ValueError, TypeError, errors.BadRequestError) as exc:
+            raise ServiceError("mention_unresolved", "The current text mentions a person this account cannot address now; "
+                               "nothing was changed. Give the text anew.") from exc
+        return types.InputMessageEntityMentionName(entity.offset, entity.length, user)
 
     async def forward_message(
         self,

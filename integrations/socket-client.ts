@@ -10,13 +10,16 @@ export interface SocketTransport {
 export class UnixSocketClient implements SocketTransport {
   private readonly socketPath: string | (() => string);
   private readonly timeoutMs: number;
+  private readonly fileTimeoutMs: number;
 
   constructor(
     socketPath: string | (() => string) = () => telegramClientConfig().socketPath,
     timeoutMs: number = 15_000,
+    fileTimeoutMs: number = 120_000,
   ) {
     this.socketPath = socketPath;
     this.timeoutMs = timeoutMs;
+    this.fileTimeoutMs = fileTimeoutMs;
   }
 
   async call(
@@ -33,6 +36,12 @@ export class UnixSocketClient implements SocketTransport {
     const cleanParams = stripCallerSpoofing(params);
     const payload = JSON.stringify({ action, caller, params: cleanParams }) + "\n";
 
+    // A file is uploaded to Telegram within the call; and a write that was not answered in time may still have been done.
+    const withFile = ["attachment", "attachments", "attachment_source"].some((key) => cleanParams[key] !== undefined);
+    const late = action === "execute_write"
+      ? "Integration service timed out. The action may still have been done: look at the chat before repeating it."
+      : "Integration service timed out.";
+
     return await new Promise<IntegrationResult>((resolve) => {
       let settled = false;
       const done = (res: IntegrationResult) => {
@@ -45,8 +54,8 @@ export class UnixSocketClient implements SocketTransport {
       const socket = createConnection({ path });
       const timer = setTimeout(() => {
         socket.destroy();
-        done({ ok: false, error: { code: "timeout", message: "Integration service timed out." } });
-      }, this.timeoutMs);
+        done({ ok: false, error: { code: "timeout", message: late } });
+      }, withFile ? this.fileTimeoutMs : this.timeoutMs);
 
       let buf = "";
       socket.on("connect", () => {

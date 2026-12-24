@@ -270,8 +270,12 @@ class WriteOperations:
             if total > ((DEFAULT_MAX_DOWNLOAD_BYTES + 2) // 3) * 4:
                 raise ServiceError("file_too_large", "The album exceeds the maximum size.")
         has_attachment = payload is not None or source is not None or album is not None
-        if has_attachment and (action_kind != "send_message" or (payload is not None and source is not None)):
-            raise ServiceError("invalid_attachment", "Choose one attachment source for send_message.")
+        if has_attachment and (action_kind not in ("send_message", "edit_message")
+                               or (payload is not None and source is not None)):
+            raise ServiceError("invalid_attachment", "Choose one attachment source for send_message or edit_message.")
+        if has_attachment and action_kind == "edit_message" and (payload is None or params.get("voice")):
+            raise ServiceError("invalid_attachment",
+                               "edit_message replaces a file with one given file, not with another message's and not with a voice.")
         if source is not None:
             if not isinstance(source, dict):
                 raise ServiceError("invalid_attachment", "Expected a source chat and message.")
@@ -282,8 +286,8 @@ class WriteOperations:
 
         if action_kind == "send_message" and not text.strip() and not has_attachment:
             raise ServiceError("empty_message", "Message text or attachment is required.")
-        if action_kind == "edit_message" and not text.strip() and not params.get("no_preview"):
-            # Without new text an edit only turns the link preview off; the text and its formatting stay.
+        if action_kind == "edit_message" and not text.strip() and not params.get("no_preview") and not has_attachment:
+            # Without new text an edit turns the link preview off or replaces the file; the text and its formatting stay.
             raise ServiceError("empty_message", "New message text is required for edit_message.")
 
         client = self.client_factory(rec.session_string)
@@ -320,12 +324,23 @@ class WriteOperations:
                 result_meta["message_id"] = mid
             elif action_kind == "edit_message":
                 assert isinstance(message_id, int)
-                await client.edit_message(
-                    target_chat_id,
-                    message_id,
-                    text,
-                    no_preview=bool(params.get("no_preview", False)),
-                )
+                no_preview = bool(params.get("no_preview", False))
+                text = text if text.strip() else ""     # blank is no new text
+                if has_attachment:
+                    # Checked here, before the upload: in private chats an id runs across the whole account (С140).
+                    found = [m for m in await client.iter_messages(target_chat_id, ids=[message_id], limit=1) if m is not None]
+                    if not found:
+                        raise ServiceError("message_not_found", "There is no such message in this chat.")
+                    if found[0].sender_id != rec.telegram_user_id:
+                        raise ServiceError("not_own_message", "Only messages the account sent as itself can get another file "
+                                           "(a channel post is signed by the channel); nothing was changed.")
+                    with tempfile.TemporaryDirectory(prefix="vallis-tg-send-") as temporary:
+                        path = await self._materialize_attachment(client, Path(temporary).resolve(), payload, None)
+                        await client.edit_message(target_chat_id, message_id, text, no_preview=no_preview,
+                                                  file_path=path, as_media=bool(params.get("as_media", False)))
+                    result_meta["file_replaced"] = True
+                else:
+                    await client.edit_message(target_chat_id, message_id, text, no_preview=no_preview)
                 result_meta["edited_message_id"] = message_id
             elif action_kind == "forward_message":
                 assert isinstance(source_chat_id, int) and isinstance(message_id, int)

@@ -662,6 +662,7 @@ class McpProcess(unittest.TestCase):
         self.assertEqual(spec["command"][:5], ["vallis-secret", "run", "GOOGLE_OAUTH_CLIENT_ID",
                                                "GOOGLE_OAUTH_CLIENT_SECRET", "--"])
         self.assertIn("workspace-mcp==2.5.0", spec["command"])
+        self.assertEqual(spec["env"]["VALLIS_SECRET_OUTPUT"], "raw")
         self.assertEqual(spec["env"]["WORKSPACE_MCP_CREDENTIALS_DIR"], str(self.home / ".secrets/google-workspace"))
 
     def test_written_without_values_next_to_described_servers(self):

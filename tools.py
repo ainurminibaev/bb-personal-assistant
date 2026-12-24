@@ -673,6 +673,8 @@ def mcp_processes(registry, decisions, account):
             command = ["vallis-secret", "run", *tool["secrets"], "--", *command]
         env = {k: str(account.home / v[2:]) if str(v).startswith("~/") else str(v)
                for k, v in (tool.get("env") or {}).items()}
+        if tool.get("secrets"):
+            env["VALLIS_SECRET_OUTPUT"] = "raw"   # a connection's answers go to the agent as they are
         out[name] = {"level": decisions[name][1], "command": command, "env": env}
     return out
 
@@ -995,7 +997,7 @@ def _setting_value(setting, account, stored):
     if env and os.environ.get(env, "").strip():
         return os.environ[env].strip()
     if stored:
-        done = account.run("vallis-secret", "run", env, "--", "printenv", env, timeout=30)
+        done = account.run("env", "VALLIS_SECRET_OUTPUT=raw", "vallis-secret", "run", env, "--", "printenv", env, timeout=30)
         if done.returncode == 0 and done.stdout.strip():
             return done.stdout.strip()
     if file:

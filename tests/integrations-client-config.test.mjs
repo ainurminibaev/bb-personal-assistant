@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { telegramClientConfig } from "../integrations/client-config.ts";
+import { createServer } from "node:net";
 import { UnixSocketClient } from "../integrations/socket-client.ts";
 
 test("the registered socket and HTTPS origin are selected by client UID; unbound accounts keep the legacy default", async t => {
@@ -56,4 +57,18 @@ test("the binding folder comes from VALLIS_TG_CLIENT_DIR, and every test file st
   for (const name of readdirSync(here).filter(n => n.endsWith(".test.mjs"))) {
     assert.match(readFileSync(join(here, name), "utf8").split("\n")[0], /^import "\.\/host-isolation\.mjs";$/, name);
   }
+});
+
+test("a call with a file waits longer; a write without an answer is not called undone", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-slow-"));
+  const path = join(dir, "s.sock");
+  const server = createServer(socket => { socket.on("error", () => {}); socket.on("data", () => setTimeout(() => socket.write('{"ok":true,"result":{}}\n'), 200)); });
+  await new Promise(resolve => server.listen(path, resolve));
+  t.after(() => { server.close(); rmSync(dir, {recursive: true, force: true}); });
+  const client = new UnixSocketClient(path, 50, 5000);
+  assert.equal((await client.call("execute_write", null, {attachment: {name: "a", data: ""}})).ok, true);
+  const write = await client.call("execute_write", null, {text: "x"});
+  assert.equal(write.error.code, "timeout");
+  assert.match(write.error.message, /may still have been done/);
+  assert.doesNotMatch((await client.call("read_history", null, {})).error.message, /may still/);
 });

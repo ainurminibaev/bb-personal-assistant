@@ -602,7 +602,9 @@ export function lostCards(root: string, chat: string | null): string[] {
  */
 export function checkCases(root: string, chat: string | null, liveSchedules: ReadonlySet<string>, now = new Date(),
   trackerHint?: (places: string[]) => string | null, received?: (id: string) => boolean,
-  notSeen?: (c: Card) => string | null, waits: WaitView = { act: false }): string[] {
+  notSeen?: (c: Card) => string | null, waits: WaitView = { act: false },
+  /** Some project did not answer: a schedule not seen may well be there. */
+  partial = false): string[] {
   const out: string[] = lostCards(root, chat), open: Card[] = [];
   for (const r of listCases(root, chat)) {
     const c = cardOfRow(root, r);
@@ -626,8 +628,9 @@ export function checkCases(root: string, chat: string | null, liveSchedules: Rea
     const unseen = notSeen?.(c);
     if (unseen) out.push(`${c.id} «${c.title}»: ${unseen}`);
     const gone = c.schedules.filter(s => !liveSchedules.has(s));
-    if (gone.length) out.push(`${c.id} «${c.title}»: расписания нет или выключено — ${gone.join(", ")}; поставь следующий шаг заново`);
-    const alive = c.schedules.length > gone.length;
+    if (gone.length && partial) out.push(`${c.id} «${c.title}»: расписание не удалось проверить — ${gone.join(", ")}; заново не ставь, повтори case check позже`);
+    else if (gone.length) out.push(`${c.id} «${c.title}»: расписания нет или выключено — ${gone.join(", ")}; поставь следующий шаг заново`);
+    const alive = c.schedules.length > (partial ? 0 : gone.length);
     if (!alive && !c.waiting?.back && !raised(c)) out.push(`${c.id} «${c.title}»: нет ни расписания следующего шага, ни ожидания с датой`);
     if (c.waiting?.back && Number.isNaN(backTime(c.waiting.back)))
       out.push(`${c.id} «${c.title}»: срок ожидания «${c.waiting.back}» не дата — запиши датой (--waiting-back)`);

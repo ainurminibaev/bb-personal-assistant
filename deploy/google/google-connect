@@ -67,7 +67,8 @@ SHEETS = "mcp-google-sheets==0.6.3"
 
 
 def secret(name):
-    out = subprocess.run(["vallis-secret", "run", name, "--", "printenv", name], capture_output=True, text=True)
+    out = subprocess.run(["vallis-secret", "run", name, "--", "printenv", name], capture_output=True, text=True,
+                         env={**os.environ, "VALLIS_SECRET_OUTPUT": "raw"})   # taken here, not shown
     value = out.stdout.strip()
     if not value:
         raise SystemExit(f"google-connect: {name} is not in the credentials store")
@@ -134,7 +135,7 @@ def codex_block(home, uvx, vault):
 [mcp_servers.google-workspace]
 command = "{vault}"
 args = ["run", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "--", "{uvx}", "--python", "3.12", "{WORKSPACE}", "--single-user", "--tools", "drive", "docs", "sheets", "--tool-tier", "extended"]
-env = {{ WORKSPACE_MCP_CREDENTIALS_DIR = "{home}/.secrets/google-workspace", WORKSPACE_MCP_HOST = "127.0.0.1", WORKSPACE_MCP_LOG_DIR = "{home}/logs-mcp", PATH = "{path}" }}
+env = {{ WORKSPACE_MCP_CREDENTIALS_DIR = "{home}/.secrets/google-workspace", WORKSPACE_MCP_HOST = "127.0.0.1", WORKSPACE_MCP_LOG_DIR = "{home}/logs-mcp", PATH = "{path}", VALLIS_SECRET_OUTPUT = "raw" }}
 startup_timeout_sec = 120
 
 [mcp_servers.google-sheets]

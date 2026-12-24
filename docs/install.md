@@ -281,9 +281,45 @@ echo '{"guestSecrets": ["TRACKER_API_KEY"]}' | sudo tee /etc/vallis-guest-guard/
 ```
 
 The named keys work through `vallis-secret run <name> -- python3 …` (also `python`, `node`, `curl`; not a shell) and only in
-chats whose data access opens the working tools. The agent
+chats whose data access opens the working tools. The file may already hold the organisation's tools (next section): then add the
+line to it instead of writing the file anew. The agent
 cannot change the file. Prefer a connection of the tool catalog, where the agent does not hold the key at all, and remove
-the line once it is there. To take it back, delete the file; it applies at once.
+the line once it is there. To take it back, remove the name from `guestSecrets`; it applies at once.
+Do not delete the file while it names `guestThreads`: those conversations would get the owner's rights.
+
+### The organisation's own working tools
+
+An organisation may have commands and local sockets of its own that give work data. Name them, and they follow the chat's
+"working tools" setting like the browser and the tool catalog: open where it is on, closed where it is off or the chat's
+data access is "only this chat". A file with a key is for the command that reads it; a guest conversation does not open it
+with either setting. The names live in the organisation's repository, in `guest-tools.json` of the employee's folder:
+
+```json
+{"tools": [{"name": "Доска: задачи и сроки", "what": "карточки, исполнители, просрочки", "commands": ["board-tasks"],
+            "sockets": ["/run/board/board.sock"], "connections": ["board"], "keyFiles": ["/etc/board/token"]}],
+ "service": ["as-agent"]}
+```
+
+`name` is what people read in the question about a chat's data access and what the agent sees in `bb personal-assistant tools`;
+`connections` are MCP connections by their names in the configuration. `service` holds programs of the server that give no data of
+the organisation. `setup.py acceptance` names every command of `/usr/local/bin`, connection and local socket the account can use
+that is written in neither place and fails until it is written down. Flat `commands`, `sockets`, `keyFiles` without `tools` still work.
+
+```sh
+sudo python3 setup.py server-modules --account <user> --guest-tools <file>
+```
+
+A conversation people write to from another program may be named there too: `"guestThreads": {"thr_…": ["board-tasks"]}`. It is a guest
+conversation, and of the working tools it has the named commands only; each must be written at one of the tools. A file without
+`guestThreads` leaves the named conversations as they are, an empty `{}` takes them away. The acceptance fails when the server has other conversations than the organisation's file, or a field nobody reads.
+A new conversation of that program gets a new number: write it down here again.
+
+The command puts them into the same file of root, next to `guestSecrets`, and applies at once; repeat it after a change. Keep
+a socket in its own folder under `/run` and a key outside the folders agents work in, and give commands names that are not
+ordinary words: a line that prints the name counts as using it. The command
+checks the list before writing and replaces the file as a whole. A list that cannot be read stops commands in guest
+conversations until it is corrected: the owner gets one line about it within a minute, and `setup.py acceptance` names
+what is wrong.
 
 ## A second employee on the same server
 

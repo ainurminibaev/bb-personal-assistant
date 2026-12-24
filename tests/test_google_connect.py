@@ -1,4 +1,4 @@
-import base64, contextlib, hashlib, http.server, importlib.machinery, importlib.util, io, json, shutil, socket, tempfile, threading, time, unittest, urllib.parse
+import base64, contextlib, hashlib, http.server, importlib.machinery, importlib.util, io, json, os, shutil, socket, tempfile, threading, time, unittest, urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -22,11 +22,19 @@ class GoogleConnect(unittest.TestCase):
 
     def test_codex_block_takes_keys_from_the_store(self):
         block = gc.codex_block("/var/lib/agent", "/opt/bin/uvx", "/opt/bin/vallis-secret")
+        self.assertIn('VALLIS_SECRET_OUTPUT = "raw"', block)
         self.assertIn('[mcp_servers.google-workspace]', block)
         self.assertIn('"run", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "--"', block)
         self.assertIn("workspace-mcp==2.5.0", block)
         self.assertIn("mcp-google-sheets==0.6.3", block)
         self.assertNotIn("GOOGLE_OAUTH_CLIENT_SECRET =", block)   # never a value in the settings file
+
+    def test_a_key_is_taken_whole_in_a_conversation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tool = Path(folder) / "vallis-secret"
+            tool.write_text('#!/bin/sh\n[ "$VALLIS_SECRET_OUTPUT" = raw ] && echo id-1 || echo "***"\n'); tool.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": folder + ":" + os.environ["PATH"], "BB_THREAD_ID": "thr_1"}):
+                self.assertEqual(gc.secret("GOOGLE_OAUTH_CLIENT_ID"), "id-1")
 
     def login(self, answer=None, scope=None, state=None, email="agent@example.com", catalog=True, down=False,
               extra="&code=c0de", old_state=None):

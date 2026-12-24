@@ -120,6 +120,39 @@ class Stage4WriteAndScheduleTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_an_edit_replaces_the_file_of_an_own_message_only(self) -> None:
+        async def scenario() -> None:
+            own = self.store.load("personal", self.ALICE).telegram_user_id
+            for number, sender in ((501, own), (502, own + 1)):
+                self.backend.add_message(TgMessage(
+                    id=number, chat_id=self.CHAT_DST, date_iso="2026-12-24T13:00:00+00:00", sender_id=sender,
+                    sender_name="Example", text="caption", attachment=TgAttachment("old.png", 3)), b"old")
+            picture = {"name": "new.png", "data": base64.b64encode(b"new").decode()}
+
+            async def edit(**params):
+                reply = await self.dispatcher.dispatch_raw({
+                    "action": "execute_write", "caller": caller_env(self.ALICE),
+                    "params": {"chat_id": self.CHAT_DST, "action_kind": "edit_message", **params},
+                })
+                return reply if reply["ok"] else reply["error"]["code"]
+            done = await edit(message_id=501, attachment=picture, as_media=True)
+            self.assertTrue(done["ok"], done)
+            sent = self.backend.sent_actions.pop()
+            self.assertEqual((sent["message_id"], sent["new_text"], sent["file"], sent["as_media"]), (501, "", ("new.png", b"new"), True))
+            self.assertTrue((await edit(message_id=501, attachment=picture, text=" \n"))["ok"])
+            self.assertEqual(self.backend.sent_actions.pop()["new_text"], "", "blank is no new text")
+            self.assertEqual(await edit(message_id=502, attachment=picture), "not_own_message")
+            self.assertEqual(await edit(message_id=503, attachment=picture), "message_not_found")
+            source = {"chat_id": self.CHAT_DST, "message_id": 502}
+            for refused in ({"attachment_source": source}, {"attachments": [picture, picture]}, {"attachment": picture, "voice": True},
+                            {"attachment": picture, "attachment_source": source}, {"attachment": {"name": "x", "data": "?"}}):
+                self.assertEqual(await edit(message_id=501, **refused), "invalid_attachment", refused)
+            self.assertEqual(await edit(message_id=501, file_path="/etc/hosts"), "attachment_path_not_allowed")
+            self.assertEqual(await edit(message_id=501), "empty_message")
+            self.assertEqual(self.backend.sent_actions, [])
+
+        asyncio.run(scenario())
+
     def test_send_attachment_checks_source_download_and_accepts_verified_bytes(self) -> None:
         async def scenario() -> None:
             self.backend.add_message(TgMessage(

@@ -149,7 +149,7 @@ case "$sub" in
   secret:*)
     acct=$(cut -d: -f2 <<<"$sub"); name=$(cut -d: -f3 <<<"$sub"); home=$(getent passwd "$acct" | cut -d: -f6)
     path="$home/runtime/node/bin:$home/.local/bin:/usr/local/bin:/usr/bin:/bin"
-    sudo -u "$acct" -H env PATH="$path" vallis-secret run "$name" -- sh -c "printf '%s\n' \"\$$name\"" \
+    sudo -u "$acct" -H env PATH="$path" VALLIS_SECRET_OUTPUT=raw vallis-secret run "$name" -- sh -c "printf '%s\n' \"\$$name\"" \
       | /usr/bin/python3 /opt/vallis-vpn-egress/refresh.py "$@";;
   file:*) /usr/bin/python3 /opt/vallis-vpn-egress/refresh.py "$@" < "${sub#file:}";;
 esac

@@ -12,6 +12,7 @@ export type TrustedCaller = {
   chatId: number;
   topicId: number;
   telegramUserId: number | null;
+  askedBy?: number[];   // whose request the turn is, a subthread's too; the bridge tells
   isOwner: boolean;
   isAdmin: boolean;
   hasBotAccess: boolean;

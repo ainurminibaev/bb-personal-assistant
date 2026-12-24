@@ -11,6 +11,7 @@ import { refreshGuardCopies } from "./guard-refresh";
 import { checkWith, guestSettings } from "./guest-settings";
 import { conversationRefresh, REFRESH_USAGE } from "./conversation-refresh";
 import { conversationKind, kindLine, platformWorkingTools } from "./conversation-kind";
+import { guestToolsWatch, listUnreadable } from "./guest-tools-alert";
 import { deliver, deliverScheduleAlerts } from "./schedule-alerts";
 import { ownerContact } from "./owner-contact";
 import { toolsReport, accountsReport, acceptanceRun } from "./tools-status";
@@ -25,6 +26,7 @@ import { autoCases } from "./auto-case";
 import { formatRegistry, organizationOf, organizationPeople, registry } from "./team";
 import { formatUsage, usage } from "./usage";
 import { checkoutRule, organizationRoot, turnRules } from "./turn-rules";
+import { workingTools } from "./working-tools";
 import { registerServerSpeech } from "./server-speech";
 import { telegramClientConfig } from "./integrations/client-config.ts";
 import { registerTelegramIntegrationTools } from "./integrations/tools.ts";
@@ -33,7 +35,7 @@ import { livePlatformTools, liveToolRpc } from "./live-tools.ts";
 import { registerPlatformMcp } from "./live-tools-mcp.ts";
 import { POLL_MS, serviceReader } from "./watch.ts";
 import { watches, WATCH_USAGE } from "./watch-command.ts";
-import { isOwner, ownerConversation, readOwnerConversation } from "./owner-conversation.ts";
+import { askedByOwner, isOwner, ownerConversation, readOwnerConversation } from "./owner-conversation.ts";
 
 /** For the bridge: the rules in force for a conversation's project and their fingerprint (0.4.4). */
 // The contract object as defineRpcContract would return it (an identity helper): the plugin has no runtime SDK import.
@@ -44,6 +46,8 @@ export const rpcContract = ({
     output: z.object({ version: z.string(), text: z.string() }).nullable(),
   },
   // С94: is this installation paused by its owner — the bridge shows no «thinking» on a message that waits.
+  // С136: this agent's working tools in people's words, for the bridge's question about a chat's data access.
+  workingTools: { input: z.null(), output: z.object({ names: z.array(z.string()) }) },
   pauseStatus: {
     input: z.object({}).strict(),
     output: z.object({ paused: z.boolean(), since: z.number().nullable() }),
@@ -239,6 +243,11 @@ export default async function personalAssistant(bb: BbPluginApi) {
       if (!folders.has(projectId)) await refreshFolders().catch(() => {});
       return turnRules(folders.get(projectId), [accessLine(), watchLine(), common].filter(Boolean).join("\n"), installationFolder());
     },
+    workingTools: async () => {
+      if (!folders.size) await refreshFolders().catch(() => {});
+      const own = owner.current().projectId;
+      return { names: workingTools(installationFolder() ?? (own ? folders.get(own) : undefined)) };
+    },
     pauseStatus: async () => {
       await pause.ready;
       return { paused: pause.isPaused(), since: pause.isPaused() ? pause.since() : null };
@@ -251,11 +260,11 @@ export default async function personalAssistant(bb: BbPluginApi) {
 
   // С128: Vallis Telegram account integration tools (first provider in Integration Catalog).
   // People of another channel (Bitrix24, MAX) have no Telegram numbers and no rights to a Telegram account, the owner too.
-  const resolveCaller = async (threadId: string) => {
+  const resolveCaller = async (threadId: string, askedBy?: true) => {
     const caller = (await bb.sdk.plugins.callRpc({
       pluginId: "telegram-projects",
       method: "resolveThreadCaller",
-      input: { threadId },
+      input: { threadId, ...(askedBy && { askedBy }) },
       outputSchema: z.any(),
     } as never).catch(() => null)) as (TrustedCaller & { channel?: string }) | null;
     return caller?.channel ? null : caller;
@@ -297,8 +306,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
       integrations.telegram.callAction(caller as TrustedCaller, action, params) as never),
     ownerThread: () => owner.current().threadId,
     callerOf: async threadId => {
-      const caller = await resolveCaller(threadId);
-      return caller ? { isOwner: Boolean(caller.isOwner), chatKind: caller.chatKind } : null;
+      const caller = await resolveCaller(threadId, true) ?? await resolveCaller(threadId);   // a bridge before 0.9.114 does not tell who asked
+      return caller ? { isOwner: Boolean(caller.isOwner), chatKind: caller.chatKind, askedBy: caller.askedBy } : null;
     },
   });
   bb.background.service("people-watch", {
@@ -334,7 +343,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
     refreshGuardCopies(guard, roots);
   }).catch(() => { /* an unreadable workspace keeps its copy; setup.py refreshes it too */ });
   // Schedules in guest conversations are not capped; a burst past the guard's thresholds reaches the owner once.
+  const guestTools = guestToolsWatch(bb.storage.kv as never, text => deliver(bb, text, "Рабочие инструменты"), () => listUnreadable(guard));
   bb.background.schedule("guest-schedule-alerts", "* * * * *", async () => {
+    void guestTools().catch(() => false);   // the rest of the minute does not wait for it
     // С94: after «включи» — one line to the owner about schedule runs skipped because they waited past their period.
     await pause.report(text => deliver(bb, text)).catch(() => null);
     // С65: a schedule made from a Telegram chat becomes a case by itself, without the agent's will.
@@ -400,6 +411,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
         const kind = !project ? null : ownerOf(project, ctx.threadId) ? "owner"
           : conversationKind(guardPath(), folders.get(project), ctx.threadId);
         return kind ? { exitCode: 0, stdout: `${kind}\n` } : { exitCode: 1, stderr: "Whose conversation this is cannot be told now." };
+      }
+      if (argv[0] === "conversation" && argv.length === 2 && argv[1] === "--asked-by-owner") {   // С44: the guard asks before shared rules change
+        return await askedByOwner(bb.sdk, ctx.threadId) ? { exitCode: 0, stdout: "yes\n" } : { exitCode: 1, stderr: "This turn is not the owner's own request." };
       }
       if (argv[0] === "team" && argv.slice(1).every(a => a === "--guest")) {
         if (ctx.projectId && !folders.has(ctx.projectId)) await refreshFolders().catch(() => {});

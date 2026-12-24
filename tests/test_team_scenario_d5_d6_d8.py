@@ -219,6 +219,11 @@ class TestD6GuestGuardPrinciple(unittest.TestCase):
     def run_hook(self, session, tool_input, cwd=None):
         payload = {"session_id": session, "cwd": str(cwd or self.group_dir), "tool_input": tool_input}
         env = {k: v for k, v in os.environ.items() if not k.startswith("BB_")}
+        # The bridge's answer: a person with access asked for this turn.
+        bb = self.tmp / "bb"
+        bb.write_text("#!/bin/sh\n[ \"$1 $2\" = 'telegram-projects check-data-access' ] && echo '{\"people\": []}'\n")
+        bb.chmod(0o700)
+        env["PATH"] = f"{self.tmp}{os.pathsep}{env.get('PATH', '')}"
         res = subprocess.run([sys.executable, str(self.hook)], input=json.dumps(payload), text=True,
                              capture_output=True, env=env)
         return res.returncode

@@ -33,6 +33,7 @@ export interface Watch {
   seen: number;           // the newest message id already looked at
   thread: string;         // the subscribed thread
   creator: string;        // the conversation that made the subscription (its rights were checked then)
+  by?: number[];          // the people who asked for it: the turn that brings the answer is theirs
   reader?: string;        // whose rights read it later, when not the creator: the owner's conversation for his own forum
   until: number;
   caseId?: string;
@@ -153,18 +154,23 @@ const plural = (n: number, one: string, few: string, many: string) => {
 
 export const when = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 
+/** The bridge reads it: the working tools serve this turn as they served the one that asked to wait. */
+function tag(w: Watch): string {
+  return `[подписка ${w.id}${w.by?.length ? ` · по просьбе ${w.by.join(", ")}` : ""}]`;
+}
+
 export function noticeText(w: Watch, n: { count: number; files: number }): string {
   const what = [plural(n.count, "сообщение", "сообщения", "сообщений"), n.files ? plural(n.files, "файл", "файла", "файлов") : null]
     .filter(Boolean).join(", ");
   return [
-    `[подписка ${w.id}] Ответили в переписке «${w.title}»: ${what}.`,
+    `${tag(w)} Ответили в переписке «${w.title}»: ${what}.`,
     `Прочитай всё с файлами: \`bb personal-assistant watch read ${w.id}\`. Пока не прочитаешь, новых уведомлений по этой переписке не будет.`,
     `Подписка действует до ${when(w.until)}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`,
   ].join("\n");
 }
 
 export function endText(w: Watch, reason: "expired" | "failed" | "cancelled", detail?: string): string {
-  const head = `[подписка ${w.id}] Переписка «${w.title}»: подписка снята`;
+  const head = `${tag(w)} Переписка «${w.title}»: подписка снята`;
   if (reason === "expired") return expiredText(w);
   if (reason === "failed") return `${head}: читать её больше нельзя — ${detail ?? "причина не названа"}.`;
   return `${head}.`;
@@ -180,7 +186,7 @@ export function expiredText(w: Watch): string {
   const how = w.creator === w.thread
     ? `подпишись заново: \`${again}\``
     : `попроси разговор, который её ставил, подписать заново: \`bb thread tell ${w.creator} 'Подпиши заново: ${again}'\``;
-  return `[подписка ${w.id}] Подписка на переписку «${w.title}» закончилась по сроку. ${answers}. ` +
+  return `${tag(w)} Подписка на переписку «${w.title}» закончилась по сроку. ${answers}. ` +
     `Если всё ещё ждёшь ответа — ${how}. Не ждёшь — ничего делать не нужно.`;
 }
 

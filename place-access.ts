@@ -9,8 +9,7 @@ import type { Viewer } from "./traces";
  *   internal — a work place, reads work results; insiders — the same while everyone writing in the turn has access (the
  *   bridge says so); chat or not chosen — no work results, markers of its own cases by employee.yml groups as before.
  * A private chat reads them when its person is of the organization. No answer of the bridge — no work results. For
- * `insiders` the bridge vouches only for a turn a person started in the chat's own thread: its subthreads and scheduled
- * runs get none. `bridge` null — the caller only writes: who writes in the turn is not asked.
+ * `insiders` the bridge vouches for whoever asked: a message's author, whoever set a schedule or gave a subthread its task. `bridge` null — the caller only writes: who writes in the turn is not asked.
  */
 export async function placeViewer(sdk: BbPluginApi["sdk"], installation: string | undefined, chat: ChatContext,
   ctx: { threadId?: string; projectId?: string }, everything: boolean, until: number, bridge: BridgeAsk | null = runBridge): Promise<Viewer> {

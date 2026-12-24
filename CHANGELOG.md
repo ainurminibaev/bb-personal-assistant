@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.4.62
+
+- In a group the working tools serve the people who have access to the agent, and whoever asks decides: the author of a message, the one who
+  set a schedule (their access is checked at every run), or, for a subthread, whoever asked in the turn that gave it the task. In «Только
+  свои» colleague agents count too. The bridge tells who asked: install bridge 0.9.114 first.
+- Direct connections (MCP: tracker, documents, mail and any other) follow the same rule in Codex and Claude Code; a newly connected one too.
+  An agent started on the server by hand, outside BB, in a folder with the guard works without direct connections.
+- At the request of a person without access a message to a subthread and a new subthread go out at once, by a plain command; for people with
+  access nothing changes. Only a command that sends right away knows whose request it is.
+- A refusal says what is closed, who can change it and what to tell the person. A scheduled run without rights is not
+  silent: the chat or the owner is told.
+- Waiting for an answer in the same chat works with the working tools switched off, at the request of people with access.
+  The turn that brings the answer goes on with the rights of whoever asked to wait.
+- A schedule of the conversation itself can be made with its project written as `$BB_PROJECT_ID`.
+- The common rules and skills of a project folder (`AGENTS.md`, `.claude/skills`, `.agents/skills`) change also when a person with access
+  asks for it, in a group whose working tools are on or in their private chat. Who asked, when and which file is kept in
+  `<BB data>/plugins/personal-assistant/rule-changes.jsonl`. Hooks, connections and settings change at the owner's word.
+- «Только этот чат»: the search in this chat's own correspondence works, also through the knowledge layer (`knowledge-group-<chat>`).
+- An answer that comes back to the owner's conversation says to the agent which private chat or group the work was passed to and that the
+  words are that person's, not the owner's.
+- A conversation people write to from another program (a window of the organisation's own service) can be named in the installation's list
+  as `"guestThreads": {"thr_…": ["command"]}`: it is a guest conversation, and of the working tools it has the named commands only.
+- `vallis-secret run` in a conversation leaves the values of its keys out of the command's output and errors (`***`), also when a value comes in
+  pieces, in an address or in a base64 login header. It keeps from showing a key by accident; a command that recodes the value on purpose is not
+  recognised. A program the command leaves in the background needs an output of its own (`> file`): the shared one closes a second after the
+  command. Connections, services and a person's terminal get the output as it is.
+- «Мой Telegram»: editing an own message can replace its attachment; a caption keeps the mention of a person; a refusal says why.
+- `case check` goes on when a project of this BB does not answer: its schedules are «не удалось проверить», not missing.
+- The organisation's working tools are written down with names people understand (`tools` in `guest-tools.json`: a command, a local
+  service, a connection). The agent, the guard and the question about a chat's data access read the same list, and
+  `setup.py acceptance` fails and names whatever is found on the server and written nowhere.
+- `workingTools` (for the bridge's question about a chat's data access): what this agent has connected, in people's words — Google Drive, the tracker,
+  the browser, the organisation's programs. A connection without a known name is «другие подключения», no internal names.
+- Skills BB gives to all, plugins, the scripts of schedules and the account's own skills, programs and git settings (`git config
+  --global`) are for reading in a guest conversation.
+- Files that set how the agent works in a folder (`AGENTS.md`, `CLAUDE.md` and what they include, `.agents`, `.claude`, `.codex`, `.mcp.json`, git's
+  hooks and settings) are for reading in a guest conversation, apart from the rules and skills named above. The refusal says to whom the wording
+  goes. A conversation's own folder, results in `outputs/` and other projects' checkouts stay as they were.
+- An organisation names its own commands and local sockets with work data (`setup.py server-modules --guest-tools FILE`): in a guest conversation they follow
+  the chat's "working tools" setting, like the browser and the tool catalog. Files with keys it names stay with the commands that read them.
+  The list is checked before it is written; if it cannot be read later, commands stop in guest conversations and the owner gets one line about it.
+- A work result written on a case from the server's terminal has a place of its own, as a trace written there has: a chat sees it by its data access.
+- Of two records of a case written in one millisecond the later one is the last word.
+- `case check` looks for a case's schedule in every project of this BB, so one that lives in another project is no longer called missing.
+- The guard replaces its mark file as a whole, so a check of the installation reads it at any moment.
+- A guest conversation asks the knowledge layer through the tool catalog, which shows what its chat may see.
+
 ## 0.4.60
 
 Versions 0.4.56–0.4.59 were not released: their changes are here.

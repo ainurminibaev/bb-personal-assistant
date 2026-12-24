@@ -251,6 +251,17 @@ test("a one-off schedule that has run leaves the card quietly, a paused recurrin
   assert.match((await t.run("task-1", "check")).stdout, /Открытое.*нет ни расписания/);
 });
 
+test("a case watched by a schedule of another project is not called unwatched; a switched-off one there is", async () => {
+  const t = await setup();
+  const id = (await t.run("task-1", "open", "--title", "Договор")).stdout.split("\n")[0];
+  const there = enabled => [{ id: "auto_there", projectId: "personal", enabled, nextRunAt: 4e12, trigger: { triggerType: "schedule" }, name: "Напомнить", createdByThreadId: "owner-chat" }];
+  t.state.made = there(true);
+  await t.run("task-1", "set", id, "--schedule", "auto_there");
+  assert.doesNotMatch((await t.run("task-1", "check")).stdout, /auto_there|нет ни расписания/);
+  t.state.made = there(false);
+  assert.match((await t.run("task-1", "check")).stdout, /расписания нет или выключено — auto_there/);
+});
+
 test("a line of the list without its card is named and does not fail the check; the card is not made up; schedules after it still get their case", async () => {
   const t = await setup();
   const open = async title => (await t.run("task-1", "open", "--title", title)).stdout.split("\n")[0];

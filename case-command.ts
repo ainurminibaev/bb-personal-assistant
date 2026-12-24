@@ -277,15 +277,18 @@ export async function chatOf(sdk: BbPluginApi["sdk"], threadId: string): Promise
 
 const automationsList = z.array(z.object({ id: z.string(), enabled: z.boolean() }).passthrough());
 
-/** Enabled schedules of the project, or of every project of this BB when there is none (a terminal). */
-async function liveSchedules(sdk: BbPluginApi["sdk"], projectId?: string): Promise<Set<string>> {
-  const ids = projectId ? [projectId] : ((await sdk.projects.list({ includePersonal: true })) as { id: string }[]).map(p => p.id);
-  const out = new Set<string>();
-  for (const id of ids) {
-    const list = await sdk.plugins.callRpc({ pluginId: "automations", method: "automations_list", input: { projectId: id }, outputSchema: automationsList });
-    for (const a of list) if (a.enabled) out.add(a.id);
-  }
-  return out;
+/** Enabled schedules of every project of this BB: a case may be watched by one that lives in another project than its conversation. */
+export async function liveSchedules(sdk: BbPluginApi["sdk"], waitMs = 15_000): Promise<{ live: Set<string>; partial: boolean }> {
+  const projects = (await sdk.projects.list({ includePersonal: true })) as { id: string }[];
+  // One project that does not answer leaves its schedules unknown, not missing: the rest of the check goes on.
+  const lists = await Promise.all(projects.map(p => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      sdk.plugins.callRpc({ pluginId: "automations", method: "automations_list", input: { projectId: p.id }, outputSchema: automationsList }),
+      new Promise<undefined>(resolve => { timer = setTimeout(resolve, waitMs, undefined); }),
+    ]).catch(() => undefined).finally(() => clearTimeout(timer));
+  }));
+  return { live: new Set(lists.flatMap(l => l ?? []).filter(a => a.enabled).map(a => a.id)), partial: lists.some(l => !l) };
 }
 
 /** Environment for calling `bb telegram-projects send`: strictly the calling thread/project, never escalated. */
@@ -370,9 +373,10 @@ function outcomeFlags(f: ReturnType<typeof flags>): { outcome?: Outcome; error?:
 
 /** The case's own work result, for the other work places: a trace, so a chat closed later stops seeing it at once.
  * The result a case command carries: its place is the conversation that wrote it (the owner's result on a group's case
- * came to the group from elsewhere); a terminal or a silent bridge knows none — the case's chat. */
+ * came to the group from elsewhere). A terminal is a place of its own, as for `trace add`: the case's chat sees such a
+ * result only by its data access. */
 const traceOutcome = (root: string, c: Card, outcome: Outcome, from: ChatContext) => tryTrace(root, { kind: "result", state: workState(c.state), case: c.id, topic: c.title,
-  what: outcome.decided, place: from.silent || !from.key ? placeOf(c.chat, c.chatKind ?? undefined) : placeOf(from.key, from.kind), space: c.places[0], outcome });
+  what: outcome.decided, place: from.key ? placeOf(from.key, from.kind) : placeOf("terminal"), space: c.places[0], outcome });
 
 const row = (r: IndexRow) => `${r.id} | ${r.state} | ${r.title} | ${r.next} | ${r.place} | ${r.by} | ${r.date}`;
 
@@ -717,10 +721,11 @@ export async function runCase(
           everywhere: () => cards(null), task: c => taskState(root, c.places, connected) };
         if (waits.list) return { exitCode: 0, stdout: owned([...lostCards(root, scope), ...overdueReport(cards(scope), new Date(), waits)].join("\n") || "Просроченных ожиданий нет.") };
         const received = await receivedHere(), saidOf = await outcomeHere();
-        const problems = checkCases(root, scope, await liveSchedules(bb.sdk, ctx.projectId), new Date(),
+        const schedules = await liveSchedules(bb.sdk);
+        const problems = checkCases(root, scope, schedules.live, new Date(),
           (places: string[]) => trackerHint(root, places, connected), id => Boolean(received(id)),
           c => received(c.id) || fresh(c, saidOf(c)) ? null : notSeenHere(c),
-          waits);
+          waits, schedules.partial);
         // What the case waits for has come elsewhere: the result itself, until the agent takes the wait off or closes.
         for (const r of listCases(root, scope)) {
           const c = r.state === "closed" ? null : cardOfRow(root, r);

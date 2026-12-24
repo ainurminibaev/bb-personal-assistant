@@ -67,3 +67,11 @@ export function ownerConversation(read: () => Promise<BridgeOwner>, setting: () 
 export function isOwner(pair: OwnerPair, project?: string, thread?: string): boolean {
   return Boolean(pair.projectId && pair.threadId && pair.projectId === project && pair.threadId === thread);
 }
+
+/** С44: whether the owner alone began this conversation's current turn. The bridge knows who wrote; no answer means no. */
+export async function askedByOwner(sdk: { plugins: { callRpc: (call: never) => Promise<unknown> } }, threadId?: string): Promise<boolean> {
+  if (!threadId) return false;
+  const by = await sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "turnAuthor", input: { threadId },
+    outputSchema: z.object({ role: z.string() }).nullable() } as never).catch(() => null) as { role?: string } | null;
+  return by?.role === "owner";
+}

@@ -28,7 +28,7 @@ export interface WatchDeps {
   /** The owner's coordinator conversation of this installation, if any. */
   ownerThread(): string | undefined;
   /** «Мой Telegram»: the conversation's Telegram caller (null — not bound to Telegram). */
-  callerOf(threadId: string): Promise<{ isOwner: boolean; chatKind?: "owner" | "person" | "group" } | null>;
+  callerOf(threadId: string): Promise<{ isOwner: boolean; chatKind?: "owner" | "person" | "group"; askedBy?: number[] } | null>;
   now?: () => number;
   /** Waits `ms` or until the signal aborts (tests replace it). */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -91,6 +91,7 @@ export function watches(deps: WatchDeps) {
     const probe: Watch = {
       id: newId(), source: "telegram", mode, chat, ...(topic ? { topic } : {}), title: flag(argv, "--title") ?? `чат ${chat}`,
       after: after ?? 0, seen: after ?? 0, thread: target, creator: threadId, until,
+      ...(caller.askedBy?.length ? { by: caller.askedBy } : {}),
       ...(flag(argv, "--case") ? { caseId: flag(argv, "--case") } : {}),
       createdAt: now(), pending: [], answered: 0, files: 0, pendingFiles: 0, notices: 0, failures: 0,
     };

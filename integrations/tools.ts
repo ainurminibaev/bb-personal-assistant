@@ -235,7 +235,7 @@ export function registerTelegramIntegrationTools(
     name: "tg_account_send",
     mcpAnnotations: { readOnlyHint: false, openWorldHint: true },
     description:
-      "Execute an agreed Telegram write action (send_message, edit_message, forward_message, click_button, mark_reactions_read, delete_messages — own messages only). In personal mode allowed only from the connection owner's DM; always requires write permission on target chat. Returns needs_setup=true if not connected or write permission is missing. " +
+      "Execute an agreed Telegram write action (send_message, edit_message — new text and/or, with file_path, another photo or file in the account's own message: its number stays, without text the caption and its links stay, as_media=true for a photo or video; a message without a file gets one added, in an album only the item with this number changes; forward_message, click_button, mark_reactions_read, delete_messages — own messages only). In personal mode allowed only from the connection owner's DM; always requires write permission on target chat. Returns needs_setup=true if not connected or write permission is missing. " +
       "A message to a person: write it in the style of that chat (as the account owner writes there: address, length, greetings), short, without lists or officialese, never revealing an AI unless the owner asked; then, if an answer is awaited, subscribe to it (`bb personal-assistant watch add`, skill people-messages).",
     parameters: z.object({
       mode: modeSchema.optional(),
@@ -248,7 +248,7 @@ export function registerTelegramIntegrationTools(
       source_chat_id: z.number().int().optional(),
       message_id: z.number().int().positive().optional(),
       text: z.string().max(4096).optional(),
-      file_path: z.string().max(512).optional().describe("Path under outputs/ in this BB thread’s own storage ($BB_THREAD_STORAGE), not the checkout."),
+      file_path: z.string().min(1).max(512).optional().describe("Path under outputs/ in this BB thread’s own storage ($BB_THREAD_STORAGE), not the checkout."),
       archive_attachment: z.object({ chat_id: z.number().int(), message_id: z.number().int().positive() }).optional(),
       connection_attachment: z.object({ chat_id: z.number().int(), message_id: z.number().int().positive() }).optional(),
       voice: z.boolean().optional(),
@@ -274,8 +274,9 @@ export function registerTelegramIntegrationTools(
         }});
       }
       if ([file_path, archive_attachment, connection_attachment].filter(value => value !== undefined).length > 1 ||
-          ((file_path || archive_attachment || connection_attachment) && (clean.action_kind ?? "send_message") !== "send_message")) {
-        return formatResult({ok: false, error: {code: "invalid_attachment", message: "Choose one attachment source for send_message."}});
+          ((archive_attachment || connection_attachment) && (clean.action_kind ?? "send_message") !== "send_message") ||
+          (file_path && !["send_message", "edit_message"].includes(String(clean.action_kind ?? "send_message")))) {
+        return formatResult({ok: false, error: {code: "invalid_attachment", message: "Choose one attachment source for send_message; edit_message takes file_path only."}});
       }
       if (file_path || archive_attachment) {
         if (!caller.telegramUserId || !caller.hasBotAccess) {

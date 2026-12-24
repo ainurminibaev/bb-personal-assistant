@@ -417,20 +417,90 @@ class UnknownChatAfterRestartTest(unittest.TestCase):
             unchanged = False
 
             async def get_messages(self, entity, ids):
-                return type("Msg", (), {"text": "**see** https://example.org"})()
+                return type("Msg", (), {"text": "**see** https://example.org", "message": "see https://example.org", "entities": ["bold"]})()
 
-            async def edit_message(self, entity, message_id, text, link_preview=True):
+            async def edit_message(self, entity, message_id, text, link_preview=True, **extra):
                 if self.unchanged:
                     raise errors.MessageNotModifiedError(request=None)
-                edits.append((entity, message_id, text, link_preview))
+                edits.append((entity, message_id, text, link_preview, extra))
 
         adapter._client = Client()
         self.assertTrue(asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "", no_preview=True)))
-        self.assertEqual(edits, [("friend-entity", 5, "**see** https://example.org", False)])
+        self.assertEqual(edits, [("friend-entity", 5, "see https://example.org", False, {"formatting_entities": ["bold"]})])
+        photo = Path("/tmp/picture.png")
+        asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "", file_path=photo, as_media=True))
+        self.assertEqual(edits[-1], ("friend-entity", 5, "see https://example.org", True,
+                                     {"file": str(photo), "force_document": False, "formatting_entities": ["bold"]}))
+        asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "new", file_path=photo))
+        self.assertEqual(edits[-1][2:], ("new", True, {"file": str(photo), "force_document": True}))
         adapter._client.unchanged = True
         with self.assertRaises(ServiceError) as err:
             asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "", no_preview=True))
         self.assertEqual(err.exception.code, "not_modified")
+
+    def test_a_refused_edit_says_why_and_an_outage_keeps_its_own_answer(self) -> None:
+        from telethon import errors
+        adapter = TelethonAdapter.__new__(TelethonAdapter)
+        adapter._entities = {FRIEND_CHAT: (time.monotonic(), "friend-entity")}
+        adapter._account = _Account()
+
+        class Client:
+            async def edit_message(self, *args, **kwargs):
+                raise self.error
+
+        adapter._client = Client()
+        for name in ("MessageEditTimeExpiredError", "MediaCaptionTooLongError", "MediaGroupedInvalidError", "ChatWriteForbiddenError"):
+            adapter._client.error = getattr(errors, name)(request=None)
+            with self.assertRaises(ServiceError) as err:
+                asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "new", file_path=Path("/tmp/picture.png")))
+            self.assertEqual(err.exception.code, "telegram_rejected")
+            self.assertIn(name, err.exception.message)
+            self.assertNotIn("caused by", err.exception.message)
+        for name in ("RpcCallFailError", "AuthKeyUnregisteredError"):
+            adapter._client.error = getattr(errors, name)(request=None)
+            with self.assertRaises(getattr(errors, name)):
+                asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "new"))
+
+    def test_a_kept_caption_keeps_its_mention_of_a_person(self) -> None:
+        from unittest.mock import AsyncMock
+
+        from telethon import errors, types
+        adapter = TelethonAdapter.__new__(TelethonAdapter)
+        adapter._entities = {FRIEND_CHAT: (time.monotonic(), "friend-entity")}
+        adapter._account = _Account()
+        edits = []
+        bold = types.MessageEntityBold(5, 3)
+
+        class Client:
+            known = True
+
+            async def get_messages(self, entity, ids):
+                return type("Msg", (), {"message": "Anna see", "entities": [types.MessageEntityMentionName(0, 4, 77), bold]})()
+
+            async def get_input_entity(self, user_id):
+                if not self.known:
+                    raise ValueError("Could not find the input entity")
+                return types.InputPeerUser(user_id, 99)
+
+            async def edit_message(self, entity, message_id, text, link_preview=True, **extra):
+                edits.append(extra["formatting_entities"])
+
+        adapter._client = Client()
+        asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "", file_path=Path("/tmp/picture.png")))
+        mention, other = edits[0]
+        self.assertEqual((type(mention).__name__, mention.offset, mention.length), ("InputMessageEntityMentionName", 0, 4))
+        self.assertEqual(mention.user_id, types.InputUser(77, 99))
+        self.assertTrue(bytes(mention))
+        self.assertIs(other, bold)
+        adapter._client.known = False
+        with self.assertRaises(ServiceError) as err:
+            asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "", no_preview=True))
+        self.assertEqual(err.exception.code, "mention_unresolved")
+        adapter._client.get_input_entity = AsyncMock(side_effect=errors.UserIdInvalidError(request=None))
+        with self.assertRaises(ServiceError) as err:
+            asyncio.run(adapter.edit_message(FRIEND_CHAT, 5, "", no_preview=True))
+        self.assertEqual(err.exception.code, "mention_unresolved")
+        self.assertEqual(len(edits), 1)
 
 
 if __name__ == "__main__":

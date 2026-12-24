@@ -273,6 +273,37 @@ test("tg_account_raw_call goes to the service only from the owner's conversation
     [["raw_call", 10001, { method: "messages.GetHistory", params: { peer: 7001, limit: 5 }, mode: "personal" }]]);
 });
 
+test("tg_account_send edits a message with a new file from this thread; other attachment sources stay refused (С153)", async () => {
+  const tools = new Map();
+  const calls = [];
+  const read = [];
+  registerTelegramIntegrationTools({ registerTool: (def) => tools.set(def.name, def) }, {
+    resolveCaller: async (threadId) => ({ threadId, rootThreadId: threadId, chatKind: "owner", chatId: 10001,
+      topicId: 0, telegramUserId: 10001, isOwner: true, isAdmin: false, hasBotAccess: true, installKind: "assistant" }),
+    readAttachment: async (threadId, input) => { read.push([threadId, input]); return { name: "new.png", data: "AAAA" }; },
+  }, { async call(action, caller, params) { calls.push({ action, params }); return { ok: true, result: { message_id: 5 } }; } });
+  const send = async (args) => JSON.parse(await tools.get("tg_account_send").execute({ chat_id: 7001, ...args }, { threadId: "thr_owner" }));
+
+  const ok = await send({ action_kind: "edit_message", message_id: 5, file_path: "outputs/new.png", as_media: true });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(read, [["thr_owner", { path: "outputs/new.png" }]]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, "execute_write");
+  assert.deepEqual(calls[0].params.attachment, { name: "new.png", data: "AAAA" });
+  assert.equal(calls[0].params.action_kind, "edit_message");
+  assert.equal(calls[0].params.message_id, 5);
+  assert.equal(calls[0].params.as_media, true);
+  assert.equal("text" in calls[0].params, false);
+  assert.equal("file_path" in calls[0].params, false);
+
+  const source = { chat_id: 7001, message_id: 9 };
+  for (const bad of [{ archive_attachment: source }, { connection_attachment: source }]) {
+    assert.equal((await send({ action_kind: "edit_message", message_id: 5, ...bad })).error.code, "invalid_attachment");
+  }
+  assert.equal((await send({ action_kind: "forward_message", message_id: 5, file_path: "outputs/new.png" })).error.code, "invalid_attachment");
+  assert.equal(calls.length, 1);
+});
+
 test("tg_account_delete sends delete_messages with the named chat; a guest group gets nothing deleted (С140)", async () => {
   const tools = new Map();
   const calls = [];

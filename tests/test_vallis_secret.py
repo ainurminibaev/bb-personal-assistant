@@ -3,7 +3,7 @@
 Runs against real sops when it is on PATH (or VALLIS_TEST_SOPS); otherwise against tests/fake_sops.py,
 which keeps the same arguments and real age encryption. Needs age and age-keygen.
 """
-import json, os, shutil, stat, subprocess, sys, tempfile, unittest
+import json, os, shutil, signal, stat, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -95,6 +95,103 @@ class Base:
         self.ok(self.alpha, "run", "SITE_PASSWORD", "--", sys.executable, "-c",
                 f"import os; open({str(out)!r}, 'w').write(os.environ['SITE_PASSWORD'])")
         self.assertEqual(out.read_text(), CANARY)
+
+    def shown(self, script, *args, value=None, **more):
+        """A command of a conversation: what comes out of it."""
+        if value is not None:
+            self.ok(self.alpha, "put", "BOARD_KEY", "--stdin", "--what", "ключ доски", stdin=value)
+        env = dict(self.alpha["env"], BB_THREAD_ID="thr_1", **more)
+        return subprocess.run([sys.executable, str(TOOL), "run", "BOARD_KEY", "--", sys.executable, "-u", "-c", script, *args],
+                              env=env, capture_output=True, text=True, timeout=30)
+
+    def test_a_conversation_does_not_see_the_value_in_output_or_errors(self):
+        value = 'k3y"ab/ab+ab\\zz'
+        done = self.shown("""import os, sys, json, urllib.parse
+v = os.environ["BOARD_KEY"]
+print("key", v, "end"); print(json.dumps({"k": v})); print(urllib.parse.quote(v, safe=""))
+print("failed with", v, file=sys.stderr); sys.exit(7)""", value=value)
+        self.assertEqual(done.returncode, 7)
+        self.assertEqual(done.stdout, 'key *** end\n{"k": "***"}\n***\n')
+        self.assertEqual(done.stderr, "failed with ***\n")
+
+    def test_a_value_in_pieces_is_not_seen_and_the_rest_is_not_lost(self):
+        done = self.shown("""import os, sys, time
+v = os.environ["BOARD_KEY"]
+for c in "a" + v + "b" + v[:5] + "|" + v[:-1]: os.write(1, c.encode()); time.sleep(0.004)""", value="abcabcabd-77")
+        self.assertEqual(done.stdout, "a***babcab|abcabcabd-7")
+
+    def test_two_values_one_inside_another(self):
+        self.ok(self.alpha, "put", "LONG_KEY", "--stdin", "--what", "второй", stdin="board-key-and-more")
+        self.ok(self.alpha, "put", "BOARD_KEY", "--stdin", "--what", "первый", stdin="board-key")
+        done = subprocess.run([sys.executable, str(TOOL), "run", "BOARD_KEY", "LONG_KEY", "--", sys.executable, "-u", "-c",
+                               "import os, time\nos.write(1, b'x board-key'); time.sleep(0.1); os.write(1, b'-and-more board-key.')"],
+                              env=dict(self.alpha["env"], BB_THREAD_ID="thr_1"), capture_output=True, text=True)
+        self.assertEqual(done.stdout, "x *** ***.")
+
+    def test_what_is_not_a_conversation_gets_the_output_as_it_is(self):
+        script = "import os; print(os.environ['BOARD_KEY'], os.environ.get('VALLIS_SECRET_OUTPUT'))"
+        self.assertEqual(self.shown(script, value="board-key-1", VALLIS_SECRET_OUTPUT="raw").stdout, "board-key-1 None\n")
+        env = {k: v for k, v in self.alpha["env"].items() if k != "BB_THREAD_ID"}
+        done = subprocess.run([sys.executable, str(TOOL), "run", "BOARD_KEY", "--", sys.executable, "-c", script], env=env,
+                              capture_output=True, text=True)
+        self.assertEqual(done.stdout, "board-key-1 None\n")
+
+    def test_input_large_output_and_a_program_left_behind(self):
+        self.ok(self.alpha, "put", "BOARD_KEY", "--stdin", "--what", "ключ доски", stdin="board-key-1")
+        env = dict(self.alpha["env"], BB_THREAD_ID="thr_1")
+        run = [sys.executable, str(TOOL), "run", "BOARD_KEY", "--"]
+        text = "строка board-key-1\n" * 20000
+        done = subprocess.run([*run, "cat"], input=text, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.stdout, text.replace("board-key-1", "***"))
+        began = time.monotonic()
+        done = subprocess.run([*run, "sh", "-c", "sleep 20 & echo done"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.stdout, "done\n")
+        self.assertLess(time.monotonic() - began, 10)
+
+    def test_answers_come_at_once_and_a_stop_reaches_the_command(self):
+        self.ok(self.alpha, "put", "BOARD_KEY", "--stdin", "--what", "ключ доски", stdin="board-key-1")
+        env = dict(self.alpha["env"], BB_THREAD_ID="thr_1")
+        script = "import sys\nfor line in sys.stdin: print('got', line.strip(), flush=True)"
+        with subprocess.Popen([sys.executable, str(TOOL), "run", "BOARD_KEY", "--", sys.executable, "-c", script], env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as live:
+            live.stdin.write("one\n"); live.stdin.flush()
+            self.assertEqual(live.stdout.readline(), "got one\n")
+            live.send_signal(signal.SIGTERM)
+            self.assertEqual(live.wait(10), 128 + signal.SIGTERM)
+
+    def in_shell(self, line, **more):
+        self.ok(self.alpha, "put", "BOARD_KEY", "--stdin", "--what", "ключ доски", stdin="board-key-1")
+        env = dict(self.alpha["env"], BB_THREAD_ID="thr_1", RUN=f"{sys.executable} {TOOL} run BOARD_KEY --")
+        return subprocess.run(["bash", "-c", line], env=env, capture_output=True, text=True, timeout=30, **more)
+
+    def test_a_login_header_does_not_show_the_value(self):
+        for user in ("a", "ab", "abc"):
+            done = self.in_shell(f"""$RUN sh -c 'printf "Basic %s" "$(printf "{user}:$BOARD_KEY" | base64)"'""")
+            shown = done.stdout.removeprefix("Basic ")
+            self.assertIn("***", shown)
+            self.assertLessEqual(len(shown.replace("***", "")), 8)
+
+    def test_one_value_the_beginning_of_another_leaves_no_tail(self):
+        for name, value in (("SHORT", "abcd"), ("LONG", "abcd12ab")):
+            self.ok(self.alpha, "put", name, "--stdin", "--what", name, stdin=value)
+        done = subprocess.run([sys.executable, str(TOOL), "run", "SHORT", "LONG", "--", sys.executable, "-c",
+                               "import os, time\nos.write(1, b'abcd12ab'); time.sleep(0.2); os.write(1, b'.')"],
+                              env=dict(self.alpha["env"], BB_THREAD_ID="thr_1"), capture_output=True, text=True)
+        self.assertEqual(done.stdout, "***.")
+
+    def test_the_command_is_over_though_a_program_left_behind_goes_on_writing(self):
+        began = time.monotonic()
+        done = self.in_shell("$RUN sh -c '(for i in $(seq 200); do echo x; sleep 0.05; done) & echo started; exit 3'")
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("started\n", done.stdout)
+        self.assertLess(time.monotonic() - began, 8)
+
+    def test_closed_or_cut_output_does_not_stop_the_command(self):
+        for closed in (">&-", "2>&-", ">&- 2>&-"):
+            self.assertEqual(self.in_shell(f"$RUN sh -c 'exit 3' {closed}").returncode, 3, closed)
+        mark = self.tmp / "last-step"
+        done = self.in_shell(f"$RUN sh -c 'echo one; sleep 0.3; echo two; echo ERR $BOARD_KEY >&2; echo ok > {mark}' | head -1")
+        self.assertEqual((done.stdout, done.stderr.splitlines()[-1], mark.read_text()), ("one\n", "ERR ***", "ok\n"))
 
     def test_generate_is_strong_and_unseen(self):
         done = self.ok(self.alpha, "put", "NEW_ACCOUNT", "--generate", "--what", "учётка, заведённая агентом")

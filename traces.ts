@@ -376,13 +376,15 @@ export function receivedOf(root: string, v: Viewer, caseId: string, markerAllowe
 export function caseOutcome(root: string, v: Viewer, c: { id: string; chat: string }):
   { at: string; from: Origin; outcome: Outcome; before: Outcome[]; after: Outcome[]; taken: boolean; reopened: boolean } | undefined {
   if (v.kind !== "owner" && !v.outcomes) return undefined;
-  const all = readTraces(root).filter(t => t.case === c.id);
-  const said = all.filter(t => t.outcome).sort((a, b) => a.at.localeCompare(b.at));
+  // Written within one millisecond, they keep the order they were written in.
+  const all = readTraces(root).filter(t => t.case === c.id).sort((a, b) => a.at.localeCompare(b.at));
+  const said = all.filter(t => t.outcome);
   const i = said.findLastIndex(t => t.place.key !== v.key && t.place.key !== c.chat), last = said[i];
   if (!last) return undefined;
-  return { at: last.at, from: originOf(last), outcome: last.outcome!, taken: all.some(t => t.kind === "answer" && t.at > last.at), before: said.slice(Math.max(0, i - 3), i).map(t => t.outcome!), after: said.slice(i + 1).slice(-3).map(t => t.outcome!),
+  const later = all.slice(all.indexOf(last) + 1);
+  return { at: last.at, from: originOf(last), outcome: last.outcome!, taken: later.some(t => t.kind === "answer"), before: said.slice(Math.max(0, i - 3), i).map(t => t.outcome!), after: said.slice(i + 1).slice(-3).map(t => t.outcome!),
     // «answer» is a wait taken off, not the work opened again.
-    reopened: all.some(t => (t.kind === "result" || t.kind === "tracker") && t.state === "open" && !t.outcome && t.at > last.at) };
+    reopened: later.some(t => (t.kind === "result" || t.kind === "tracker") && t.state === "open" && !t.outcome) };
 }
 
 const STATE_WORDS: Record<TraceState, string> = { done: "сделано", waiting: "ждёт", open: "открыто" };

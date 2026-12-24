@@ -16,6 +16,8 @@ own key and the administrator's, outside any repository. Organization keys meant
 
 - **Never print a value.** No `cat`, `echo`, `env`, `printenv` of a secret, no value in chat, Telegram, a file
   in a repository, a commit, a thread message or a command argument. Use it through `run` or `file` only.
+  In a conversation `run` shows `***` in place of a value; that is a safety net, not a way to look: do not recode a value to see it.
+  A program you leave in the background from under `run` gets its own output: `… > server.log 2>&1 &`.
 - **Never ask a person to paste a key into chat.** Use `vallis-secret ask` — it opens BB's secure form.
 - **Do not read the store folder or the age key** (`~/.local/share/vallis/secrets`, `~/.config/vallis/age.key`).
 - **Only your own.** Another agent's or employee's credentials are not yours to look for.

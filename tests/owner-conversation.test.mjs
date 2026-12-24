@@ -1,7 +1,7 @@
 import "./host-isolation.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isOwner, ownerConversation, ownerPair, readOwnerConversation } from "../owner-conversation.ts";
+import { askedByOwner, isOwner, ownerConversation, ownerPair, readOwnerConversation } from "../owner-conversation.ts";
 
 const setting = { projectId: "P_OWNER", threadId: "T_OLD" };
 
@@ -46,4 +46,12 @@ test("С141: current() answers at once and refreshes an old answer in the backgr
   await owner.refresh();
   assert.deepEqual(owner.current(), setting);
   assert.equal(isOwner({ projectId: "P_OWNER" }, "P_OWNER", undefined), false);
+});
+
+test("С44: only the bridge's word makes a turn the owner's own request", async () => {
+  const sdk = answer => ({ plugins: { callRpc: async () => { if (answer instanceof Error) throw answer; return answer; } } });
+  assert.equal(await askedByOwner(sdk({ role: "owner" }), "T"), true);
+  for (const other of [{ role: "access" }, { role: "member" }, null, new Error("unknown method turnAuthor")])
+    assert.equal(await askedByOwner(sdk(other), "T"), false);
+  assert.equal(await askedByOwner(sdk({ role: "owner" })), false);
 });

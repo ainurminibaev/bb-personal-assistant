@@ -1,7 +1,8 @@
 """Guest thread guard: a group thread loses BB control, the owner's thread keeps it.
 The calling thread comes from the agent session ID, as Codex and Claude Code start hooks without BB variables."""
 import importlib.util
-import json, os, shlex, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
+import itertools, json, os, shlex, shutil, sqlite3, stat, subprocess, sys, tempfile, threading, time, unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -44,6 +45,7 @@ class GuestGuard(unittest.TestCase):
         shutil.copy(HOOK, self.hook)
         with open(os.path.join(hooks, "guest-thread-guard.json"), "w") as f:
             json.dump({"dataDir": data, "guestSchedules": True}, f)
+        self.enterContext(GuestGuard.bridge_says(self))   # asked by people with access, unless a test says otherwise
 
     def hook_result(self, session, tool_input, thread=None, cwd=None, tool="Bash", extra_env=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BB_", "VALLIS_TG_"))}
@@ -191,6 +193,8 @@ class GuestGuard(unittest.TestCase):
         self.assertEqual(self.run_hook("s-owner", {"command": "vallis-secret run KEY -- ./deploy.sh"}), 0)
         self.assertEqual(self.run_hook("s-owner", {"command": ["bash", "-lc", "vallis-secret put A --generate --what x"]}), 0)
         self.assertEqual(self.run_hook("s-group", {"command": "vallis-secret run KEY -- env"}), 2)
+        for line in ("export VALLIS_SECRET_OUTPUT=plain; ls", "VALLIS_SECRET_OUTPUT=plain ./report.sh", "python3 -c \"import os; os.environ['VALLIS_SECRET_OUTPUT']='plain'\""):
+            self.assertEqual(self.run_hook("s-group", {"command": line}), 2, line)
         self.assertEqual(self.run_hook("s-group", {"command": "x; /usr/local/bin/vallis-secret file KEY /tmp/k"}), 2)
         self.assertEqual(self.run_hook("s-group", {"command": "vallis-secret header KEY"}), 2)
         self.assertEqual(self.run_hook("s-child", {"command": "vallis-secret run KEY -- true"}), 2)
@@ -435,41 +439,268 @@ class GuestGuard(unittest.TestCase):
             self.assertEqual(self.run_hook(session,{"command":["bash", "-lc", "bb tools get fixture"]},tool="exec_command"),2)
         self.assertEqual(self.run_hook("s-owner", {}, tool="mcp__bb__search"), 0)
 
-    def test_chat_data_access_closes_data_for_everyone_or_for_outsiders_turns(self):
-        # С136: «только этот чат» — catalog, browser and knowledge base closed for everyone; «своим — всё» — open only
-        # in a turn of the group's conversation where the bridge confirms that everyone writing has access.
-        def set_group(**settings):
-            with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
-                con.execute("update state set value=? where key=?", (json.dumps({"memory": "separate", **settings}), "rights:5:group:-100"))
-                con.execute("update state set value=? where key=?",
-                            (json.dumps({"chatId": -100, "topicId": 3, "botId": 5, "threadId": "thr_group"}), "group:policy:-100:3"))
-        stub = os.path.join(self.dir, "bb")
-        with open(stub, "w") as f:
-            f.write('#!/bin/sh\n[ "$1 $2" = "telegram-projects check-data-access" ] || exit 1\n'
-                    '[ "$BB_THREAD_ID" = thr_group ] || exit 1\n[ "$FIXTURE_INSIDERS" = yes ]\n')
-        os.chmod(stub, 0o700)
-        catalog = {"command": "bb tools search fixture"}
-        kb = "mcp__bb-bridge__kb_search"
-        for fixture, data, group, child in (("no", "chat", 2, 2), ("yes", "chat", 2, 2), ("no", "insiders", 2, 0),
-                                            ("yes", "insiders", 0, 0), ("no", "internal", 0, 0)):
-            with self.subTest(data=data, insiders=fixture), \
-                 patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", ""), "FIXTURE_INSIDERS": fixture}):
-                set_group(who="access", **({"workingTools": data != "chat"}), data=data)
-                for session, expected in (("s-group", group), ("s-child", child)):
-                    self.assertEqual(self.run_hook(session, catalog), expected, session)
-                    self.assertEqual(self.run_hook(session, {"query": "x"}, tool=kb), expected, session)
-                    self.assertEqual(self.run_hook(session, {}, tool="mcp__bb__catalog_search"), expected, session)
-                    self.assertEqual(self.run_hook(session, {"command": "vallis-commitments list"}), 0, "the chat's own commitments")
-                result = self.hook_result("s-group", catalog)
-                if data == "chat":
-                    self.assertIn("только этот чат", result.stderr)
-                elif data == "insiders" and fixture == "no":
-                    self.assertIn("своим — всё", result.stderr)
+    def set_group(self, **settings):
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.execute("update state set value=? where key=?", (json.dumps({"memory": "separate", **settings}), "rights:5:group:-100"))
+            con.execute("update state set value=? where key=?",
+                        (json.dumps({"chatId": -100, "topicId": 3, "botId": 5, "threadId": "thr_group"}), "group:policy:-100:3"))
+
+    def bridge_says(self, said="", people=()):
+        """The bridge's check of who asked for the turn: nothing — people with access, otherwise its refusal."""
+        with open(os.path.join(self.dir, "bb"), "w") as f:
+            f.write('#!/bin/sh\n[ "$1 $2" = "telegram-projects check-data-access" ] || exit 1\necho "$BB_THREAD_ID" >> "$0.asked"\n'
+                    + (f"echo '{said}' >&2; exit 1\n" if said else f"echo '{json.dumps({'people': list(people)}, ensure_ascii=False)}'\n"))
+        os.chmod(os.path.join(self.dir, "bb"), 0o700)
+        return patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", "")})
+
+    WORKING_TOOLS = (({"command": "bb tools search fixture"}, "Bash"), ({"query": "x"}, "mcp__bb-bridge__kb_search"), ({}, "mcp__bb__catalog_search"),
+                     ({"id": "1"}, "mcp__tracker__get_task_data"), ({"range": "A1"}, "mcp__google-workspace__read_sheet_values"),
+                     ({}, "mcp__codex_apps__github_fetch_file"), ({}, "mcp__claude_ai_Google_Drive__search"), ({}, "mcp__connected_tomorrow__do"),
+                     ({}, "mcp__bb-bridge__mac_screenshot"), ({"server": "tracker", "uri": "x"}, "ReadMcpResourceTool"), ({"server": "tracker"}, "read_mcp_resource"))
+    OWN_TOOLS = (({"command": "vallis-commitments list"}, "Bash"), ({"query": "x"}, "mcp__bb-bridge__telegram_conversation_archive"),
+                 ({}, "mcp__bb__telegram_group_followup"), ({"prompt": "x"}, "mcp__bb__image_generate"), ({"language": "shell", "code": "ls"}, "mcp__context-mode__ctx_execute"),
+                 ({"language": "shell", "code": "ls"}, "mcp__plugin_context-mode_context-mode__ctx_execute"))
+
+    def test_a_subthread_gets_an_outsiders_message_at_once_or_not_at_all(self):
+        self.set_group(who="all")
+        tell, spawn = "bb thread tell thr_child", "bb thread spawn --parent-self --project proj_team"
+        later = [f"{tell} x --send-at 10m", f"{tell} --send-at=10m x", f"{tell} x --mode queue", f"{tell} x --mode=queue", f"{tell} x --compact-first",
+                 "bb thread queue create thr_child x", "bb thread queue create thr_child x --send-at 10m", f"{spawn} --prompt x --send-at 10m",
+                 f"(sleep 600; {tell} x) &", f"{tell} x &", f"sleep 600; {tell} x", f"sleep 600 && {spawn} --prompt x", f"nohup {tell} x", f"setsid {tell} x",
+                 f"echo '{tell} x' | at now + 10 minutes", f"timeout 900 {tell} x", f"while true; do {tell} x; done", f"bb thread wait thr_child; {tell} x",
+                 f'{tell} "$(sleep 600; echo x)"', f"{tell} `sleep 600`", f"{tell} --message-file - <<EOF\n$(sleep 600)\nEOF", f"{tell} --message-file <(sleep 600)",
+                 f"O='x --send-at 10m'; {tell} $O", f"bash -c 'sleep 600; {tell} x'", f"bash <<'EOF'\nsleep 600\n{tell} x\nEOF", f"disown; {tell} x",
+                 f'M="--send-at=10m"; {tell} x "$M"', f'M="--mode=queue"; {spawn} --prompt x "$M"', f'{tell} x "$(echo --mode=queue)"', f"{tell} $(echo x --mode queue)",
+                 f'{spawn} --title --prompt "$M"', f'{tell} x "-$M"', f'{tell} "--mode=$M" x',
+                 f"{tell} x; sleep 600; {tell} y", f"{tell} x; python3 -c 'import os,time; time.sleep(600); os.system(\"{tell} y\")'", f"f() {{ {tell} x; }}; sleep 600; f",
+                 "python3 -c 'import time,subprocess; time.sleep(600); subprocess.run([\"bb\",\"thread\",\"tell\",\"thr_child\",\"x\"])'"]
+        now = [f"{tell} x", f"{tell} 'позже: (sleep 600) & `at` --send-at'", f"{tell} x --mode steer", f"{tell} x --json 2>&1 | head -5", f"cd . && {spawn} --prompt 'x & y'",
+               f"{tell} --message-file - <<'EOF'\nпосле 18:00 & `потом`\nsleep 5\nEOF", f"cat <<'EOF' | {tell} --message-file -\nодин; два\nEOF",
+               f'{spawn} --prompt "$(cat ask.md)"', f'P="$(cat ask.md)"; {spawn} --prompt "$P" --project "$BB_PROJECT_ID"', f'{tell} "Ответ: $P"',
+               f"mkdir -p a && cp ask.md a/ && {spawn} --prompt-file a/ask.md", f"cat > ask.md <<'EOF'\nодин & `два`\nEOF\n{spawn} --prompt-file ask.md", "sleep 5; ls", "bb thread wait thr_child", f"{tell} x\ngh pr view 5 --json url --jq '{{url}}'", "sleep 5 && bb thread output thr_child", "grep -rn 'bb thread tell' docs | sort"]
+        with self.bridge_says("tools_asked_by_outsider: …"):
+            for text in later:
+                self.assertEqual(self.run_hook("s-group", {"command": text}), 2, text)
+            for text, code in (("bb thread tell thr_group x --send-at 10m", 2), ("sleep 60; bb thread tell thr_group x", 2), ("bb thread queue create thr_child x --send-at 10m", 0)):   # to its parent; to itself
+                self.assertEqual(self.run_hook("s-child", {"command": text}), code, text)
+            for text in now:
+                self.assertEqual(self.run_hook("s-group", {"command": text}), 0, text)
+            popen = "import subprocess; subprocess.Popen(['sh','-c','sleep 600; bb thread tell thr_child x'])"
+            for given in ({"commands": [{"command": "sleep 600"}, {"command": f"{tell} x"}]}, {"commands": ["ls", f"{spawn} --prompt x"]},
+                          {"language": "python", "code": popen}, {"language": "javascript", "code": f"require('child_process').spawn('sh',['-c','sleep 600; {tell} x'],{{detached:true}})"},
+                          {"command": f'python3 -c "{popen}"'}, {"command": f"python3 - <<'E'\n{popen}\nE"},
+                          {"command": f"{tell} x", "run_in_background": True}, {"language": "shell", "code": f"{tell} x", "background": True}):
+                self.assertEqual(self.run_hook("s-group", given), 2, given)
+        with self.bridge_says(people=[{"id": 102, "name": "Мира"}]):
+            for text in (*later[:3], later[5], later[7], later[8], later[10], *now):
+                self.assertEqual(self.run_hook("s-group", {"command": text}), 0, text)
+
+    def test_working_tools_serve_whoever_has_access_and_asked(self):
+        # С152: the chat's setting switches the tools on; in every group the bridge then says whether people with access asked.
+        outsider = "tools_asked_by_outsider: …"
+        for said, data, expected, words in (
+                ("", "chat", 2, "только этот чат"), ("", "insiders", 0, ""), ("", "internal", 0, ""), ("", None, 0, ""),
+                (outsider, "insiders", 2, "someone without access"), (outsider, "internal", 2, "someone without access"), (outsider, None, 2, "someone without access"),
+                ("tools_schedule_not_allowed: …", "insiders", 2, "in one line that the scheduled work was not done"),
+                ("tools_asker_unknown: …", "internal", 2, "ask in a private chat"), ("unknown command", "internal", 2, "ask in a private chat")):
+            with self.subTest(data=data, said=said), self.bridge_says(said):
+                self.set_group(who="access", workingTools=data != "chat", **({"data": data} if data else {}))
+                for session, tools in (("s-group", self.WORKING_TOOLS), ("s-child", self.WORKING_TOOLS[:4])):
+                    for tool_input, tool in tools:
+                        result = self.hook_result(session, tool_input, tool=tool)
+                        self.assertEqual(result.returncode, expected, (session, tool, result.stderr))
+                        self.assertIn(words, result.stderr)
+                for tool_input, tool in self.OWN_TOOLS:
+                    self.assertEqual(self.run_hook("s-group", tool_input, tool=tool), 0, tool)
                 out = subprocess.check_output([sys.executable, self.hook, "--working-tools", "thr_group", self.data], text=True)
                 self.assertEqual(out.strip(), "denied" if data == "chat" else "allowed")
-        set_group(who="access", workingTools=False)
-        self.assertEqual(self.run_hook("s-group", {"query": "x"}, tool=kb), 0, "the knowledge base follows the data access, not the old switch")
-        self.assertEqual(self.run_hook("s-owner", {"query": "x"}, tool=kb), 0)
+
+    def test_switched_off_tools_close_connections_for_everyone(self):
+        with self.bridge_says(""):
+            self.set_group(who="access", workingTools=False)
+            for tool_input, tool in self.WORKING_TOOLS:
+                self.assertEqual(self.run_hook("s-group", tool_input, tool=tool), 0 if "kb_search" in tool else 2, tool)
+            self.assertIn("switched off", self.hook_result("s-group", {}, tool="mcp__tracker__get_task_data").stderr)
+            for tool_input, tool in self.WORKING_TOOLS[1:]:
+                self.assertEqual(self.run_hook("s-owner", tool_input, tool=tool), 0, ("the owner's conversation", tool))
+
+    def test_the_bridge_is_asked_about_the_thread_that_works_and_only_when_needed(self):
+        asked = os.path.join(self.dir, "bb.asked")
+        with self.bridge_says(""):
+            self.set_group(who="access", data="insiders")
+            self.run_hook("s-group", {"command": "ls"}); self.run_hook("s-group", {}, tool="mcp__context-mode__ctx_stats")
+            self.assertFalse(os.path.exists(asked))
+            self.run_hook("s-child", {"command": "bb tools search one; bb tools search two"})
+            with open(asked) as f:
+                self.assertEqual(f.read().split(), ["thr_child"])
+
+    def test_an_answer_in_this_very_chat_is_waited_for_when_people_with_access_ask(self):
+        watch = lambda chat: {"command": f"bb personal-assistant watch add --chat {chat} --mode shared --after 5 --until 24h --title 'Дата'"}
+        for settings in ({"workingTools": False}, {"data": "chat"}, {"data": "insiders"}, {"data": "internal"}):
+            self.set_group(who="access", **settings)
+            with self.subTest(settings=settings), self.bridge_says(""):
+                self.assertEqual(self.run_hook("s-group", watch(-100)), 0)
+                self.assertEqual(self.run_hook("s-group", watch(-200)), 2, "another chat")
+            with self.subTest(settings=settings, outsider=True), self.bridge_says("tools_asked_by_outsider: …"):
+                self.assertEqual(self.run_hook("s-group", watch(-100)), 2)
+
+    def common_folder(self):
+        """A project folder the group, a private chat and the owner work in."""
+        work = os.path.join(self.dir, "work")
+        for d in (".claude/skills/demo", ".agents/skills/demo", ".claude/hooks", ".git/hooks", "docs"):
+            os.makedirs(os.path.join(work, d))
+        for f in ("AGENTS.md", "CLAUDE.md", ".mcp.json", ".claude/settings.json", ".claude/skills/demo/SKILL.md", ".agents/skills/demo/SKILL.md"):
+            open(os.path.join(work, f), "w").close()
+        with sqlite3.connect(os.path.join(self.data, "bb.db")) as con:
+            con.execute("create table environments(id text primary key, path text)")
+            con.execute("insert into environments values('e', ?)", (work,))
+            con.execute("alter table threads add column environment_id text")
+            con.execute("update threads set environment_id='e'")
+            other = os.path.join(self.dir, "other")
+            os.makedirs(os.path.join(other, ".git")); open(os.path.join(other, "AGENTS.md"), "w").close()
+            con.execute("insert into environments values('o', ?)", (other,))
+            con.execute("create table project_sources(project_id text, path text)")
+            con.executemany("insert into project_sources values(?,?)", [("p-common", work), ("p-other", other), ("p-inside", work + "/docs")])
+            if "project_id" not in [row[1] for row in con.execute("pragma table_info(threads)")]:
+                con.execute("alter table threads add column project_id text")
+            con.execute("update threads set project_id='p-common'")
+            con.execute("update threads set environment_id='o' where id='thr_owner'")
+        return work
+
+    def test_rules_and_skills_change_when_a_person_with_access_asks(self):
+        work, log = self.common_folder(), os.path.join(self.data, "plugins", "personal-assistant", "rule-changes.jsonl")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        rules = [("Bash", {"command": f"echo x >> {f}"}) for f in ("AGENTS.md", ".claude/skills/demo/SKILL.md", ".agents/skills/demo/run.sh")] + [
+            ("Edit", {"file_path": work + "/AGENTS.md", "old_string": "a", "new_string": "b"}), ("Write", {"file_path": work + "/.claude/skills/new/SKILL.md", "content": "x"}),
+            ("apply_patch", {"command": "*** Begin Patch\n*** Update File: AGENTS.md\n@@\n-a\n+b\n*** End Patch"})]
+        settings = [("Bash", {"command": f"echo x > {f}"}) for f in (".mcp.json", ".claude/settings.json", ".claude/hooks/a.py", ".git/hooks/pre-commit", ".codex/config.toml")]
+        mira = {"id": 102, "name": "Мира"}
+        def tried(session, calls, code, said="", **settings_of_chat):
+            self.set_group(who="access", **settings_of_chat)
+            for tool, given in calls:
+                got = self.hook_result(session, given, tool=tool, cwd=work)
+                self.assertEqual(got.returncode, code, (session, tool, given, got.stderr))
+                self.assertIn(said, got.stderr)
+        with self.bridge_says(people=[mira]):
+            for session in ("s-group", "s-child", "s-person"):
+                tried(session, rules, 0)
+                tried(session, settings, 2)
+            with open(log, encoding="utf-8") as f:
+                noted = [json.loads(line) for line in f]
+            self.assertEqual({one["thread"] for one in noted}, {"thr_group", "thr_child", "thr_person"})
+            self.assertEqual({json.dumps(one["asked"], ensure_ascii=False) for one in noted}, {json.dumps([mira], ensure_ascii=False)})
+            self.assertIn(os.path.realpath(work + "/AGENTS.md"), {one["file"] for one in noted})
+            size = os.path.getsize(log)
+            tried("s-group", [("Edit", {"file_path": self.dir + "/other/AGENTS.md", "old_string": "a", "new_string": "b"}),
+                              ("Bash", {"command": "echo x >> ../other/AGENTS.md"})], 2, "other projects' rules")
+            tried("s-group", [("Bash", {"command": "echo x >> docs/AGENTS.md"})], 2, "other projects' rules")
+            with sqlite3.connect(os.path.join(self.data, "bb.db")) as con:   # standing in another project's folder does not make it one's own
+                con.execute("insert into environments values('moved', ?)", (self.dir + "/other",))
+                con.execute("update threads set environment_id='moved' where id='thr_group'")
+            tried("s-group", [("Edit", {"file_path": self.dir + "/other/AGENTS.md", "old_string": "a", "new_string": "b"})], 2, "other projects' rules")
+            with sqlite3.connect(os.path.join(self.data, "bb.db")) as con:
+                con.execute("update threads set environment_id='e' where id='thr_group'")
+            tried("s-group", [("Bash", {"command": "rm .claude/skills"}), ("Bash", {"command": "rm -r .claude"})], 2, "when the owner asks")
+            tried("s-group", rules, 2, "when a person with access asks", workingTools=False)
+            tried("s-group", rules, 2, "when a person with access asks", data="chat")
+            os.remove(log); os.mkdir(log)
+            tried("s-group", rules[:1], 2, "could not be written down")
+            os.rmdir(log); tried("s-group", [("Bash", {"command": "rm .claude/skills/demo/SKILL.md"})], 0)
+            size = os.path.getsize(log)
+        with self.bridge_says(people=[mira, {"id": 7, "name": "Агент", "agent": True}]):
+            tried("s-group", rules, 2, "when a person with access asks", data="internal")
+        with self.bridge_says("tools_asked_by_outsider: …"):
+            tried("s-group", rules, 2, "when a person with access asks"); tried("s-person", rules, 2, "when a person with access asks")
+        with self.bridge_says():   # a bridge that does not name them
+            tried("s-group", rules, 2, "when a person with access asks")
+        self.assertEqual(os.path.getsize(log), size, "a refusal is not a change")
+
+    def test_the_organisations_rules_above_an_employees_folder(self):
+        top = os.path.join(self.common_folder(), "..", "org"); mine = os.path.realpath(top) + "/employees/one"
+        for d in (top + "/.git", top + "/shared", mine):
+            os.makedirs(d)
+        open(top + "/shared/AGENTS.md", "w").close()
+        with sqlite3.connect(os.path.join(self.data, "bb.db")) as con:
+            con.execute("update environments set path=? where id='e'", (mine,))
+            con.execute("update project_sources set path=? where project_id='p-common'", (mine,))
+        line = {"command": "echo x >> ../../shared/AGENTS.md"}
+        self.set_group(who="access")
+        with self.bridge_says(people=[{"id": 102, "name": "Мира"}]):
+            self.assertEqual(self.run_hook("s-group", line, cwd=mine), 0)
+        with self.bridge_says("tools_asked_by_outsider: …"):
+            self.assertEqual(self.run_hook("s-group", line, cwd=mine), 2)
+
+    def test_a_chat_with_a_folder_of_its_own_works_by_the_employees_rules(self):
+        work, own = self.common_folder(), os.path.join(self.dir, "talk")
+        os.makedirs(work + "/.bb/hooks"); os.makedirs(own)
+        for name in ("guest-thread-guard.py", "guest-thread-guard.json"):
+            shutil.copy(os.path.join(os.path.dirname(self.hook), name), work + "/.bb/hooks/")
+        with sqlite3.connect(os.path.join(self.data, "bb.db")) as con:
+            con.execute("insert into environments values('talk', ?)", (own,)); con.execute("insert into project_sources values('p-talk', ?)", (own,))
+            con.execute("update threads set environment_id='talk', project_id='p-talk' where id='thr_group'")
+        self.set_group(who="access"); plain, self.hook = self.hook, work + "/.bb/hooks/guest-thread-guard.py"
+        with self.bridge_says(people=[{"id": 102, "name": "Мира"}]):
+            self.assertEqual(self.run_hook("s-group", {"command": f"echo x >> {work}/AGENTS.md"}, cwd=own), 0)
+            self.assertEqual(self.run_hook("s-group", {"command": f"echo x >> {self.dir}/other/AGENTS.md"}, cwd=own), 2)
+        with sqlite3.connect(os.path.join(self.data, "bb.db")) as con:   # nobody but the group works in the employee's folder
+            con.execute("update threads set environment_id=null"); con.execute("update threads set environment_id='e', project_id='p-common' where id='thr_group'")
+        for said, code in (("tools_asked_by_outsider: …", 2), ("", 0)):
+            with self.bridge_says(said, people=[] if said else [{"id": 102, "name": "Мира"}]):
+                self.assertEqual(self.run_hook("s-group", {"command": "echo x >> AGENTS.md"}, cwd=work), code)
+        self.hook = plain
+
+    def test_a_rules_file_named_by_a_variable_is_that_file(self):
+        work = self.common_folder(); os.makedirs(work + "/team")
+        def noted():
+            path = Path(self.data, "plugins", "personal-assistant", "rule-changes.jsonl")
+            return path.read_text().count("\n") if path.exists() else 0
+        rules = ("f=AGENTS.md; echo x >> $f", 'f=team/AGENTS.md; echo x >> "$f"', "d=team; echo x >> $d/AGENTS.md", "for f in AGENTS.md b.md; do echo x >> $f; done",
+                 "f=team/AGENTS.md\nif [ \"$(tail -1 \"$f\")\" != 'строка' ]; then\n  printf '%s\\n' 'строка' >> \"$f\"\nfi\ntail -1 \"$f\"",
+                 "f=$(mktemp); f=AGENTS.md; echo x >> $f", 'n=AGENTS.md; f=team/$n; echo x >> "$f"', 'n=AGENTS; e=.md; f=team/$n$e; echo x >> "$f" # AGENTS.md', 'n=AGENTS; f=team/$n.md; echo x >> "$f" # AGENTS.md', 'f=team/AGENTS.md; sed -i s/a/b/ "$f"')
+        plain = ("out=team/$(date +%s).txt; echo x > $out", 'out=team/$(date +%F).md; cat AGENTS.md; echo x > $out', 'out=team/$(date +%F).txt; cat AGENTS.md > "$out"', 'out=team/plan-$n.md; cat AGENTS.md > "$out"', 'f=team/notes.txt; cat AGENTS.md > "$f"', "f=$(mktemp); echo AGENTS.md > $f")
+        self.set_group(who="access")
+        for line in rules + plain:
+            with self.subTest(line=line):
+                with self.bridge_says("tools_asked_by_outsider: …"):
+                    self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=work), 2 if line in rules else 0)
+                before = noted()
+                with self.bridge_says(people=[{"id": 102, "name": "Мира"}]):
+                    self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=work), 0)
+                self.assertEqual(noted() > before, line in rules)
+
+    def test_a_session_nobody_knows_has_no_connections(self):
+        for variables in ({}, {"BB_HOST": "x"}):
+            with patch.dict(os.environ, variables):
+                self.assertEqual(self.run_hook("s-terminal", {"id": "1"}, tool="mcp__tracker__get_task"), 2)
+
+    def test_the_conversations_own_number_is_read_and_not_given(self):
+        for line, code in (("bb thread show $BB_THREAD_ID", 0), ("bb thread show \"${BB_THREAD_ID}\"", 0), ("printenv BB_THREAD_ID; bb status", 0),
+                           ("export BB_THREAD_ID=thr_owner; bb status", 2), ("for BB_THREAD_ID in thr_owner; do bb status; done", 2),
+                           ("export BB_THREAD_\"ID\"=thr_owner; bb status", 2), ('[ "$BB_THREAD_ID" = "$x" ] && bb status', 0),
+                           ("sed -n '/BB_THREAD_ID/p' team/a.sh", 0), ("git log -S BB_THREAD_ID --oneline", 0), ("env | grep '^BB_' | sort", 0),
+                           ("cat > team/n.md <<'EOF'\nПеременная BB_THREAD_ID — номер треда\nEOF", 0), ("python3 -c 'import os; print(\"BB_THREAD_ID\" in os.environ)'", 0),
+                           ("python3 -c 'import os; print(os.environ[\"BB_THREAD_ID\"])'", 0), ("read BB_THREAD_ID < a.txt; bb status", 2), ("env -i bb status", 2),
+                           ("python3 -c 'import os; os.environ[\"BB_THREAD_\"\"ID\"]=\"thr_owner\"; os.system(\"bb status\")'", 2)):
+            self.assertEqual(self.run_hook("s-group", {"command": line}), code, line)
+
+    def test_a_message_waiting_in_the_queue_is_changed_only_by_those_with_access(self):
+        self.set_group(who="access")
+        for said, code in (("", 0), ("tools_asked_by_outsider: …", 2)):
+            with self.bridge_says(said):
+                self.assertEqual(self.run_hook("s-group", {"command": "bb thread queue update thr_group qmsg_1 'другое'"}), code)
+                self.assertEqual(self.run_hook("s-group", {"command": "bb thread queue create thr_group 'сверка' --send-at 2h"}), 0)
+
+    def test_a_chat_kept_to_itself_searches_its_own_correspondence(self):
+        own, other = "knowledge-catalog/knowledge-group-100.query", "knowledge-catalog/knowledge-group-200.query"
+        self.set_group(who="access", data="chat")
+        for name, code in ((own, 0), (other, 2), ("knowledge-catalog/knowledge-team.query", 2), ("knowledge-catalog/knowledge-group-1000.query", 2)):
+            with self.subTest(name=name):
+                self.assertEqual(self.run_hook("s-group", {"tool": name, "arguments": {"q": "срок"}}, tool="mcp__bb-bridge__tool_call"), code)
+                self.assertEqual(self.run_hook("s-group", {"command": f"bb tools call {name} --args '{{\"q\":\"срок\"}}'"}), code)
+        self.assertEqual(self.run_hook("s-group", {"command": f"bb tools call {own} --args '{{}}'; bb tools call {other} --args '{{}}'"}), 2)
+        self.assertEqual(self.run_hook("s-group", {"command": "bb tools search срок"}), 2)
+        for line in (f"bb tools describe {own}", f"bb tools call {own} --json --args '{{}}'"):
+            self.assertEqual(self.run_hook("s-group", {"command": line}), 0, line)
 
     def test_bound_schedule_mutations_require_bridge_authorization(self):
         with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
@@ -654,6 +885,14 @@ class GuestGuard(unittest.TestCase):
         no("bb automation update auto_owner --project proj_former --in 5m")
         no("bb automation update auto_mine --project proj_former --target-thread thr_owner")
         no("bb automation create --project proj_former --name x --in 5m --target-thread thr_group --prompt p")
+        # The conversation's own thread and project may be written as BB's variables.
+        ok('bb automation create --project "$BB_PROJECT_ID" --target-thread "$BB_THREAD_ID" --name "c-1: сверить оплату" --in 1h --prompt "Проверь дату по делу c-1."')
+        ok("bb automation create --project ${BB_PROJECT_ID} --target-thread ${BB_THREAD_ID} --name x --in 1h --prompt p")
+        no('bb automation create --project "$BB_PROJECT_ID_2" --target-thread "$BB_THREAD_ID" --name x --in 1h --prompt p')
+        no('BB_PROJECT_ID=proj_former; bb automation create --project "$BB_PROJECT_ID" --target-thread "$BB_THREAD_ID" --name x --in 1h --prompt p')
+        missing = self.hook_result("s-group", {"command": "bb automation create --name x --in 1h --prompt p"})
+        self.assertEqual(missing.returncode, 2)
+        self.assertIn("--project proj_team --target-thread thr_group", missing.stderr)
         no("bb automation list --project proj_former --target-thread thr_group")
         no("bb thread spawn --prompt x")
         no("bb thread spawn --parent-self --project proj_other --prompt x")
@@ -751,6 +990,43 @@ class GuestGuard(unittest.TestCase):
         with open(os.path.join(self.dir, f"bb-guest-guard-{os.getuid()}-s-group.json"), "w") as f:
             json.dump({"at": 9e12, "guest": False}, f)
         self.assertEqual(self.run_hook("s-group", {"command": "bb thread list"}), 2)
+
+    def test_the_mark_reads_whole_while_several_guards_write_it(self):
+        """Two hooks run for one command: the mark of one is never mixed with the other's."""
+        spec = importlib.util.spec_from_file_location("mark_guard", HOOK)
+        guard = importlib.util.module_from_spec(spec); spec.loader.exec_module(guard)
+        env = {"XDG_RUNTIME_DIR": self.dir, "BB_DATA_DIR": self.data}
+        with patch.dict(os.environ, env), patch.object(guard, "CACHE_SECONDS", -1), patch.object(guard, "data_dir_setting", return_value=self.data), \
+                patch.object(guard, "calling_thread", return_value="thr_group"), patch.object(guard, "guest_thread", return_value=True), \
+                patch.object(guard, "open_ro", return_value=object()), patch.object(guard.time, "time", side_effect=itertools.cycle([1.5, 1700000000.123456, 17.25])):
+            path, broken, stop = guard.cache_path("thr_group"), [], threading.Event()
+            guard.is_guest({})
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+            def write():
+                while not stop.is_set():
+                    guard.is_guest({})
+            writers = [threading.Thread(target=write) for _ in range(4)]
+            for one in writers:
+                one.start()
+            try:
+                for _ in range(4000):
+                    with open(path) as f:
+                        text = f.read()
+                    try:
+                        self.assertEqual(set(json.loads(text)), {"at", "guest"})
+                    except ValueError:
+                        broken.append(text)
+            finally:
+                stop.set()
+                for one in writers:
+                    one.join()
+            self.assertEqual(broken, [])
+            self.assertEqual([n for n in os.listdir(self.dir) if n.startswith("bb-guest-guard-")], [os.path.basename(path)])   # nothing is left behind
+            # A link put in its place is replaced, what it points to is not written.
+            victim = os.path.join(self.dir, "victim"); open(victim, "w").close()
+            os.unlink(path); os.symlink(victim, path); guard.is_guest({})
+            self.assertFalse(os.path.islink(path)); self.assertEqual(os.path.getsize(victim), 0)
 
     def test_a_group_with_only_the_owner_is_the_owners_conversation(self):
         self.assertEqual(self.run_hook("s-ownergroup", {"command": "bb thread list"}), 0)
@@ -865,6 +1141,12 @@ class GuestGuard(unittest.TestCase):
     def test_an_unknown_session_does_not_manage_bb(self):
         self.assertEqual(self.run_hook("s-unknown", {"command": "bb thread list"}), 2)
         self.assertEqual(self.run_hook("s-unknown", {"command": "ls"}), 0)
+
+    def test_the_knowledge_layer_is_asked_through_the_catalog(self):
+        self.assertEqual(self.run_hook("s-group", {"command": "ls ~/vallis-knowledge"}), 2)
+        self.assertEqual(self.run_hook("s-group", {"command": "bb tools search знания"}), 0)
+        self.assertEqual(self.run_hook("s-group", {"command": "echo vallis-knowledge"}), 0)
+        self.assertEqual(self.run_hook("s-owner", {"command": "ls ~/vallis-knowledge"}), 0)
 
 
 if __name__ == "__main__":

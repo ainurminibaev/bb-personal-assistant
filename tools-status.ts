@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { recordedTools } from "./working-tools.ts";
 
 /**
  * `bb personal-assistant tools` (С43): what this agent can use, from the installer's last check
@@ -29,7 +30,7 @@ export function clean(text: string) {
     .trim();
 }
 
-export function render(report: Report, guest: boolean, age?: string) {
+export function render(report: Report, guest: boolean, age?: string, own: ReturnType<typeof recordedTools> = []) {
   const lines: string[] = [];
   const tools = (report.tools ?? []).filter(r => !guest || (GUEST_TOOLS.has(r.id) && r.state === "installed"));
   if (!guest) {
@@ -51,6 +52,9 @@ export function render(report: Report, guest: boolean, age?: string) {
     lines.push(`- ${r.id}: ${STATE[r.state] ?? r.state}${reason}${action}`);
   }
   if (!tools.length) lines.push("- нет");
+  // С36: the organisation's tools by their names, with the commands to call them.
+  if (own.length) lines.push(guest ? "Инструменты организации (здесь — если в этом чате включены рабочие инструменты):" : "Инструменты организации:");
+  for (const t of own) lines.push(`- ${t.name}${t.what ? ` — ${clean(t.what)}` : ""}${t.commands.length ? `; команда ${t.commands.join(", ")}` : ""}`);
   const accesses = report.accesses ?? [];
   if (accesses.length) {
     lines.push(guest ? "Доступы (названия и назначение, без значений):" : "Доступы (без значений):");
@@ -100,7 +104,7 @@ export async function toolsReport(folder: string | undefined, guest: boolean, re
   try {
     const [text, info] = await Promise.all([readFile(path, "utf8"), stat(path)]);
     const age = info.mtime.toISOString().slice(0, 16).replace("T", " ") + " UTC";
-    return { exitCode: 0, stdout: render(JSON.parse(text) as Report, guest, age) };
+    return { exitCode: 0, stdout: render(JSON.parse(text) as Report, guest, age, recordedTools(folder)) };
   } catch {
     return { exitCode: 1, stderr: "Сверку инструментов не удалось собрать: запустите установщик (setup.py)." };
   }

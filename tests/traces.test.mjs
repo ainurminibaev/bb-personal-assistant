@@ -909,6 +909,17 @@ const PRIVATE = /свадьб|дословно|секрет/i;
 const told = ["add", "--what", "Вера рассказала про свадьбу, дословно: секрет", "--by", "Вера Секретова", "--topic", "секретная тема",
   "--outcome", "макет каталога: сдаём вариант 3", "--with", "Верой", "--due", "21 января"];
 
+test("records of a case written in one millisecond keep the order they were written in", async () => {
+  const data = { [FOREIGN]: "internal" }, { kase, trace, root } = await setup({ data });
+  const id = (await kase("foreign", "open", "--title", "Согласовать срок макета", "--by", "Анна")).stdout.split("\n")[0];
+  await trace("person", ...told, "--case", id);
+  await trace("person", "add", "--what", "секрет: передумали", "--case", id);
+  const dir = join(root, "local", "traces"), [name] = readdirSync(dir).filter(f => f.endsWith(".jsonl")), file = join(dir, name);
+  const rows = readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  writeFileSync(file, rows.map(row => JSON.stringify({ ...row, at: rows[0].at }) + "\n").join(""));
+  assert.match(JSON.parse((await kase("foreign", "show", id)).stdout).received, /снова открыто/);
+});
+
 test("a work result told in a private chat: the group's case gets the result itself, nothing else of the conversation", async () => {
   const data = { [FOREIGN]: "internal" }, { kase, trace, root } = await setup({ data });
   const id = (await kase("foreign", "open", "--title", "Согласовать срок макета", "--by", "Анна")).stdout.split("\n")[0];
@@ -1028,9 +1039,13 @@ test("case check names the result of an open case too, and not a result older th
   const third = (await kase("foreign", "open", "--title", "Третье дело", "--promise", "ответ завтра")).stdout.split("\n")[0];
   await kase("owner", "set", third, "--outcome", "склад: переезд отложен", "--due", "5 мая");
   assert.match(JSON.parse((await kase("foreign", "show", third)).stdout).received, /переезд отложен; срок: 5 мая \(получено через владельца/);
-  // From the server's terminal no conversation is known: the result is written down as the case's chat's own.
+  // From the server's terminal no conversation is known: the result has a place of its own and opens by the data access.
   assert.equal((await command.run(["case", "set", own, "--outcome", "склад: ключи у Анны"], {})).exitCode, 0);
-  assert.deepEqual(lines(root).findLast(t => t.outcome).place, { key: JSON.parse((await kase("team", "show", own)).stdout).chat, kind: "group" });
+  assert.deepEqual(lines(root).findLast(t => t.outcome).place, { key: "terminal", kind: "other" });
+  const closed = JSON.stringify([(await kase("team", "show", own)).stdout, (await trace("team", "find", "склад")).stdout]);
+  assert.doesNotMatch(closed, /ключи|Анны/);   // access not chosen
+  assert.equal((await command.run(["case", "set", third, "--outcome", "склад: ключи у Анны"], {})).exitCode, 0);
+  assert.match(JSON.parse((await kase("foreign", "show", third)).stdout).received, /ключи у Анны/);   // access chosen
 });
 
 test("the task a closed result was written for is closed too; a task named by the result itself finds it", async () => {

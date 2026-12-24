@@ -16,9 +16,11 @@ import pwd
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import codex_requirements
+import work_tools
 import tools
 
 PACKAGE = Path(__file__).resolve().parent
@@ -386,20 +388,70 @@ def server_steps(account, openai_key=None, telegram_app=None):
     return steps
 
 
+GUEST_LISTS = Path("/etc/vallis-guest-guard")
+
+
+def put_guest_tools(uid, source, folder=None):
+    """The organisation's working tools into the guard's list for this account; the rest of the list stays. True: changed."""
+    folder = Path(folder or GUEST_LISTS)
+    # Checked by the same rule as the guard's organisation_tools: a list it cannot read stops commands in guest conversations.
+    said = work_tools.read(source)
+    fresh_list = {"workTools": {kind: names for kind, names in work_tools.flat(said).items() if names}}
+    # Left out, it stays as it was: a conversation that stops being a guest one would get everything. {} takes it away.
+    if "guestThreads" in said:
+        fresh_list["guestThreads"] = said["guestThreads"]
+    path = folder / f"{uid}.json"
+    if path.is_symlink():
+        raise ValueError(f"{path} — ссылка: исправьте сами")
+    try:
+        old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except ValueError:
+        old = None
+    if not isinstance(old, dict):   # it may also name the keys guests use: not ours to drop
+        raise ValueError(f"{path} не разбирается: уберите его и повторите; guestSecrets, если были, впишите заново")
+    if work_tools.misspelled(old):
+        raise ValueError(f"{path}: незнакомые поля {', '.join(work_tools.misspelled(old))}: исправьте их и повторите")
+    def right(p):   # as the guard wants it: the administrator's own and nobody else's to write
+        return p.stat().st_uid == os.geteuid() and not p.stat().st_mode & 0o022
+    if {**old, **fresh_list} == old and right(path) and right(folder):
+        return False
+    folder.mkdir(mode=0o755, exist_ok=True)
+    folder.chmod(0o755)
+    handle, fresh = tempfile.mkstemp(dir=folder, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            f.write(json.dumps({**old, **fresh_list}, ensure_ascii=False, indent=2) + "\n")
+        os.chmod(fresh, 0o644)
+        os.replace(fresh, path)
+    except BaseException:
+        os.unlink(fresh)
+        raise
+    return True
+
+
 def server_modules(argv):
-    """setup.py server-modules --account USER [--openai-key-from FILE|-] [--telegram-app FILE] [--dry-run]: as root,
+    """setup.py server-modules --account USER [--openai-key-from FILE|-] [--telegram-app FILE] [--guest-tools FILE] [--dry-run]: as root,
     put the shared services every installation of this server must have (С134); a loud refusal lists what is left."""
     import argparse
     parser = argparse.ArgumentParser(prog="setup.py server-modules")
     parser.add_argument("--account", required=True)
     parser.add_argument("--openai-key-from")
     parser.add_argument("--telegram-app", type=Path)
+    parser.add_argument("--guest-tools", type=Path)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if os.geteuid() != 0 and not args.dry_run:
         raise SystemExit("Run as root: the services of the server are shared by its installations.")
-    pwd.getpwnam(args.account)
+    account = pwd.getpwnam(args.account)
     left, planned = [], 0
+    if args.guest_tools and args.dry_run:
+        print(f"guest-tools: поставлю список из {args.guest_tools}")
+        planned += 1
+    elif args.guest_tools:
+        try:
+            print("guest-tools: " + ("поставлено" if put_guest_tools(account.pw_uid, args.guest_tools) else "стоит"))
+        except (OSError, ValueError) as error:
+            left.append(("guest-tools", str(error)))
     if codex_requirements.stands() is True:
         print("codex-hooks: стоит")
     elif args.dry_run:

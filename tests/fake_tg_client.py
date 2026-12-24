@@ -234,13 +234,15 @@ class FakeTelegramClient:
         })
         return mid
 
-    async def edit_message(self, chat_id: int, message_id: int, new_text: str, *, no_preview: bool = False) -> bool:
+    async def edit_message(self, chat_id: int, message_id: int, new_text: str, *, no_preview: bool = False,
+                           file_path: Path | None = None, as_media: bool = False) -> bool:
         self.backend.sent_actions.append({
             "kind": "edit_message",
             "chat_id": chat_id,
             "message_id": message_id,
             "new_text": new_text,
             "no_preview": no_preview,
+            **({"file": (file_path.name, file_path.read_bytes()), "as_media": as_media} if file_path else {}),
         })
         return True
 

@@ -431,7 +431,7 @@ def key_fingerprints(registry, decisions, runner):
             continue
         env, file, value = setting.get("env"), setting.get("file"), ""
         if env:
-            done = runner.run("vallis-secret", "run", env, "--", "printenv", env, timeout=30)
+            done = runner.run("env", "VALLIS_SECRET_OUTPUT=raw", "vallis-secret", "run", env, "--", "printenv", env, timeout=30)
             value = done.stdout.strip() if done.returncode == 0 else ""
         if not value and file:
             try:

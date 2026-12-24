@@ -99,17 +99,17 @@ one setting, the same for every agent (С136):
 
 | Value | Who gets what | Introduction |
 |---|---|---|
-| **Только свои** | an internal chat: full context and tools | full, with «Что я умею» |
+| **Только свои** | an internal chat: full context; tools for people with access and colleague agents | full, with «Что я умею» |
 | **Есть внешние: своим — всё** | people with access get everything (data, tasks, tools, other chats) in a turn where only they write; a turn with anyone else gets the general view | full, with «Что я умею» |
 | **Есть внешние: только этот чат** | everyone, the owner too, gets only this chat's context; the chat's commitments, summary and deadlines still work | short, without the button |
 
 The choice approves the group's settings; the bot then posts the introduction. The value is changed later in
 «Поменять настройки» → «Доступ к данным»; it replaces the former «Рабочие инструменты» switch. Every group turn
 names the value to the agent; with none chosen the agent judges by who is in the chat and, in doubt, brings no data.
-The guest guard closes the tool catalog, the browser and the knowledge base for everyone in «только этот чат», and in
-«своим — всё» for any turn of the group's conversation where someone without access writes (the bridge's
-`check-data-access` tells). A subthread is the agent's own work: its result comes back through the group's
-conversation, where the rule holds. The agent's own notes in files are closed by its rule, not by the guard: the same
+The guest guard closes the working tools (connections, the tool catalog, the browser, the knowledge base, the organisation's
+commands) for everyone in «только этот чат». In any other group they serve people with access: the bridge's
+`check-data-access` tells who asked for the turn — the author of a message, whoever set a schedule, or, for a subthread,
+whoever asked in the turn that gave it the task. In «Только свои» colleague agents count too. The agent's own notes in files are closed by its rule, not by the guard: the same
 files hold its skills. Chats whose introduction was chosen before (bridge 0.9.97–0.9.100) get the value once:
 «Рабочий чат» — «Только свои», «Общий вид» — «только этот чат».
 

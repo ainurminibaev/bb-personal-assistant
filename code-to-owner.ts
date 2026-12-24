@@ -52,7 +52,7 @@ function run(cmd: string, args: string[]): Promise<string> {
 
 async function mailKey(): Promise<string | undefined> {
   if (process.env.AGENTMAIL_API_KEY?.trim()) return process.env.AGENTMAIL_API_KEY.trim();
-  const fromStore = (await run("vallis-secret", ["run", "AGENTMAIL_API_KEY", "--", "printenv", "AGENTMAIL_API_KEY"])).trim();
+  const fromStore = (await run("env", ["VALLIS_SECRET_OUTPUT=raw", "vallis-secret", "run", "AGENTMAIL_API_KEY", "--", "printenv", "AGENTMAIL_API_KEY"])).trim();
   if (fromStore) return fromStore;
   const file = await readFile(join(homedir(), ".secrets", "agentmail.key"), "utf8").catch(() => "");
   return file.trim().replace(/^AGENTMAIL_API_KEY=/, "") || undefined;
