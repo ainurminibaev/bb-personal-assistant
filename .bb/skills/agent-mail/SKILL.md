@@ -1,6 +1,6 @@
 ---
 name: agent-mail
-description: Get the agent its own mailbox through a mail service API and read its incoming mail — to register in an external system, receive a confirmation code or a link. Use when a task needs an address of the agent itself, not a person's.
+description: Read the agent's own mail (`vallis-browser mail`), use a code or a link from a letter, or get the agent its own mailbox to register in an external system. Use when asked what came to your mail and when a task needs an address of the agent itself, not a person's.
 ---
 
 # The agent's own mail
@@ -8,6 +8,10 @@ description: Get the agent its own mailbox through a mail service API and read i
 Use a mailbox of your own only when the task needs one: a registration in an external system, a confirmation code,
 a service that writes to the agent. Do not create mailboxes in advance or "just in case", and do not use a person's
 address for this.
+
+**What is in your mail: `vallis-browser mail`** — no key, no API call, in every conversation where your working tools are on.
+The rest of this page is about getting a mailbox. No mailbox yet (the command says so) — in a guest conversation tell the
+owner, in the owner's conversation set one up as below.
 
 ## The key of the mail service
 
@@ -40,6 +44,11 @@ before giving any person's address. One organization and one mailbox are enough;
 sign-up without a person's address makes another organization, and a lost key cannot be recovered.
 
 ## Create a mailbox and read mail
+
+**Reading, codes and links — `vallis-browser mail`** where the browser is installed (persistent-browser skill): it lists and
+says who wrote, about what and the sites of the links (the text is not shown), and the browser itself types the code
+(`fill REF --mail-code <id> --site <host>`) or opens the link (`open --mail <id> --link N`). In a group or another
+person's chat this is the only way to the mailbox. A code is never said in a chat; the owner gets one as below.
 
 Work with the service API directly by its documentation: create an inbox with a clear username (the agent's name
 and the purpose), then list the inbox messages and read the one you wait for. Poll calmly (every 10–20 seconds,

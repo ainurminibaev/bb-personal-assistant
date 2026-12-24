@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import acceptance  # noqa: E402
+import codex_requirements  # noqa: E402
 import completeness  # noqa: E402
 import setup  # noqa: E402
 import tools  # noqa: E402
@@ -260,7 +261,37 @@ class Installer(unittest.TestCase):
 
 
 class ServerModules(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.codex = Path(folder.name) / "codex" / "requirements.toml"
+        put_there = patch.object(codex_requirements, "PATH", self.codex)   # never the server's own file
+        put_there.start()
+        self.addCleanup(put_there.stop)
+
+    def run_all_standing(self, *more):
+        with patch.object(completeness, "server_steps", return_value=[]), patch.object(completeness.pwd, "getpwnam"), \
+                patch.object(completeness.os, "geteuid", return_value=0), patch("builtins.print") as printed:
+            code = completeness.server_modules(["--account", "tester", *more])
+        return code, "\n".join(str(c.args[0]) for c in printed.call_args_list)
+
+    def test_codex_hooks_are_put_once_and_shown_in_a_dry_run(self):
+        code, text = self.run_all_standing("--dry-run")
+        self.assertEqual((code, self.codex.exists()), (0, False))
+        self.assertIn("codex-hooks: поставлю", text)
+        self.assertIn("codex-hooks: поставлено", self.run_all_standing()[1])
+        self.assertIn("codex-hooks: стоит", self.run_all_standing()[1])
+
+    def test_codex_hooks_switched_off_by_the_administrator_are_named(self):
+        self.codex.parent.mkdir()
+        self.codex.write_text("[features]\nhooks = false\n")
+        code, text = self.run_all_standing()
+        self.assertEqual(code, completeness.INCOMPLETE)
+        self.assertIn("codex-hooks: в файле уже задано другое значение", text)
+        self.assertEqual(self.codex.read_text(), "[features]\nhooks = false\n")
+
     def test_a_missing_key_is_a_loud_list_and_nothing_runs(self):
+        codex_requirements.put()
         with patch.object(completeness, "_ok", return_value=False), \
                 patch.object(completeness, "_decide_consumers", return_value=None), \
                 patch.object(completeness.Path, "exists", return_value=True), \

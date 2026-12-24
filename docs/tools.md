@@ -142,7 +142,9 @@ what did not come up and the installer exits with code 3. `setup.py completeness
 the check later; acceptance (`setup.py acceptance`) has the row «состав». The services of the server are put by root:
 `deploy/server-setup.sh` ends with `setup.py server-modules --account <user>` (PDF, speech, quick decisions with the
 key from `OPENAI_KEY_FROM`, the local Bot API with `TELEGRAM_APP`, the user manager), and lists what a missing key
-left out.
+left out. It also adds `[features] hooks = true` to `/etc/codex/requirements.toml`, so that Codex hooks stay on for every account of the
+server; other lines of that file are kept, and a file that sets another value is left to the administrator and named. To
+undo it, remove that line (or the file, when nothing else is in it).
 
 **Keys.** A described key's value lives in the account's store (`vallis-secret`, see `deploy/secrets-store.md`).
 An organization key is made by the administrator for the named employees' public keys
@@ -302,12 +304,28 @@ a problem of the tools lists (a line that is not in tools.yml) still does.
   person's request.
 - **Passwords.** `fill REF --secret NAME --site HOST` and `login` take values from the credentials store through
   `vallis-secret run`: the value goes from the store into the page and never into arguments, output or the
-  model. The field must be on the page of exactly HOST (a frame on another host or `www.` is refused); values
-  typed this way are cut from every reply. `login` remembers the site (store entry names, no values) in
+  model. The field must be a password field on the https page of exactly HOST (a frame on another host or `www.` is
+  refused); values typed this way are cut from every reply, and there is no screenshot while a password is shown on the
+  page. A store entry is typed only on the site it is kept for: a remembered sign-in says which, otherwise the first
+  use says so with `--bind` (`secret-sites.json` next to the sign-ins, names only). `fill REF --new-password NAME
+  --site HOST` makes the password of a new account and keeps it for that site. `login` remembers the site (store entry names, no values) in
   `~/.local/share/vallis/browser/logins.json` (0600); when the site has logged the agent out, `open` signs in
   again by itself. A captcha or a code is reported; the agent asks a person for what it cannot pass.
-- **Who sees it.** The profile is the installation account's; other accounts cannot read it. Guest
-  conversations (groups, other people) do not use the browser (guest guard), and nobody reads the profile
-  folder directly.
-- Public sites only. A test stand may allow its own local site by a `host:port` line in
+- **The agent's mail.** `vallis-browser mail` lists and prints the letters of the agent's own mailbox (`AGENTMAIL_API_KEY` in
+  the store, or `~/.secrets/agentmail.key`). Told are the sender, the subject
+  (not one that may carry a code) and the sites of the links; the text of a letter is not shown. The owner can have the whole
+  of it in their own conversation. `fill REF --mail-code ID --site
+  HOST` types the one clear code of a letter, only on the sender's own site; `open --mail ID --link N` opens its link. What
+  a page opened by such a link says is not shown, only its elements by usual words; the next `open` starts a new page.
+  The key goes to the mail service only.
+- **What it does not do.** Own scripts on a page and the width of the window; to carry a card over there is `drag REF REF`.
+- **Who uses it.** The profile is the installation account's; other accounts cannot read it, and nobody reads the
+  profile folder directly. A guest conversation (a group, another person) uses the browser where the chat's working
+  tools are on (С152). A tab belongs to its conversation, `--tab NAME` is one more tab of the same one. `--bind`,
+  `--open-field`, `--user-secret`, `remember`, `forget`, `reset` and `status` work in the owner's conversation only: the program
+  asks the platform whose conversation it is (`bb personal-assistant conversation`), and no answer is not the owner. The
+  conversation is that of the agent the command runs under; from a terminal only `--check` works. Everybody the agent answers in such a chat can ask
+  it to work on the sites it is signed in to.
+- Public sites only. The browser always works behind its own local router: every connection of a page, also after a
+  redirect or from a frame or a script, is resolved and checked there and goes to a public address or nowhere. A test stand may allow its own local site by a `host:port` line in
   `~/.config/vallis/browser-allow-hosts`.

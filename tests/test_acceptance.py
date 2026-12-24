@@ -52,6 +52,31 @@ class Checks(unittest.TestCase):
             self.assertEqual((folder / "второй").read_text(), "aaaa1111")
         self.assertIsNone(a.exchange_prints("x", "y", Path("/nonexistent/prints")))
 
+    def test_daily_check_of_all_cases(self):
+        daily = {"enabled": True, "trigger": {"triggerType": "schedule", "cron": "0 10 * * *"},
+                 "execution": {"targetThreadId": "thr_owner", "prompt": "Ежедневная сверка: bb personal-assistant case check --all"}}
+        on = {"overdueWaits": True}
+        self.assertEqual(a.check_daily_cases([daily], on, "thr_owner")["state"], a.OK)
+        self.assertEqual(a.check_daily_cases([daily], {}, "thr_owner")["state"], a.OWNER)
+        for cron in ("30 9 * * 1-5", "0 10 * * 1-6", "0 10 * * 0-6", "0 10 * * MON-FRI", "0 10 * * 1,2,3,4,5"):
+            self.assertEqual(a.check_daily_cases([{**daily, "trigger": {"cron": cron}}], on, "thr_owner")["state"], a.OK)
+        for other in ([], [{**daily, "enabled": False}], [{**daily, "trigger": {"cron": "0 10 * * 1"}}], [{**daily, "trigger": {"cron": "0 10 1 * *"}}],
+                      [{**daily, "execution": {**daily["execution"], "targetThreadId": "thr_other"}}], [{**daily, "trigger": {"triggerType": "once", "runAt": 1}}],
+                      [{**daily, "execution": {"prompt": "case check --here"}}]):
+            self.assertEqual(a.check_daily_cases(other, on, "thr_owner")["state"], a.FAIL)
+
+        # `/new` moved the owner's conversation; the plugin's setting still names the old one.
+        def bb(*args):
+            return [daily] if args[0] == "automation" else {"values": {"overdueWaits": True, "threadId": "thr_old"}}
+        status = {"chatBindings": [{"topicId": 7, "threadId": "thr_topic"}, {"topicId": 0, "threadId": "thr_owner"}]}
+        self.assertEqual(a.daily_cases_row(bb, "p", status)["state"], a.OK)
+        self.assertEqual(a.daily_cases_row(bb, "p", {"chatBindings": [{"topicId": 0, "threadId": "thr_new"}]})["state"], a.FAIL)
+        self.assertEqual(a.owner_thread_of({}, {"threadId": "thr_old"}), "thr_old")
+
+        def broken(*args):
+            raise RuntimeError("automations are off")
+        self.assertIn("проверить не удалось", a.daily_cases_row(broken, "p", status)["text"])
+
     def test_resources_idle_configured(self):
         self.assertEqual(a.check_resources(MEM_OK)["state"], a.OK)
         self.assertEqual(a.check_resources(MEM_OK.replace("SwapTotal: 8000000", "SwapTotal: 0"))["state"], a.FAIL)

@@ -371,7 +371,7 @@ test("turn rules include case-reply recording across chats and checking recipien
   const p = await load({projectId: "personal", threadId: "owner"});
   const rules = p.contributedFor("personal", "owner");
   // Mycelium step 1: the rule that code forbade («во всех местах, включая личку») is replaced by traces and coverage.
-  assert.match(rules, /Ответ или итог по делу не в его разговоре, или дела нет — `trace add`: он сам отметит дело/);
+  assert.match(rules, /Человек сообщил рабочее .*не в разговоре своего дела, или дела нет, — `trace add --outcome .*отметит дело/);
   assert.match(rules, /Перед «нет \/ не сделано \/ не поступало», и по расписанию тоже, смотри следы/);
   assert.match(rules, /чего не видишь — так и скажи: «в личке не вижу»/);
   assert.doesNotMatch(rules, /во всех своих местах, включая личку/);

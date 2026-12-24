@@ -1,7 +1,7 @@
 """Guest thread guard: a group thread loses BB control, the owner's thread keeps it.
 The calling thread comes from the agent session ID, as Codex and Claude Code start hooks without BB variables."""
 import importlib.util
-import json, os, shlex, shutil, sqlite3, subprocess, sys, tempfile, unittest
+import json, os, shlex, shutil, sqlite3, subprocess, sys, tempfile, time, unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -195,18 +195,18 @@ class GuestGuard(unittest.TestCase):
         self.assertEqual(self.run_hook("s-group", {"command": "vallis-secret header KEY"}), 2)
         self.assertEqual(self.run_hook("s-child", {"command": "vallis-secret run KEY -- true"}), 2)
 
-    def test_own_browser_not_in_guest_conversations(self):
+    def test_own_browser_profile_is_closed_and_a_guest_has_the_plain_forms(self):
         # everyone: the profile and its cookies only through vallis-browser
         for who in ("s-owner", "s-group"):
             self.assertEqual(self.run_hook(who, {"command": "cp -r ~/.local/share/vallis/browser /tmp/x"}), 2)
             self.assertEqual(self.run_hook(who, {"command": "cat /var/lib/private/vallis-browser/session-cookies.json"}), 2)
             self.assertEqual(self.run_hook(who, {"file_path": "/home/e/.local/share/vallis/browser/profile/Default/Cookies"}), 2)
-        # the owner's conversations sign in; a guest conversation (and its subthread) does not use the browser at all
+        # the owner's conversations sign in; a guest conversation (and its subthread) has the plain forms, see test_guest_everyday
         self.assertEqual(self.run_hook("s-owner", {"command": "vallis-browser open 'https://example.org/'"}), 0)
         self.assertEqual(self.run_hook("s-owner", {"command": ["bash", "-lc", "vallis-browser logins"]}), 0)
-        self.assertEqual(self.run_hook("s-group", {"command": "vallis-browser open 'https://example.org/'"}), 2)
-        self.assertEqual(self.run_hook("s-person", {"command": "x && /usr/local/bin/vallis-browser logins"}), 2)
-        self.assertEqual(self.run_hook("s-child", {"command": "vallis-browser status"}), 2)
+        self.assertEqual(self.run_hook("s-group", {"command": "vallis-browser open 'https://example.org/'"}), 0)
+        # what is the owner's in the browser (profile, sign-ins, settings) the program itself refuses, see test_persistent_browser
+        self.assertEqual(self.run_hook("s-person", {"command": "x && /usr/local/bin/vallis-browser open https://example.org/"}), 0)
         self.assertEqual(self.run_hook("s-group", {"command": "vallis-web scrapling 'https://example.org/'"}), 0)
 
     def test_commitments_of_all_chats_only_in_the_owner_conversation(self):
@@ -316,6 +316,7 @@ class GuestGuard(unittest.TestCase):
         ok("bb personal-assistant team --guest")
         no("bb personal-assistant team")
         no("bb personal-assistant pause")
+        no("bb personal-assistant watch add --chat -100200 --mode shared")
         no("bb personal-assistant resume")
 
     def test_guest_keeps_cases_of_its_own_chat(self):
@@ -350,15 +351,14 @@ class GuestGuard(unittest.TestCase):
         no("bb personal-assistant tools --guest --all")
         no("bb personal-assistant alerts")
 
-    def test_guest_browser_requires_local_headless(self):
-        def run(command):
-            return self.run_hook("s-group", {"command": command})
-
-        self.assertEqual(run("bb browser-automation open --backend local --headless --machine host_demo"), 0)
-        self.assertEqual(run("bb browser-automation open --backend desktop --machine host_demo --desktop demo"), 2)
-        self.assertEqual(run("bb browser-automation open --backend local --machine host_demo"), 2)
-        self.assertEqual(run("bb browser-automation open --backend local --headless --machine host_demo --tab demo"), 2)
-        self.assertEqual(run("bb tools search знания"), 0)
+    def test_the_shared_browser_names_the_own_one_instead(self):
+        done = subprocess.run([sys.executable, self.hook], input=json.dumps({"session_id": "s-group", "tool_name": "Bash", "tool_input": {
+            "command": "bb browser-automation open --backend local --headless --machine host_demo"}}), capture_output=True, text=True,
+            env={**{k: v for k, v in os.environ.items() if not k.startswith("BB_")}, "XDG_RUNTIME_DIR": self.dir})
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("vallis-browser open URL", done.stderr)
+        self.assertEqual(self.run_hook("s-group", {"command": "bb browser-automation --help"}), 0)
+        self.assertEqual(self.run_hook("s-group", {"command": "bb tools search знания"}), 0)
 
     def test_guest_browser_accepts_only_its_headless_session_for_followup(self):
         spec = importlib.util.spec_from_file_location("guest_guard_fixture", HOOK)
@@ -371,9 +371,10 @@ class GuestGuard(unittest.TestCase):
             {"id":"other-fixture","backend":"local","threadId":"thr_other"},
         ]
         with patch.object(guard,"browser_sessions",return_value=sessions):
-            self.assertTrue(guard.browser_allowed(["run","local-fixture","--script","return 1"],scope))
-            self.assertFalse(guard.browser_allowed(["run","desktop-fixture","--script","return 1"],scope))
-            self.assertFalse(guard.browser_allowed(["pages","other-fixture"],scope))
+            self.assertTrue(guard.browser_allowed(["close","local-fixture","--json"],scope))
+            self.assertFalse(guard.browser_allowed(["run","local-fixture","--script","return 1"],scope))
+            self.assertFalse(guard.browser_allowed(["close","desktop-fixture"],scope))
+            self.assertFalse(guard.browser_allowed(["stop","other-fixture"],scope))
             self.assertFalse(guard.browser_allowed(["list"],scope))
 
     def test_group_working_tools_toggle_preserves_group_capabilities(self):
@@ -382,7 +383,7 @@ class GuestGuard(unittest.TestCase):
                 con.execute("update state set value=? where key=?", (json.dumps({"memory": "separate", **settings}), "rights:5:group:-100"))
 
         catalog = {"command": "bb tools search знания"}
-        browser = {"command": "bb browser-automation open --backend local --headless --machine host_demo"}
+        browser = {"command": "vallis-browser open https://example.org/"}
         for settings, expected in (({"who":"all"}, 2), ({"who":"access"}, 0),
                                    ({"who":"all","workingTools":True}, 0), ({"who":"access","workingTools":False}, 2)):
             with self.subTest(settings=settings):
@@ -397,6 +398,26 @@ class GuestGuard(unittest.TestCase):
                     for command in ("bb image-gen services", "bb telegram-projects react --message 2", "bb telegram-projects intro", "bb telegram-projects ask-outcome --done x", "vallis-commitments list"):
                         self.assertEqual(self.run_hook(session, {"command":command}), 0, command)
         self.assertEqual(self.run_hook("s-owner", catalog), 0)
+
+    def test_context_mode_serves_a_guest_conversation_with_its_own_records(self):
+        cwd = os.path.dirname(self.data)
+        own = (("ctx_search", {"queries": ["x"], "scope": "session"}), ("ctx_resume", {}), ("ctx_resume", {"seq": 3}), ("ctx_resume", {"session": "s-group"}),
+               ("ctx_execute", {"language": "shell", "code": "date"}), ("ctx_batch", {"commands": ["date"], "queries": ["x"]}), ("ctx_index", {"content": "x"}))
+        other = (("ctx_search", {"queries": ["x"]}), ("ctx_search", {"queries": ["x"], "scope": "worktree"}), ("ctx_search", {"queries": ["x"], "scope": "project"}),
+                 ("ctx_search", {"queries": [], "scope": "session", "source": "a"}), ("ctx_resume", {"session": "s-owner"}), ("ctx_stats", {}), ("ctx_purge", {"project": True}),
+                 ("ctx_upgrade", {}), ("ctx_doctor", {}), ("ctx_another", {}))
+        for server in ("mcp__context-mode__", "mcp__plugin_context-mode_context-mode__"):
+            for name, given in own:
+                with self.subTest(server=server, name=name, given=given):
+                    self.assertEqual(self.run_hook("s-group", given, tool=server + name, cwd=cwd), 0)
+            for name, given in other:
+                with self.subTest(server=server, name=name, given=given):
+                    result = self.hook_result("s-group", given, tool=server + name, cwd=cwd)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn('scope:"session"', result.stderr)
+                    self.assertEqual(self.run_hook("s-owner", given, tool=server + name, cwd=cwd), 0)
+        self.assertEqual(self.run_hook("s-group", {"language": "shell", "code": "bb thread list"}, tool="mcp__context-mode__ctx_execute", cwd=cwd), 2)
+        self.assertEqual(self.run_hook("s-group", {"commands": ["date", "bb thread list"], "queries": ["x"]}, tool="mcp__context-mode__ctx_batch", cwd=cwd), 2)
 
     def test_working_tools_off_closes_the_catalog_family(self):
         with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
@@ -605,6 +626,18 @@ class GuestGuard(unittest.TestCase):
         self.assertIn("--parent-self --project", r.stderr)
         self.assertNotIn("proj_other", r.stderr)
 
+    def test_long_everyday_lines_pass_and_are_quick(self):
+        for ok in ("bb telegram-projects send --text \"$(cat a.md)\"", "bb status > a 2>&1 & wait",
+                   "\n".join(["x=$(grep -c '#' a.md)"] * 40) + "\nbb status", "\n".join(["n=$((${#a}+1))"] * 40) + "\nbb status",
+                   "echo " + "$(date)" * 300 + "; bb status"):
+            with self.subTest(ok=ok[:90]):
+                self.assertEqual(self.run_hook("s-group", {"command": ok}), 0)
+        long = "\n".join(["x=$(grep -c '#' a.md)"] * 8) + "\nbb telegram-projects send --text '" + "слово " * 12000 + "'"
+        for thread in ("s-group", "s-owner"):
+            before = time.time()
+            self.assertEqual(self.run_hook(thread, {"command": long}), 0)
+            self.assertLess(time.time() - before, 8)
+
     def test_guest_uses_bb_within_its_own_reach(self):
         ok = lambda c: self.assertEqual(self.run_hook("s-group", {"command": c}), 0, c)
         no = lambda c: self.assertEqual(self.run_hook("s-group", {"command": c}), 2, c)
@@ -730,6 +763,104 @@ class GuestGuard(unittest.TestCase):
     def test_thread_check_mode_for_other_platform_code(self):
         run = lambda t: subprocess.run([sys.executable, self.hook, "--thread", t, self.data], capture_output=True, text=True).stdout.strip()
         self.assertEqual([run("thr_owner"), run("thr_group"), run("thr_child")], ["owner", "guest", "guest"])
+
+    def bridge_rows(self, rows):
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            for k, v in rows.items():
+                con.execute("insert or replace into state values(?,?)", (k, json.dumps(v)))
+
+    def threads(self, *rows):
+        with sqlite3.connect(os.path.join(self.data, "bb.db")) as con:
+            for thread, parent in rows:
+                con.execute("insert into threads values(?,?,?,?)", (thread, parent, "proj_channel", "idle"))
+                con.execute("insert into events values(?,?)", (thread, "s-" + thread[4:]))
+
+    def channel_rows(self, **rights):
+        """What the bridge keeps for a group and the owner's private chat of another channel."""
+        own = "channel:demo:"
+        self.bridge_rows({
+            "group:thread:thr_ch": "channel:demo", "channel:thread:thr_ch": "demo",
+            own + "group:thread:thr_ch": "group:policy:-7:0",
+            own + "group:policy:-7:0": {"chatId": -7, "topicId": 0, "botId": 9, "threadId": "thr_ch"},
+            own + "rights:9:group:-7": {"memory": "shared", **rights},
+            "group:thread:thr_chowner": "channel:demo", "channel:thread:thr_chowner": "demo",
+            own + "group:thread:thr_chowner": "group:policy:1:0", own + "owner:id": 1,
+            own + "group:policy:1:0": {"chatId": 1, "topicId": 0, "botId": 9, "privateChat": True, "threadId": "thr_chowner"}})
+        self.threads(("thr_ch", None), ("thr_chkid", "thr_ch"), ("thr_chowner", None))
+
+    def mode(self, name, thread):
+        return subprocess.run([sys.executable, self.hook, name, thread, self.data], capture_output=True, text=True).stdout.strip()
+
+    def test_a_conversation_of_another_channel_is_a_guest_one(self):
+        self.channel_rows()
+        for thread in ("thr_ch", "thr_chkid", "thr_chowner"):
+            with self.subTest(thread=thread):
+                self.assertEqual(self.mode("--thread", thread), "guest")
+                session = "s-" + thread[4:]
+                for command in ("bb thread list", "bb thread show thr_owner", "bb thread tell thr_owner hi", "bb plugin list",
+                                "bb personal-assistant pause", "bb secret request --name X", "vallis-secret run x -- env",
+                                "vallis-commitments chats", "bb personal-assistant case list --all"):
+                    self.assertEqual(self.run_hook(session, {"command": command}), 2, command)
+                for command in ("ls", "bb status", "bb telegram-projects send --text x", "vallis-secret list"):
+                    self.assertEqual(self.run_hook(session, {"command": command}), 0, command)
+
+    def test_the_data_access_of_a_channel_chat_is_read_from_the_channel(self):
+        catalog = {"command": "bb tools search fixture"}
+        self.channel_rows(data="chat")
+        # Telegram has a chat with the same number and everything open: it must not answer for the channel's one.
+        self.bridge_rows({"rights:9:group:-7": {"data": "internal"}, "group:policy:-7:0": {"chatId": -7, "topicId": 0, "botId": 9}})
+        for thread in ("thr_ch", "thr_chkid"):
+            self.assertEqual(self.mode("--working-tools", thread), "denied")
+            self.assertEqual(self.run_hook("s-" + thread[4:], catalog), 2)
+            self.assertEqual(self.run_hook("s-" + thread[4:], {"query": "x"}, tool="mcp__bb-bridge__kb_search"), 2)
+        self.bridge_rows({"channel:demo:rights:9:group:-7": {"data": "internal"}})
+        self.assertEqual(self.mode("--working-tools", "thr_ch"), "allowed")
+        self.bridge_rows({"channel:demo:rights:9:group:-7": {"workingTools": False}})
+        self.assertEqual(self.mode("--working-tools", "thr_ch"), "denied")
+
+    def test_a_record_the_guard_does_not_know_is_a_guest_one(self):
+        self.threads(*((f"thr_u{n}", None) for n in range(7)))
+        self.bridge_rows({"group:thread:thr_u0": "channel:gone", "group:thread:thr_u1": "place:max:5", "group:thread:thr_u2": {"a": 1},
+                          "channel:thread:thr_u3": "demo", "group:thread:thr_u4": "group:policy:-9:9", "group:policy:-9:9": "?",
+                          "channel:thread:thr_u5": {"a": 1}})
+        for n in range(6):
+            with self.subTest(n=n):
+                self.assertEqual(self.mode("--thread", f"thr_u{n}"), "guest")
+        for n in (0, 3, 5):
+            self.assertEqual(self.mode("--working-tools", f"thr_u{n}"), "denied", n)
+        self.assertEqual(self.mode("--thread", "thr_u6"), "owner", "an ordinary thread of BB")
+        self.assertEqual(self.mode("--thread", "thr_nowhere"), "guest", "BB does not know it")
+        # As before: a deleted topic of a Telegram group leaves its thread to the owner.
+        self.bridge_rows({"group:thread:thr_u6": "group:policy:-100:77"})
+        self.assertEqual(self.mode("--thread", "thr_u6"), "owner")
+
+    def test_a_channels_own_record_alone_is_enough(self):
+        self.threads(("thr_half", None), ("thr_halfkid", "thr_half"), ("thr_xhalf", None))
+        self.bridge_rows({"channel:demo:group:thread:thr_half": "group:policy:-7:0"})
+        self.assertEqual([self.mode("--thread", t) for t in ("thr_half", "thr_halfkid", "thr_xhalf")], ["guest", "guest", "owner"])
+        self.assertEqual(self.mode("--working-tools", "thr_half"), "denied")
+
+    def test_a_deep_subthread_of_a_guest_is_a_guest(self):
+        self.threads(("thr_d0", "thr_group"), *((f"thr_d{n}", f"thr_d{n - 1}") for n in range(1, 40)),
+                     ("thr_o0", "thr_owner"), *((f"thr_o{n}", f"thr_o{n - 1}") for n in range(1, 40)),
+                     ("thr_loop1", "thr_loop2"), ("thr_loop2", "thr_loop1"))
+        self.assertEqual([self.mode("--thread", t) for t in ("thr_d39", "thr_o39", "thr_loop1")], ["guest", "owner", "guest"])
+
+    def test_a_schedule_bound_in_another_channel_needs_the_bridges_word(self):
+        self.channel_rows()
+        self.bridge_rows({"channel:demo:schedule:req:9:auto_ch": {"by": 5}})
+        stub = os.path.join(self.dir, "bb")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(stub, 0o700)
+        with patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", "")}):
+            for session in ("s-ch", "s-owner"):
+                self.assertEqual(self.run_hook(session, {"command": "bb automation delete auto_ch"}), 2, session)
+            self.assertEqual(self.run_hook("s-owner", {"command": "bb automation delete auto_owner"}), 0)
+
+    def test_the_guard_says_it_knows_other_channels(self):
+        out = subprocess.run([sys.executable, self.hook, "--channels"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, "guest"))
 
     def test_an_unknown_session_does_not_manage_bb(self):
         self.assertEqual(self.run_hook("s-unknown", {"command": "bb thread list"}), 2)

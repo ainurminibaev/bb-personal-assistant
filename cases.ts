@@ -1,7 +1,8 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { placeOf, sameSpace, tryTrace, type PlaceKind, type TraceKind, type TraceState } from "./traces";
+import { applyWait, backTime, overdueReport, raised, waitStep, type WaitView } from "./case-waits";
 
 /**
  * Case card (С65, С70): the memory of a tracked task on disk, next to the installation, not in a tracker or a chat.
@@ -54,8 +55,11 @@ export interface Card {
   thread: string;          // the case's subthread
   threadBy?: "other" | null;   // recorded in a turn of someone who may not have the case closed: neither may that subthread
   next: string;            // the next step in words
-  waiting: { who?: string; what?: string; back?: string } | null;
+  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string } | null;
+  reminded?: { count: number; message: string; at: string } | null;   // reminders without an answer (case-waits.ts)
+  raised?: { message: string; at: string; done?: boolean } | null;   // the question put to who gave the case: it waits for their decision
   schedules: string[];     // BB schedules of this case; on a closed card — those its clean-up has not removed yet
+  handed?: string[];       // schedules a closed case left to the open cases that share them: the last of those removes them
   statusThread?: string | null;   // the small thread that posts the statuses of a long task
   promises: string[];      // what was promised to people, with dates
   places: string[];        // links to spaces (tracker task, document, branch)
@@ -71,7 +75,7 @@ const JOURNAL_KEEP = 10;
 const ARCHIVE_DAYS = 90;
 const DELIVERY_LEASE_MS = 120_000;
 const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "chatKind", "place", "by", "byId", "message", "thread", "threadBy",
-  "next", "waiting", "schedules", "statusThread", "promises", "places", "people", "deliver", "delivered", "delivering", "result"];
+  "next", "waiting", "reminded", "raised", "schedules", "handed", "statusThread", "promises", "places", "people", "deliver", "delivered", "delivering", "result"];
 
 const optStr = (v: unknown): string | undefined => {
   if (v === null || v === undefined) return undefined;
@@ -121,7 +125,8 @@ export function parse(text: string): Card {
     if (i > 0) card[line.slice(0, i)] = JSON.parse(line.slice(i + 2));
   }
   card.journal = m[2].split("\n").filter(Boolean);
-  for (const k of ["schedules", "promises", "places", "people"] as const) card[k] = Array.isArray(card[k]) ? card[k] : [];
+  card.handed ??= [];
+  for (const k of ["schedules", "handed", "promises", "places", "people"] as const) card[k] = Array.isArray(card[k]) ? card[k].filter(v => typeof v === "string") : [];
   // Backward compatibility with existing case cards on disk written before 0.4.14.
   card.deliver = card.deliver && typeof card.deliver === "object" && !Array.isArray(card.deliver)
     ? normalizeDeliveryTarget(card.deliver as DeliveryTarget)
@@ -157,10 +162,16 @@ export function indexLine(c: Card): string {
 
 export interface IndexRow { id: string; state: string; place: string; by: string; title: string; next: string; date: string; chat: string }
 
+const wholeLine = (l: string): boolean => {
+  const f = l.split(" | ");
+  return f.length === 8 && (STATES as readonly string[]).includes(f[1].trim());
+};
+
+/** Whole lines only; a torn one belongs to no case until somebody has looked at it (lostCards names it). */
 export function parseIndex(text: string): IndexRow[] {
-  return text.split("\n").filter(l => l.includes(" | ")).map(l => {
+  return text.split("\n").filter(wholeLine).map(l => {
     const [id, state, place, by, title, next, date, chat] = l.split(" | ").map(s => s.trim());
-    return { id, state, place, by, title, next, date, chat: chat ?? "" };
+    return { id, state, place, by, title, next, date, chat };
   });
 }
 
@@ -211,11 +222,11 @@ function save(root: string, card: Card, now: Date) {
   const dir = casesDir(root);
   atomicWrite(join(dir, `${card.id}.md`), serialize(card));
   const path = join(dir, "index.md");
-  const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(l => l.includes(" | ")) : [];
-  const rest = lines.filter(l => l.split(" | ")[0].trim() !== card.id);
+  const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(l => l.trim()) : [];
+  const rest = lines.filter(l => !wholeLine(l) || l.split(" | ")[0].trim() !== card.id);   // a torn line is never lost here
   const old = (l: string) => {
     const r = parseIndex(l)[0];
-    return r.state === "closed" && now.getTime() - new Date(r.date).getTime() > ARCHIVE_DAYS * 86_400_000;
+    return r?.state === "closed" && now.getTime() - new Date(r.date).getTime() > ARCHIVE_DAYS * 86_400_000;
   };
   const archived = rest.filter(old);
   if (archived.length) {
@@ -234,7 +245,8 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const base = `c-${now.toISOString().slice(0, 10).replace(/-/g, "")}-${slug(a.title)}`;
     let id = base;
-    for (let n = 2; existsSync(join(casesDir(root), `${id}.md`)); n++) id = `${base}-${n}`;
+    const taken = listIds(root);   // the id of a lost card stays its own: the card may come back from a backup
+    for (let n = 2; existsSync(join(casesDir(root), `${id}.md`)) || taken.includes(id); n++) id = `${base}-${n}`;
     const card: Card = { id, title: a.title.trim(), state: "open", opened: now.toISOString(), since: now.toISOString(),
       chat: a.chat, ...(a.chatKind ? { chatKind: a.chatKind } : {}), place: a.place ?? "", by: a.by ?? "", ...(a.byId ? { byId: a.byId } : {}), message: a.message ?? "", thread: a.thread ?? "",
       next: a.next ?? "", waiting: null, schedules: a.schedule ? [a.schedule] : [], promises: a.promise ? [a.promise] : [],
@@ -250,12 +262,24 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
 export interface SetArgs { state?: string; next?: string; thread?: string; threadBy?: "other"; waitingWho?: string; waitingWhat?: string;
   statusThread?: string; waitingBack?: string; noWaiting?: boolean; promise?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
   space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string;
+  reminded?: string; raised?: string; later?: string; act?: boolean;   // an overdue wait: case-waits.ts
+  progress?: boolean;   // the caller is the working subthread of the case
+  onRefused?: (why: string) => void;   // the words were not taken, the rest of the call was
   quiet?: boolean }   // quiet: a housekeeping line of the installation itself, no trace
 
 export function setCase(root: string, id: string, a: SetArgs, now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
     const hadWaiting = c.waiting, hadThread = c.thread;
+    const { words: step, refused } = waitStep(c, a, now);
+    if (refused) {
+      const kept: SetArgs = { ...a, note: undefined, next: undefined };
+      const rest = a.scheduleAdd?.length || a.scheduleRemove?.length || a.thread || a.statusThread !== undefined || a.space || a.person || a.promise
+        || a.deliver || a.clearDeliver || a.result !== undefined;
+      if (!rest || !a.onRefused || a.state || a.waitingWho || a.waitingWhat || a.waitingBack) throw new Error(refused);
+      a.onRefused(refused);
+      a = kept;
+    }
     if (a.state) {
       if (!(STATES as readonly string[]).includes(a.state)) throw new Error(`state is one of: ${STATES.join(", ")}`);
       if (a.state === "closed") throw new Error("close a case with `case close`: it also removes its schedules");
@@ -273,9 +297,10 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
         ...(a.waitingWhat ? { what: a.waitingWhat } : {}), ...(a.waitingBack ? { back: a.waitingBack } : {}) };
       if (c.state === "open") c.state = "waiting";
     }
+    applyWait(c, a, hadWaiting, now);
     if (a.promise) c.promises.push(a.promise);
     for (const s of a.scheduleAdd ?? []) if (!c.schedules.includes(s)) c.schedules.push(s);
-    if (a.scheduleRemove?.length) c.schedules = c.schedules.filter(s => !a.scheduleRemove!.includes(s));
+    if (a.scheduleRemove?.length) for (const k of ["schedules", "handed"] as const) c[k] = (c[k] ?? []).filter(s => !a.scheduleRemove!.includes(s));
     if (a.space && !c.places.includes(a.space)) c.places.push(a.space);
     if (a.person && !c.people.includes(a.person)) c.people.push(a.person);
     const prevTarget = formatDeliveryTarget(c.deliver);
@@ -309,13 +334,14 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     }
     if (a.result !== undefined) c.result = a.result;
     c.since = now.toISOString();
-    c.journal.push(`${stamp(now)} ${a.note ?? describe(a)}`);
+    const words = step ? [step, a.note].filter(Boolean).join(". ") : a.note ?? describe(a);
+    c.journal.push(`${stamp(now)} ${words}`);
     if (a.thread && a.thread !== hadThread) c.journal.push(`${stamp(now)} рабочий подтред: ${a.thread}${a.threadBy ? " — записан не по просьбе поручившего, закрыть дело не может" : ""}`);
     c.journal = c.journal.slice(-JOURNAL_KEEP);
     save(root, c, now);
     // A trace only for what changes the picture of the work: a state, an answer received, a note of the agent.
     if (a.quiet) { /* housekeeping */ } else if (a.noWaiting && hadWaiting) caseTrace(root, c, "answer", a.note ?? `ответ получен${hadWaiting.who ? ` от ${hadWaiting.who}` : ""}`, now);
-    else if (a.state || a.note || a.waitingWho) caseTrace(root, c, "state", a.note ?? describe(a), now);
+    else if (a.state || a.note || a.waitingWho || step) caseTrace(root, c, "state", words, now);
     return c;
   });
 }
@@ -404,7 +430,7 @@ export function recordDelivery(root: string, id: string, rec: DeliveryRecord, no
     if (rec.uncertain) {
       if (c.state !== "closed") c.state = "undelivered";
     } else if (c.state === "undelivered") {
-      c.state = c.waiting?.who ? "waiting" : "open";
+      c.state = raised(c) ? "decision" : c.waiting?.who ? "waiting" : "open";
     }
     c.since = now.toISOString();
     const msg = typeof rec.messageId === "number" ? `, msg ${rec.messageId}` : "";
@@ -454,19 +480,24 @@ export function closeCase(root: string, id: string, result: string, by = "", now
 }
 
 /** What the clean-up removed leaves the card; what it could not remove stays there, with the reason in the journal. */
-export function recordCleanup(root: string, id: string, done: { schedules: string[]; absent: string[]; spent: string[]; thread: boolean; left: { what: string; why: string }[]; names: Record<string, string> },
+export function recordCleanup(root: string, id: string, done: { schedules: string[]; absent: string[]; spent: string[]; thread: boolean; left: { what: string; why: string }[]; kept?: { what: string; by: string }[]; names: Record<string, string> },
   by = "", now = new Date()): Card {
   return withLock(casesDir(root), () => {
     const c = readCard(root, id);
     const gone = new Set([...done.schedules, ...done.absent, ...done.spent]);
-    const removed = c.schedules.filter(s => gone.has(s));
+    const removed = [...c.schedules, ...done.schedules.filter(s => c.handed?.includes(s) && !c.schedules.includes(s))].filter(s => gone.has(s));
     c.schedules = c.schedules.filter(s => !gone.has(s));
+    c.handed = (c.handed ?? []).filter(s => !gone.has(s));
+    const kept = (done.kept ?? []).filter(k => c.schedules.includes(k.what));
+    c.schedules = c.schedules.filter(s => !kept.some(k => k.what === s));
+    if (kept.length) c.handed = [...new Set([...c.handed ?? [], ...kept.map(k => k.what)])];
     if (done.thread && c.statusThread) { removed.push(c.statusThread); c.statusThread = null; }
     const lines = [
       ...(removed.length ? [`убрано при закрытии${by ? ` (${by})` : ""}: ${removed.map(r => done.names[r] ? `${r} «${done.names[r]!.replace(/\s+/g, " ").slice(0, 80)}»` : r).join(", ")}`] : []),
+      ...kept.map(k => `расписание отвязано и оставлено: ${k.what} — нужно ${k.by}`),
       ...done.left.map(l => `не убрано при закрытии: ${l.what} — ${l.why}`),
     ].filter(l => !c.journal.some(j => j.endsWith(` ${l}`)));   // the same refusal again is not a new line
-    if (!removed.length && !lines.length) return c;
+    if (!removed.length && !kept.length && !lines.length) return c;
     c.journal.push(...lines.map(l => `${stamp(now)} ${l}`));
     c.journal = c.journal.slice(-JOURNAL_KEEP);
     save(root, c, now);
@@ -514,16 +545,68 @@ export function findCases(root: string, chat: string | null, words: string): Ind
     && ws.every(w => `${r.title} ${r.next} ${r.by} ${r.place}`.toLowerCase().includes(w)));
 }
 
+/** The card of a line of the list, or null: no file, an unreadable one, one of another case, or fields of a wrong kind. */
+export function cardOfRow(root: string, r: Pick<IndexRow, "id">): Card | null {
+  const text = (v: unknown) => v === undefined || v === null || typeof v === "string";
+  const mark = (m: { at?: unknown } | null | undefined) => !m || typeof m.at === "string" && !Number.isNaN(Date.parse(m.at));
+  try {
+    const c = readCard(root, r.id), w = c.waiting;
+    return c.id === r.id && typeof c.title === "string" && (STATES as readonly string[]).includes(c.state) && text(c.by)
+      && (!w || typeof w === "object" && text(w.who) && text(w.what) && text(w.back)) && mark(c.raised) && mark(c.reminded) ? c : null;
+  } catch { return null; }
+}
+
+/** An open case that records this schedule, by the cards themselves: the list may be torn. A card that cannot be read
+ * counts when it names the schedule and does not say it is closed: what cannot be told is not removed. */
+export function openHolder(root: string, schedule: string, except = ""): { id: string; chat: string } | null {
+  const dir = casesDir(root);
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+    const id = /^(c-.*)\.md$/.exec(f)?.[1];
+    if (!id || id === except) continue;
+    let text = "";
+    try { text = readFileSync(join(dir, f), "utf8"); } catch { continue; }
+    if (!text.includes(schedule)) continue;
+    const c = cardOfRow(root, { id });
+    if (c ? c.state !== "closed" && c.schedules.includes(schedule) : !/^state: "closed"$/m.test(text)) return { id, chat: c?.chat ?? "" };
+  }
+  return null;
+}
+
+/** The ids the list holds: of its lines, and every one a torn line mentions. */
+const listIds = (root: string): string[] => {
+  const path = join(casesDir(root), "index.md");
+  return existsSync(path) ? readFileSync(path, "utf8").split("\n")
+    .flatMap(l => wholeLine(l) ? [l.split(" | ")[0].trim()] : l.match(/c-\d{8}-[a-z0-9-]+/g) ?? []) : [];
+};
+export const inList = (root: string, id: string): boolean => listIds(root).includes(id);
+
+/**
+ * What is broken in the list: an open case with no readable card, and a torn line. Named, never hidden and never a
+ * reason to fail — the other cases are checked as usual; nothing is made up from a line. The chat of a torn line is not
+ * known, so only the whole list shows it.
+ */
+export function lostCards(root: string, chat: string | null): string[] {
+  const path = join(casesDir(root), "index.md");
+  const out = listCases(root, chat).filter(r => !cardOfRow(root, r)).map(r => `${r.id} «${r.title}»: в списке дел есть, а ${
+    /^[a-z0-9-]+$/.test(r.id) && existsSync(join(casesDir(root), `${r.id}.md`)) ? "карточка не читается" : "карточки нет"} — `
+    + "по памяти её не восстанавливай и новую вместо неё не заводи; один раз скажи владельцу установки: вернуть карточку из резервной копии или убрать строку, решает владелец");
+  if (chat === null && existsSync(path)) for (const l of readFileSync(path, "utf8").split("\n")) if (l.trim() && !wholeLine(l))
+    out.push(`строка списка дел повреждена: «${l.trim().slice(0, 200)}» — карточка её дела может быть цела (case show <id>); `
+      + "строку сам не правь, один раз скажи о ней владельцу установки");
+  return out;
+}
+
 /**
  * Every open case has its next step on the calendar or a person it waits for with a date; its schedules exist and
  * are on; a promised or awaited date has not passed unnoticed; an undelivered result is flagged.
  */
 export function checkCases(root: string, chat: string | null, liveSchedules: ReadonlySet<string>, now = new Date(),
   trackerHint?: (places: string[]) => string | null, received?: (id: string) => boolean,
-  notSeen?: (c: Card) => string | null): string[] {
-  const out: string[] = [];
+  notSeen?: (c: Card) => string | null, waits: WaitView = { act: false }): string[] {
+  const out: string[] = lostCards(root, chat), open: Card[] = [];
   for (const r of listCases(root, chat)) {
-    const c = readCard(root, r.id);
+    const c = cardOfRow(root, r);
+    if (!c) continue;   // named above
     const hint = trackerHint?.(c.places);
     if (hint) out.push(`${c.id} «${c.title}»: ${hint}`);
     if (c.state === "done_unverified") {
@@ -545,15 +628,17 @@ export function checkCases(root: string, chat: string | null, liveSchedules: Rea
     const gone = c.schedules.filter(s => !liveSchedules.has(s));
     if (gone.length) out.push(`${c.id} «${c.title}»: расписания нет или выключено — ${gone.join(", ")}; поставь следующий шаг заново`);
     const alive = c.schedules.length > gone.length;
-    if (!alive && !c.waiting?.back) out.push(`${c.id} «${c.title}»: нет ни расписания следующего шага, ни ожидания с датой`);
-    if (c.waiting?.back && new Date(c.waiting.back).getTime() < now.getTime())
-      out.push(`${c.id} «${c.title}»: срок ожидания ${c.waiting.back} прошёл — напомни или реши`);
+    if (!alive && !c.waiting?.back && !raised(c)) out.push(`${c.id} «${c.title}»: нет ни расписания следующего шага, ни ожидания с датой`);
+    if (c.waiting?.back && Number.isNaN(backTime(c.waiting.back)))
+      out.push(`${c.id} «${c.title}»: срок ожидания «${c.waiting.back}» не дата — запиши датой (--waiting-back)`);
+    open.push(c);
   }
+  out.push(...overdueReport(open, now, waits));
   for (const r of listCases(root, chat, true)) {
     if (r.state !== "closed") continue;
-    let c: Card;
-    try { c = readCard(root, r.id); } catch { continue; }   // a lost card of a closed case must not hide the open ones
-    const left = [...c.schedules, ...(c.statusThread ? [c.statusThread] : [])];
+    const c = cardOfRow(root, r);
+    if (!c) continue;   // a lost card of a closed case: nothing is left to do about it
+    const left = [...c.schedules, ...(c.handed ?? []).filter(s => liveSchedules.has(s) && !openHolder(root, s, c.id)), ...(c.statusThread ? [c.statusThread] : [])];
     if (left.length) out.push(`${c.id} «${c.title}»: закрыто, но не убрано — ${left.join(", ")} (причина в карточке); повтори case close ${c.id}, а оставляешь намеренно — `
       + "case set: --unschedule <расписание> или --status-thread \"\"");
   }

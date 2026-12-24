@@ -1,5 +1,111 @@
 # Changelog
 
+## 0.4.60
+
+Versions 0.4.56–0.4.59 were not released: their changes are here.
+
+Works with bridge 0.9.110 and later. **Order with the bridge that has other channels (0.9.112): this release first, then that bridge; to go back — the bridge
+first, then this.** It is the other way round than usual: that bridge serves no other channel until this guard stands.
+
+- The guest thread guard knows conversations of the bridge's other channels (Bitrix24, MAX). Such a conversation is always
+  a guest one, the owner's private chat there too, until a channel has an owner's conversation. Its data access («only this chat», «insiders») and its bound schedules are read from the channel's
+  own records.
+- What the guard does not recognise is a guest: a binding of an unknown form, a thread BB does not know, a chain of
+  threads without an end. A deep subthread keeps its conversation's kind. The owner's threads are decided as before, a
+  thread of a deleted Telegram topic too.
+- `guest-thread-guard.py --channels` answers that this guard knows other channels: the bridge (0.9.112) serves none
+  without that answer.
+- In a guest conversation the agent's own records and the files of other conversations are closed. A guest conversation reads BB's skills and what
+  was made for it. A conversation of another channel works in its own folder with the files of its own chat, skills and tools.
+- Before each turn of a guest conversation the platform checks the agent settings of its folder: only those the
+  installation put there apply, others are set aside next to them. A shared folder is not changed: if its settings do not
+  suit guest conversations, the turn waits and the owner is told once.
+- Keys in guest conversations: none by default. An installation names the ones it needs in `/etc/vallis-guest-guard/<uid>.json`
+  (docs/install.md), and they open only in chats whose data access opens the working tools. **Before updating** an employee
+  that uses a key of the store in its groups, write this file, or that work stops there.
+  Such a key goes to a program that works with it (`python3`, `python`, `node`, `curl`), not to a shell.
+- A guest conversation answers the conversation that wrote to it: `bb thread tell <thread> '<text>'` goes there when BB's own record says that conversation
+  wrote here within 7 days, up to 10 answers to its last message. Text only. The answer begins with a line saying that it comes from a guest conversation and is no
+  word of the owner; in Codex the guard adds the line, in Claude Code the refusal gives it. Other conversations stay closed.
+- The refusal of a key says whom to ask.
+- The guard works in the folders where setup put its hook, and Codex runs a hook only after it was approved. This update
+  installs and approves nothing.
+- A check that fails or is late refuses the call of a guest conversation, and a turn whose folder could not be checked
+  waits (the owner is told after the third failure); the owner's own conversations go on. The guard answers within 12
+  seconds, the agents wait 30. Its file is replaced as a whole.
+- In guest conversations a subthread runs on Codex or Claude Code.
+- Telegram account: the account's own messages (`from_me`) in a private chat and in a topic are found when the other person
+  wrote last; before, a short request came back empty. The answer says `complete: false` when older messages were not looked
+  through. After the update run `setup.py telegram-integration` on each installation: it restarts the account's service.
+- `setup.py channel-folders --workspace <project folder>`: a folder for another channel's conversations and the guard for
+  the whole account; the bridge's own folder setting is not written, so conversations in Telegram stay where they are.
+  Run it only where a channel is being connected. The guard then covers
+  agents started under this account outside BB as well: they count as guests, with no BB control and no keys. So for now
+  only an employee gets it; for a personal assistant the command refuses and changes nothing.
+- «My Telegram» and subscriptions to answers are refused in another channel's conversation. Cases there are its own: the
+  title of such a chat never opens the cases of a Telegram chat.
+- С152: the tools of a chat follow the chat's setting. Where the working tools are on, a guest conversation uses the
+  agent's own browser (its own tabs) and waits for an answer in this very chat
+  (`bb personal-assistant watch add --chat <this chat> --mode shared --until <when>`). Where they are off, both stay closed.
+- The agent's own browser: every connection goes through its local router, which lets it reach public addresses only.
+  A store entry is typed only into a password field on the https page of the site it is kept for; the first use of an
+  entry put into the store by hand says so with `--bind`. New: `fill REF --new-password NAME --site HOST`. No screenshot
+  while a password is shown on the page; pasting is not available, and `type` does not fill a password field. `--tab NAME`
+  is one more tab of the same conversation. The fallback exit gets the address checked here, not a name; a picture goes
+  only into a `.png` file. The browser works under the agent's conversation; from a terminal only `--check`.
+- In guest conversations key files of the installation (`~/.secrets`) are not read, and BB is asked by its command only.
+- The agent reads its own mail with `vallis-browser mail`: who a letter is from, its
+  subject (not one that may carry a code) and the sites of its links. The text of a letter is not shown; the browser types the code (`fill REF --mail-code ID --site HOST`) or opens the link (`open --mail ID --link N`) itself.
+- Everyday commands of a guest conversation on Codex take the form of that conversation by themselves: `bb automation
+  list` lists its own schedules, `case list --all` the cases of its chat, `personal-assistant tools` what works there.
+  On Claude Code the refusal names the form. A script schedule that the conversation made itself can be looked at.
+- `vallis-browser drag REF REF` takes a thing on the page and drops it on another. In guest conversations pages are opened with
+  `vallis-browser`; `bb browser-automation` only ends what was open there. Not available with it: own scripts on a page and
+  the width of the window.
+- Everyday lines are no longer refused for their spelling: the own folder followed by `;`, a way up and down inside it written out,
+  an ID named once in front (`A=auto_…; bb automation show "$A"`), output sent to a file.
+- `setup.py acceptance` also checks the guest guard: in the project folder and in the folders of conversations with guests.
+- `setup.py guest-guard --workspace <folder>` puts and allows the guard of an installed agent without a full setup;
+  `--account` covers the employee's whole account, `--account-off` takes that back.
+- In a guest conversation context-mode works with this conversation's own records: search with `scope:"session"`, resume,
+  execute, batch and index. The owner's conversations are as before.
+- The organization's rules reach the employee's working folders by themselves (`rules_update.py`, `bb personal-assistant
+  rules-update`): a schedule fetches main every few minutes, checks the version aside and lets git put it in
+  (`merge --ff-only`). An edited file, a foreign file in the way, own commits or a broken version stop it, with one message
+  for the coordinator; `rollback` returns the previous version. Off until it is switched on, and that needs a protected
+  main.
+- The installer updates an existing copy of the organization by the same update instead of its own `git pull`: only main,
+  with the check of the version; uncommitted edits stop it when main has moved.
+  The choice of folders of an existing copy is never changed: another one stops the installer with the reason.
+- A wait whose date has passed does not get stuck (С151). `case set` counts reminders on the card (`--reminded`, three at
+  most, each with a new date), records the question put to the giver (`--raised`) and a date somebody named (`--later`); a
+  note without a step on such a case is refused, the schedules and threads given with it are kept. `case check` lists these
+  waits by giver, for one message a day to each, and says when it is night or the weekend and people are not to be
+  reminded; a raised case comes back after a week. `--waiting-back` now takes only an ISO date.
+- Off until the setting `overdueWaits` is on: `case check` then says what it said before (a date without an hour lasts through its day), and `case check --all --waits`
+  prints the list for the coordinator. A new installation without old cases starts with it on. The acceptance asks for a
+  daily schedule of the owner's conversation with `case check --all`.
+- `setup.py server-modules` (and `deploy/server-setup.sh`, which ends with it) adds `[features] hooks = true` to the
+  server's `/etc/codex/requirements.toml`: Codex hooks stay on for every account of an employee's server. Other lines of
+  the file are kept; a file that says otherwise is left as it is and named. Acceptance of an employee checks it: on a working
+  server run `sudo python3 setup.py server-modules --account <user>` once before it.
+- A trace has a field for the work result: `trace add --outcome "<subject: what was decided>" [--with …] [--due …]`, the same
+  flags at `case set` and `case close`. Other work places read this field, and only it: a case of a group gets the result
+  agreed in a private chat instead of «есть в личке», `trace find` finds it by its words with no case. A trace without the
+  field tells the agent where to ask.
+- Which group reads work results comes from its «Доступ к данным» in the Telegram bridge, not from a second list: only for
+  our people — yes; with outsiders, everything for ours — while everyone writing in the turn has access; only this chat, or
+  not chosen — no. With outsiders in the group, its subthreads and scheduled runs read none.
+- `case check` names a work result received elsewhere while the case still awaits it, for an open case too.
+- A line of the case list whose card is gone or cannot be read no longer fails `case check`: the check names the line, goes on
+  with the other cases and makes up no card. A torn line is named too and stays as it is. Binding a schedule to a lost
+  case no longer stops the binding of the others and is done if the card is back within a day; the id of a lost case is not
+  given to a new one.
+- Closing a case no longer removes a schedule that another open case records: it is only let go, and the last case that
+  shares it removes it.
+- What a case removes at its close is written to its card by id; the name is added only when it belongs to a case of the
+  same chat.
+
 ## 0.4.55
 
 - `google-connect link --page`: a person signs the agent's Google account in and copies nothing. Google returns them to

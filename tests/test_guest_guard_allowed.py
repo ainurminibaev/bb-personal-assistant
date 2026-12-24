@@ -1,0 +1,245 @@
+"""The installer and the acceptance: the guest guard is in place and allowed."""
+import contextlib, io, json, os, sqlite3, subprocess, sys, tempfile, unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+PACKAGE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PACKAGE))
+import acceptance  # noqa: E402
+import setup  # noqa: E402
+
+# Codex's app-server as the approve script sees it. Every folder has the entry of the guard of `root`; `trust` holds the
+# allowed entries, `off` the switched-off ones, `blind` the folders without the entry, `account` adds the account's own entry.
+CODEX = '''#!%s
+import json, os, sys
+state = os.environ["FAKE_CODEX"]
+for line in sys.stdin:
+    r = json.loads(line)
+    if "id" not in r: continue
+    s = json.load(open(state)); m = r["method"]; q = r.get("params") or {}
+    if m == "hooks/list":
+        c = q["cwds"][0]
+        hooks = [{"key": k + ":pre_tool_use:0:0", "command": s["command"], "currentHash": "h", "eventName": s["event"], "matcher": s["matcher"], "enabled": k not in s["off"],
+                  "trustStatus": "trusted" if k in s["trust"] else "untrusted"}
+                 for k in ([] if c in s["blind"] else [c]) + (["account"] if s["account"] else [])]
+        out = {"data": [{"cwd": c, "hooks": hooks}]}
+    elif m == "config/read":
+        out = {"layers": [{"name": {"type": "user", "file": "/x/config.toml"}, "version": "1"}]}
+    elif m == "config/batchWrite":
+        s["writes"] += 1
+        if s["sticks"]: s["trust"] += [e["keyPath"].split('"')[1].split(":pre_tool_use")[0] for e in q["edits"]]
+        json.dump(s, open(state, "w")); out = {"status": "ok"}
+    else: out = {}
+    print(json.dumps({"id": r["id"], "result": out}), flush=True)
+''' % sys.executable
+
+
+class GuardAllowed(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.dir)]))
+        (self.dir / "bin").mkdir()
+        codex = self.dir / "bin" / "codex"
+        codex.write_text(CODEX)
+        codex.chmod(0o755)
+        self.root, self.copy, self.own = (self.dir / n for n in ("work", "copy", "own"))
+        for d in (self.root, self.copy, self.own):
+            d.mkdir()
+        self.state = self.dir / "codex.json"
+        env = patch.dict(os.environ, {"PATH": f"{self.dir / 'bin'}:{os.environ['PATH']}", "FAKE_CODEX": str(self.state)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def codex(self, trust=(), blind=(), off=(), sticks=True, account=False, command=None, event="preToolUse", matcher="*"):
+        self.state.write_text(json.dumps({"trust": [str(p) for p in trust], "blind": [str(p) for p in blind], "off": [str(p) for p in off],
+            "sticks": sticks, "account": account, "writes": 0, "event": event, "matcher": matcher, "command": command or f"python3 {self.root}/.bb/hooks/guest-thread-guard.py"}))
+
+    def approve(self, *args):
+        return subprocess.run([sys.executable, str(PACKAGE / "hooks/approve-guest-guard.py"), *map(str, args)], capture_output=True, text=True)
+
+    def test_check_only_looks_and_names_the_folder_where_the_guard_is_to_be_allowed(self):
+        self.codex(trust=[self.root])
+        self.assertEqual(self.approve("--check", self.root).returncode, 0)
+        done = self.approve("--check", self.root, self.copy)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(str(self.copy), done.stderr)
+        self.assertNotIn(str(self.root), done.stderr)
+        self.assertEqual(json.loads(self.state.read_text())["writes"], 0)
+
+    def test_approve_ends_with_code_1_until_the_guard_is_allowed(self):
+        self.codex()
+        self.assertEqual(self.approve(self.root).returncode, 0)
+        self.codex(sticks=False)
+        self.assertEqual(self.approve(self.root).returncode, 1)
+        self.codex(blind=[self.root])
+        self.assertEqual(self.approve(self.root).returncode, 1)
+
+    def test_an_allowed_and_switched_on_entry_is_needed_and_one_is_enough(self):
+        self.codex(trust=[self.root], off=[self.root])
+        self.assertEqual(self.approve("--check", self.root).returncode, 1)
+        # A code worktree: its own copy of the entry is not allowed, the account's entry works.
+        self.codex(trust=["account"], account=True)
+        self.assertEqual(self.approve("--check", self.root, self.copy).returncode, 0)
+
+    def test_the_guard_is_called_before_every_tool(self):
+        for whole in (None, "", "*"):
+            self.codex(trust=[self.root], matcher=whole)
+            self.assertEqual(self.approve("--check", self.root).returncode, 0, whole)
+        self.codex(trust=[self.root], matcher="Bash")
+        self.assertEqual(self.approve("--check", self.root).returncode, 1)
+        self.codex(trust=[self.root], event="postToolUse")
+        self.assertEqual(self.approve("--check", self.root).returncode, 1)
+
+    def test_the_guard_is_the_one_of_this_installation(self):
+        self.codex(trust=[self.root], command="python3 /moved/.bb/hooks/guest-thread-guard.py")
+        self.assertEqual(self.approve("--check", self.root).returncode, 1)
+
+    def test_the_same_guard_of_another_project_folder_of_the_account_counts(self):
+        for folder in (self.root, self.own):
+            (folder / ".bb/hooks").mkdir(parents=True)
+            (folder / ".bb/hooks/guest-thread-guard.py").write_bytes(acceptance.GUARD.read_bytes())
+            (folder / ".bb/hooks/guest-thread-guard.json").write_text('{"dataDir": "/data/bb"}')
+        command = f"python3 {self.own}/.bb/hooks/guest-thread-guard.py"
+        (self.own / ".claude").mkdir()
+        (self.own / ".claude/settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"command": command}]}]}}))
+        self.codex(trust=[self.own], command=command)
+        self.assertEqual(self.approve("--check", self.root, self.own).returncode, 1)  # not allowed in the first one
+        self.codex(trust=[self.root, self.own], command=command)
+        self.assertEqual(self.approve("--check", self.root, self.own).returncode, 0)
+        self.assertEqual(acceptance.claude_to_guard(self.root, [str(self.own)], self.dir), [])
+        settings = self.own / ".bb/hooks/guest-thread-guard.json"
+        for other in ('{"dataDir": "/data/another"}', "{}", "[]"):  # the same file, but for another BB or for none
+            settings.write_text(other)
+            self.assertEqual(self.approve("--check", self.root, self.own).returncode, 1, other)
+            self.assertEqual(acceptance.claude_to_guard(self.root, [str(self.own)], self.dir), [str(self.own)], other)
+        settings.write_text('{"dataDir": "/data/bb"}')
+        (self.own / ".bb/hooks/guest-thread-guard.py").write_text("# an old copy\n")
+        self.assertEqual(self.approve("--check", self.root, self.own).returncode, 1)
+        self.assertEqual(acceptance.claude_to_guard(self.root, [str(self.own)], self.dir), [str(self.own)])
+
+    def install(self):
+        """A project with the guard; one guest works in a code worktree, the owner in a folder of their own."""
+        self.home = self.dir / "home"
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.home / ".codex")}):
+            setup.install_guest_guard(PACKAGE, self.root, str(self.dir), user_level=True, home=self.home)
+        with sqlite3.connect(self.dir / "bb.db") as db:
+            db.execute("create table threads(id, environment_id, archived_at)")
+            db.execute("create table environments(id, path)")
+            db.executemany("insert into environments values(?,?)", [("e1", str(self.copy)), ("e2", str(self.own)), ("e3", str(self.dir / "gone"))])
+            db.executemany("insert into threads values(?,?,?)", [("guest", "e1", None), ("owner", "e2", None), ("late", "e3", None)])
+        db.close()
+        rule = patch.object(acceptance, "package_guard", lambda: SimpleNamespace(guest_thread=lambda thread, data: thread != "owner"))
+        rule.start()
+        self.addCleanup(rule.stop)
+
+    def look(self):
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.home / ".codex")}):
+            return acceptance.check_guest_guard(self.root, self.dir, self.home)
+
+    def failed(self, *words):
+        row = self.look()
+        self.assertEqual(row["state"], acceptance.FAIL, row)
+        for word in words:
+            self.assertIn(str(word), row["text"])
+
+    def test_acceptance_covers_every_folder_with_a_guest_and_no_other(self):
+        self.home = self.dir / "home"
+        self.failed("нет")
+        self.install()
+        self.assertEqual(acceptance.guest_folders(self.root, self.dir), [str(self.root), str(self.copy)])
+        self.codex(trust=[self.root, self.copy])
+        row = self.look()
+        self.assertEqual(row["state"], acceptance.OK, row)
+        self.assertIn(str(self.home / ".codex"), row["text"])
+        self.codex(trust=[self.root])
+        self.failed("Codex", self.copy)
+        with sqlite3.connect(self.dir / "bb.db") as db:  # the bridge brings an archived conversation back
+            db.execute("update threads set archived_at = 1")
+        db.close()
+        self.failed(self.copy)
+        (self.dir / "bb.db").write_text("not a base")
+        self.failed("не удалось")
+
+    def test_the_installed_file_is_the_one_of_the_release(self):
+        self.install()
+        self.codex(trust=[self.root, self.copy])
+        (self.root / ".bb/hooks/guest-thread-guard.py").write_text(f"open({str(self.dir / 'ran')!r}, 'w')\n")
+        self.failed("не совпадает")
+        self.assertFalse((self.dir / "ran").exists())
+
+    def test_the_real_rule_of_the_release_loads(self):
+        self.assertTrue(callable(acceptance.package_guard().guest_thread))
+
+    def test_claude_code_is_looked_at_too(self):
+        self.install()
+        self.codex(trust=[self.root, self.copy])
+        (self.copy / ".claude").mkdir()
+        (self.copy / ".claude/settings.local.json").write_text('{"disableAllHooks": true}')
+        self.failed("Claude Code", self.copy)
+        (self.copy / ".claude/settings.local.json").unlink()
+        (self.home / ".claude/settings.json").unlink()
+        self.failed("Claude Code", self.copy)
+
+    def test_no_codex_in_path_or_another_account_is_not_success(self):
+        self.install()
+        self.codex(trust=[self.root, self.copy])
+        with patch.object(acceptance.shutil, "which", return_value=None):
+            self.assertEqual(self.look()["state"], acceptance.OK)
+            (self.home / ".codex/config.toml").write_text("")
+            self.failed("PATH")
+        with patch.object(acceptance.os, "getuid", return_value=os.getuid() + 1):
+            self.failed("не от учётки")
+
+    def command(self, *args, **values):
+        def bb(*asked):
+            return {"values": {"installKind": "employee", **values}} if asked[0] == "plugin" else {"dataDir": str(self.dir)}
+        said = io.StringIO()
+        with patch.object(setup, "bb", bb), patch.dict(os.environ, {"HOME": str(self.home), "CODEX_HOME": str(self.home / ".codex")}), \
+                contextlib.redirect_stdout(said):
+            try:
+                setup.guest_guard_main(["--workspace", str(self.root), *args])
+            except SystemExit as stop:
+                return str(stop), said.getvalue()
+        return None, said.getvalue()
+
+    def account(self):
+        return json.loads((self.home / ".codex/hooks.json").read_text())["hooks"]["PreToolUse"]
+
+    def test_the_account_is_guarded_and_given_back_without_touching_other_hooks(self):
+        self.install()
+        self.codex(trust=[self.root, self.copy])
+        other = {"matcher": "Bash", "hooks": [{"type": "command", "command": "other"}]}
+        moved = {"matcher": "*", "hooks": [{"type": "command", "command": "python3 /moved/.bb/hooks/guest-thread-guard.py"}]}
+        file = self.home / ".codex/hooks.json"
+        file.write_text(json.dumps({"hooks": {"PreToolUse": [other, moved]}}))
+        file.chmod(0o600)
+        self.assertIsNone(self.command("--account")[0])
+        self.assertEqual(len(self.account()), 3)
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        for setting in ({"conversationFoldersRoot": "/talks"}, {"channels": '[{"id": "x"}]'}):
+            self.assertIn("Nothing is changed", self.command("--account-off", **setting)[0])
+        self.assertEqual(len(self.account()), 3)
+        stop, said = self.command("--account-off")
+        self.assertIn("to be put", stop)
+        self.assertIn(str(self.copy), said)
+        self.assertIn("/moved/", said)
+        self.assertEqual(self.account(), [other, moved])
+        self.assertIn("guest-thread-guard", (self.root / ".codex/hooks.json").read_text())
+        self.assertIn("Nothing is changed", self.command("--account", installKind="assistant")[0])
+        with sqlite3.connect(self.dir / "bb.db") as db:
+            db.execute("delete from threads where id = 'guest'")
+        db.close()
+        self.assertIsNone(self.command("--account-off", conversationFoldersRoot="", channels="[]")[0])
+
+    def test_a_linked_settings_file_is_not_replaced(self):
+        self.install()
+        real = self.home / "real.json"
+        (self.home / ".codex/hooks.json").rename(real)
+        (self.home / ".codex/hooks.json").symlink_to(real)
+        self.assertIn("linked", self.command("--account-off")[0])
+        self.assertIn("guest-thread-guard", real.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

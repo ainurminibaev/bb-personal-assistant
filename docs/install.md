@@ -34,9 +34,11 @@ This is the single-employee case and keeps working.
 
 ## Update
 
-Run the same command again. With `--organization`, the copy is updated with `git pull --ff-only`, skill links are
-refreshed and the differences are printed again; a change in `shared/` reaches the employee this way. If the employee
-has local commits that are not pushed, the installer stops and asks to push them first.
+Run the same command again. With `--organization`, the copy gets the newest main by the same update the schedule makes
+([organization.md](organization.md#updating-the-rules-by-schedule)), skill links are refreshed and the differences are
+printed again; a change in `shared/` reaches the employee this way. With a new version in main, an edited file, a foreign
+file in the way, own commits or a broken version stop the installer, and it names them. If updates of this copy are
+paused (after a `rollback`) or the copy has the mark `.bb/hands-off`, the installer leaves its rules as they are and goes on.
 
 When the platform plugin alone is updated (`bb plugin update personal-assistant`) and the release brings a new skill,
 run `bb plugin reload personal-assistant` afterwards and check `bb plugin list`: until the reload BB may not know the
@@ -243,6 +245,45 @@ opens; put it in a file and run `deploy/google/google-connect finish <file> --wo
 servers are workspace-mcp 2.5.0 and mcp-google-sheets 0.6.3, as on the owner's installation; `uv` must be on the
 agent's PATH. If the app is in testing mode, the agent's address must be in its test users, and
 `http://localhost:8765/` an allowed redirect URI of the client. Restart BB for running conversations.
+
+## The guest guard
+
+The guard must be allowed in Codex. `setup.py acceptance` checks this in the project folder and in the folders of
+conversations with guests, and names the folders where something is left to do. To put and allow the guard, under the
+employee's account:
+
+```sh
+python3 setup.py guest-guard --workspace <the agent's project folder> --account
+```
+
+`--account` covers every folder of the account, new code worktrees too; agents started there outside BB become guests.
+`--account-off` goes back to the project folder only. It is refused where conversations live in folders of their own, and it
+names the folders where the guard is to be put again. Another channel of the bridge is set up with `setup.py channel-folders`;
+this command does not replace it. New settings apply to a conversation from its next session: run `bb thread stop <thread>`
+when it is idle, its context stays.
+
+An employee's server also keeps Codex hooks on for every account of it, also the ones that run no agent: `[features] hooks = true` in
+`/etc/codex/requirements.toml`. A new server gets it from `deploy/server-setup.sh`. On a server set up earlier the administrator
+runs this once, before `setup.py acceptance`, which checks it:
+
+```sh
+sudo python3 setup.py server-modules --account <user>
+```
+
+## Keys in guest conversations
+
+A conversation with a group or with a person other than the owner uses no keys of the credentials store. If the work of an
+employee in its groups needs one, the installation names it, as root, for the account that runs BB:
+
+```sh
+sudo install -d -m 755 /etc/vallis-guest-guard
+echo '{"guestSecrets": ["TRACKER_API_KEY"]}' | sudo tee /etc/vallis-guest-guard/$(id -u <user>).json
+```
+
+The named keys work through `vallis-secret run <name> -- python3 …` (also `python`, `node`, `curl`; not a shell) and only in
+chats whose data access opens the working tools. The agent
+cannot change the file. Prefer a connection of the tool catalog, where the agent does not hold the key at all, and remove
+the line once it is there. To take it back, delete the file; it applies at once.
 
 ## A second employee on the same server
 

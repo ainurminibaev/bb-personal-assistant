@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -12,7 +12,10 @@ export function refreshGuardCopies(guard: string, roots: readonly string[]) {
   for (const root of new Set(roots)) {
     const target = join(root, ".bb", "hooks", "guest-thread-guard.py");
     if (!existsSync(target) || lstatSync(target).isSymbolicLink() || readFileSync(target).equals(source)) continue;
-    writeFileSync(target, source, { mode: 0o755 });
+    // Whole or not at all: the agents let every call through while the file is only half there.
+    const fresh = join(root, ".bb", "hooks", `.guest-thread-guard.py.${process.pid}.new`);
+    writeFileSync(fresh, source, { mode: 0o755 });
+    renameSync(fresh, target);
     refreshed.push(target);
   }
   return refreshed;

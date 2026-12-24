@@ -97,6 +97,54 @@ class ConversationFolders(unittest.TestCase):
         self.assertFalse((other_home / ".claude" / "settings.json").exists())
 
 
+class ChannelFolders(unittest.TestCase):
+    """Folders for another channel of the bridge: conversations in Telegram stay where they are."""
+
+    def run_it(self, values, guard=True):
+        import os
+        from unittest.mock import patch
+        import setup
+        home = Path(tempfile.mkdtemp())
+        root = home / "work" / "employees" / "alpha"
+        root.mkdir(parents=True)
+        (root / "employee.yml").write_text("name: alpha\n")
+        (root / "AGENTS.md").write_text("# role\n")
+        if guard:
+            install_guest_guard(Path(__file__).resolve().parent.parent, root, "/data/bb")
+        calls, runs = [], []
+        def bb(*args):
+            calls.append(args)
+            return {"dataDir": "/data/bb"} if args == ("status",) else {"values": {"installKind": "employee", **values}}
+        with patch.object(setup, "bb", bb), patch.object(setup.subprocess, "run", lambda a, **k: runs.append(a)), \
+                patch.dict(os.environ, {"HOME": str(home), "CODEX_HOME": ""}), patch("builtins.print"):
+            setup.channel_folders_main(["--workspace", str(root)])
+        return home, root, [c[4:] for c in calls if "set" in c], runs
+
+    def test_the_account_gets_the_guard_and_telegrams_own_setting_is_never_written(self):
+        home, root, written, runs = self.run_it({"channels": "", "conversationFoldersRoot": "", "conversationRulesFile": ""})
+        self.assertEqual(written, [("conversationRulesFile", str(root / "AGENTS.md"))])
+        self.assertTrue((home / "conversations").is_dir())
+        guard = str(root / ".bb" / "hooks" / "guest-thread-guard.py")
+        for config in (home / ".codex" / "hooks.json", home / ".claude" / "settings.json"):
+            self.assertIn(guard, config.read_text())
+        settings = json.loads((root / ".bb" / "hooks" / "guest-thread-guard.json").read_text())
+        self.assertEqual(settings["channelPrivateRoot"], str(root))
+        self.assertIn(str(root.parent.parent / "shared"), settings["channelPrivateAllow"])
+        self.assertFalse([a for a in settings["channelPrivateAllow"] if a.endswith((".mcp.json", "config.toml"))])
+        self.assertNotIn("privateRoot", settings, "a group in Telegram with a folder of its choice keeps it")
+        self.assertEqual([a[2:] for a in runs], [[str(root), str(home / "conversations")]], "Codex is asked to allow the guard")
+        self.assertEqual(self.run_it({"channels": "", "conversationRulesFile": "/own.md"})[2], [])
+
+    def test_nothing_is_changed_where_it_cannot_work(self):
+        with self.assertRaisesRegex(SystemExit, "no other channels"):
+            self.run_it({"conversationFoldersRoot": ""})
+        with self.assertRaisesRegex(SystemExit, "no guest guard"):
+            self.run_it({"channels": ""}, guard=False)
+        for kind in ("assistant", ""):
+            with self.assertRaisesRegex(SystemExit, "only an employee"):
+                self.run_it({"channels": "", "installKind": kind})
+
+
 class SameFolder(unittest.TestCase):
     def test_a_link_path_and_its_real_path_are_one_project(self):
         import os

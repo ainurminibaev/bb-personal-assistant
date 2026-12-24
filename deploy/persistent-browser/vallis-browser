@@ -11,6 +11,11 @@ store (vallis-secret run) straight into the page; the agent and its model never 
   vallis-browser click REF | click --text T [--exact] | type REF TEXT [--submit] | select REF VALUE | press KEY | back | wait [--text T]
   vallis-browser fill REF --secret NAME --site HOST
                                      — a value from the store into a field, only on the page of HOST
+  vallis-browser fill REF --new-password NAME --site HOST
+                                     — a password made for a new account and kept under NAME
+  vallis-browser mail [ID] [--from S] — the agent's own letters, without codes and sign-in links
+  vallis-browser fill REF --mail-code ID --site HOST | open --mail ID [--link N]
+                                     — a code or a link of a letter, used without being shown
   vallis-browser login [URL] [--site HOST] [--user LOGIN | --user-secret NAME] [--password-secret NAME]
                                      — sign in with the store; remembered per site and repeated by itself
                                        when the site has logged the agent out
@@ -27,6 +32,10 @@ let this server in — an HTTP refusal, a block or captcha page, a dropped conne
 fallback exit; the browser remembers such a site for a week and says on every page of it that it went through the
 exit. `open URL --direct` forgets it, `open URL --exit` goes through the exit at once. Other sites stay direct.
 """
+import hashlib
+import itertools
+import html
+import unicodedata
 import argparse
 import asyncio
 import base64
@@ -43,7 +52,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+import urllib.error
+import urllib.request
+from email.utils import parseaddr
+from html.parser import HTMLParser
+from urllib.parse import parse_qsl, quote, quote_plus, urlsplit
 
 MEMORY = 1536 * 1024**2      # the same ceiling as vallis-web
 IDLE = 120                   # seconds without a command before the browser stops
@@ -128,13 +141,81 @@ def site_of(host):
     return ".".join(labels[-2:])
 
 
+PNG = b"\x89PNG\r\n\x1a\n"
+NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+class NotPublic(OSError):
+    """The name leads to this server itself or to a private network."""
+
+
+def public(address):
+    a = ipaddress.ip_address(address.split("%")[0])
+    if not a.is_global or a.is_multicast:
+        return False
+    if a.version == 6:
+        inner = a.ipv4_mapped or a.sixtofour or (a.teredo and a.teredo[1]) or (
+            ipaddress.ip_address(int(a) & 0xFFFFFFFF) if a in NAT64 else None)
+        return inner is None or public(str(inner))
+    return True
+
+
+def allowed_place(host, port, allowed):
+    return f"{host}:{port}" in allowed or (port in (80, 443) and host in allowed)
+
+
+async def public_addresses(host, port, timeout=20):
+    """The public addresses of a name, resolved here; a name that leads anywhere else has none."""
+    found = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM), timeout)
+    addresses = [a for a in dict.fromkeys(row[4][0] for row in found) if public(a)]
+    if not addresses:
+        raise NotPublic(f"{host} is not a public address")
+    v4, v6 = ([a for a in addresses if (":" in a) == six] for six in (False, True))
+    return [a for pair in itertools.zip_longest(v6, v4) for a in pair if a][:8]
+
+
+async def connect_public(host, port, timeout=20):
+    """A connection to a public address only. The name is resolved here and the connection goes to the very address that
+    was checked, so a name that changes its mind between the check and the connection gains nothing. A silent address
+    does not hold the others: each next one is tried a little later, the first to answer is used."""
+    async def one(n, address):
+        await asyncio.sleep(0.3 * n)
+        return await asyncio.open_connection(address, port)
+    tasks = [asyncio.ensure_future(one(n, a)) for n, a in enumerate(await public_addresses(host, port, timeout))]
+    chosen, last, until = None, asyncio.TimeoutError(), asyncio.get_running_loop().time() + timeout
+    try:
+        waiting = set(tasks)
+        while waiting and not chosen and (left := until - asyncio.get_running_loop().time()) > 0:
+            done, waiting = await asyncio.wait(waiting, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if task.exception():
+                    last = task.exception()
+                else:
+                    chosen = chosen or task
+    finally:
+        for task in tasks:
+            task.cancel()
+        for got in await asyncio.gather(*tasks, return_exceptions=True):
+            if isinstance(got, tuple) and not (chosen and got is chosen.result()):
+                got[1].close()
+    if not chosen:
+        raise last
+    reader, writer = chosen.result()
+    ours, theirs = writer.get_extra_info("sockname"), writer.get_extra_info("peername")
+    if ours and theirs and ours[0] == theirs[0] and port not in (80, 443):
+        writer.close()   # this server by its own public address: only what it serves to everybody
+        raise NotPublic(f"{host} is this server")
+    return reader, writer
+
+
 async def through_proxy(proxy, host, port, timeout=20):
-    """A connection to host:port through the exit: SOCKS5 without a password (the name resolved there) or HTTP CONNECT."""
+    """A connection to host:port through the exit: SOCKS5 without a password or HTTP CONNECT."""
     u = urlsplit(proxy)
     reader, writer = await asyncio.wait_for(asyncio.open_connection(u.hostname, u.port), timeout)
     try:
         if u.scheme == "http":
-            writer.write(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
+            place = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+            writer.write(f"CONNECT {place} HTTP/1.1\r\nHost: {place}\r\n\r\n".encode())
             await writer.drain()
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
             if head.split(b" ", 2)[1:2] != [b"200"]:
@@ -144,8 +225,12 @@ async def through_proxy(proxy, host, port, timeout=20):
         await writer.drain()
         if await asyncio.wait_for(reader.readexactly(2), timeout) != b"\x05\x00":
             raise OSError("the exit is not a SOCKS5 proxy without a password")
-        name = host.encode("idna")
-        writer.write(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
+        try:
+            address = ipaddress.ip_address(host)
+            where = (b"\x01" if address.version == 4 else b"\x04") + address.packed
+        except ValueError:
+            where = b"\x03" + bytes([len(host.encode("idna"))]) + host.encode("idna")
+        writer.write(b"\x05\x01\x00" + where + port.to_bytes(2, "big"))
         await writer.drain()
         reply = await asyncio.wait_for(reader.readexactly(4), timeout)
         if reply[1] != 0:
@@ -188,7 +273,9 @@ def closing(head):
 
 
 class Router:
-    """A local proxy in front of the browser (С132): a remembered site goes through the exit, the rest direct.
+    """A local proxy in front of the browser, always (С152): every connection of every page goes to a public address or
+    nowhere — also after a redirect, from a frame, a script or a picture. And (С132) a remembered site goes through the
+    exit, the rest direct.
     Chromium's own proxy auto-config is not used: the headless browser ignores it (checked on the stand 19.12).
     Why a connection failed is kept per host (`failures`), so `open` can tell a name that does not resolve from a
     site that refuses this server and from an exit that is down."""
@@ -214,9 +301,16 @@ class Router:
         return bool(b.exit) and site_of(host) in b.routes
 
     async def upstream(self, host, port, through):
-        if through:
+        allowed = allowed_place(host, port, self.browser.allowed)
+        if allowed and not through:
+            return await asyncio.wait_for(asyncio.open_connection(host, port), 20)
+        if through:   # the exit gets the address checked here, never a name it would look up itself
+            if not allowed:
+                if not public_name(host):
+                    raise NotPublic(f"{host} is not a public name")
+                host = min(await public_addresses(host, port), key=lambda a: ":" in a)
             return await through_proxy(self.browser.exit["proxy"], host, port)
-        return await asyncio.wait_for(asyncio.open_connection(host, port), 20)
+        return await connect_public(host, port)
 
     async def client(self, reader, writer):
         entry, site, up = [writer, None], None, None
@@ -238,8 +332,8 @@ class Router:
             try:
                 up_reader, up = await self.upstream(host, port, through)
             except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError) as error:
-                dns = isinstance(error, socket.gaierror)
-                self.failures[host] = ("exit" if through else "direct", "dns" if dns else type(error).__name__)
+                kind = "dns" if isinstance(error, socket.gaierror) else "private" if isinstance(error, NotPublic) else type(error).__name__
+                self.failures[host] = ("exit" if through else "direct", kind)
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 await writer.drain()
                 return
@@ -307,8 +401,8 @@ def unit():
 def socket_path():
     if os.getuid() == 0:
         return Path("/run") / unit() / "sock"
-    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    return Path(runtime) / unit() / "sock"
+    # the user manager's own place, never the environment's: a password goes over this socket
+    return Path(f"/run/user/{os.getuid()}") / unit() / "sock"
 
 
 def manager():
@@ -353,6 +447,9 @@ def start_command(runtime, launcher):
 
 # ---------------------------------------------------------------- client
 
+NOT_PUBLIC = "only public sites open here: this server's own, private and non-routable addresses are not supported"
+
+
 def allowed_local():
     """host[:port] lines an administrator allowed besides public sites — a test stand's own site, nothing else."""
     try:
@@ -362,21 +459,22 @@ def allowed_local():
     return {line.strip().lower() for line in text.splitlines() if line.strip() and not line.startswith("#")}
 
 
-def validate_url(value):
+def public_name(host):
+    """Not a bare or local name and not a private address, as far as the name itself tells."""
+    try:
+        return public(host.strip("[]"))
+    except ValueError:
+        return "." in host and not host.endswith((".localhost", ".local", ".internal"))
+
+
+def validate_url(value, allowed=None):
     u = urlsplit(value)
     if u.scheme not in ("http", "https") or not u.hostname or u.username is not None or len(value) > 4096:
         raise Fail("a public http(s) URL without credentials is required")
-    if u.netloc.lower() in allowed_local():
+    if u.netloc.lower() in (allowed_local() if allowed is None else allowed):
         return value
-    h = u.hostname.rstrip(".")
-    try:
-        addr = ipaddress.ip_address(h)
-    except ValueError:
-        if "." not in h or h.endswith((".localhost", ".local", ".internal")):
-            raise Fail("a public hostname is required") from None
-    else:
-        if not addr.is_global:
-            raise Fail("private and non-routable addresses are not supported")
+    if not public_name(u.hostname.rstrip(".").lower()):
+        raise Fail(NOT_PUBLIC)
     return value
 
 
@@ -386,7 +484,7 @@ def host_of(url):
 
 def call(request, start=True):
     if request.get("op") not in ("status", "close"):
-        request = {**request, "egress": egress_setting()}
+        request = {**request, "egress": egress_setting(), "allow": sorted(allowed_local())}
     path = socket_path()
     for attempt in range(2):
         try:
@@ -427,9 +525,57 @@ def launch():
                f"-u {unit()})")
 
 
+def agent_env(proc="/proc", pid=None):
+    """What the agent above this command was started with: the outermost one. None — no agent above."""
+    pid, found = pid or os.getppid(), None
+    for _ in range(60):
+        try:
+            words = Path(f"{proc}/{pid}/cmdline").read_bytes().split(b"\0")
+            if any(os.path.basename(w) in (b"codex", b"claude") for w in words[:2]):
+                env = dict(v.split(b"=", 1) for v in Path(f"{proc}/{pid}/environ").read_bytes().split(b"\0") if b"=" in v)
+                if env.get(b"BB_THREAD_ID"):
+                    found = {os.fsdecode(k): os.fsdecode(v) for k, v in env.items()}
+            pid = int(Path(f"{proc}/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+        if pid <= 1:
+            break
+    return found
+
+
+def conversation():
+    """The BB conversation this command works for."""
+    env = agent_env()
+    if not env:
+        raise Fail("run this as an ordinary command of the agent's conversation: no conversation is seen above it")
+    return env["BB_THREAD_ID"]
+
+
+def owner_turn():
+    """Whether this is the owner's own conversation. The platform tells; no answer is not the owner."""
+    thread, env = conversation(), agent_env()
+    bb = shutil.which(env.get("BB_CLI") or "bb", path=env.get("PATH"))
+    try:
+        said = bb and subprocess.run([bb, "personal-assistant", "conversation"], text=True, capture_output=True, timeout=20,
+                                     env={**env, "BB_THREAD_ID": thread})
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(said) and said.returncode == 0 and said.stdout.strip() == "owner"
+
+
+def owner_only(args):
+    return args.cmd in ("remember", "forget", "reset", "status") or getattr(args, "bind", False) or getattr(args, "user_secret", None) or (
+        getattr(args, "open_field", False) and not args.cmd.startswith("_"))
+
+
 def tab_name(args):
-    return (getattr(args, "tab", None) or os.environ.get("BB_THREAD_ID") or os.environ.get("CODEX_THREAD_ID")
-            or "main")[:80]
+    """The conversation's own tab; --tab NAME is one more tab of the same conversation."""
+    thread, name = conversation(), getattr(args, "tab", None)
+    if args.cmd.startswith("_"):   # given by this very program
+        if name != thread[:80] and not (name or "").startswith(thread + ":"):
+            raise Fail("this tab belongs to another conversation")
+        return name
+    return (f"{thread}:{name}" if name else thread)[:80]
 
 
 def show(reply, full=False):
@@ -476,6 +622,8 @@ def check_secret_name(name):
 def remember(site, url, password_secret, user=None, user_secret=None):
     if bool(user) == bool(user_secret):
         raise Fail("give the login: --user LOGIN or --user-secret NAME")
+    if user_secret and user_secret in {password_secret} | {r.get("password_secret") for r in recipes().values()}:
+        raise Fail(f"{user_secret} is a password: it never goes into the login field")
     if host_of(url) != site:
         raise Fail(f"the sign-in page {host_of(url)} is not {site}; give --site exactly as the page's host")
     data = recipes()
@@ -483,6 +631,65 @@ def remember(site, url, password_secret, user=None, user_secret=None):
                   **({"user": user} if user else {"user_secret": check_secret_name(user_secret)}),
                   "saved": datetime.date.today().isoformat()}
     save_recipes(data)
+
+
+def sites_file():
+    return own_dir() / "secret-sites.json"
+
+
+def secret_sites():
+    """Store entry → the sites it may be typed on (names only)."""
+    try:
+        data = json.loads(sites_file().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError) as error:
+        raise Fail(f"cannot read which site a password is for: {error}") from None
+    for site, recipe in recipes().items():
+        for name in (recipe.get("password_secret"), recipe.get("user_secret")):
+            if name:
+                data.setdefault(name, []).append(site)
+    return data
+
+
+def bind(name, site):
+    data = secret_sites()
+    data[name] = sorted({*data.get(name, []), site})
+    tmp = sites_file().with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        json.dump(data, out, indent=1, sort_keys=True)
+    os.replace(tmp, sites_file())
+
+
+def check_site(name, site, may_bind):
+    """A store entry is typed only on the site it is kept for; --bind says so the first time."""
+    if site in secret_sites().get(check_secret_name(name), []):
+        return
+    if not may_bind:
+        raise Fail(f"{name} is not kept for {site}: nothing typed. If it is the password of this very site, repeat with --bind "
+                   "(in the owner's conversation); for a new account use fill … --new-password NAME")
+    bind(name, site)
+
+
+def new_password(name, site):
+    """A password made for a new account on this site; nobody sees it. A second field of the same form gets the same one."""
+    sites = secret_sites().get(check_secret_name(name), [])
+    store = shutil.which("vallis-secret")
+    if not store:
+        raise Fail("vallis-secret is not installed: passwords are used only through the credentials store")
+    known = subprocess.run([store, "list"], capture_output=True, text=True)
+    if known.returncode:
+        raise Fail("the credentials store does not answer")
+    kept = re.search(rf"(?<![A-Z0-9_]){name}(?![A-Z0-9_])", known.stdout)
+    if kept and site in sites:
+        return
+    if kept or set(sites) - {site}:   # an entry removed from the store may be made again, for the same site
+        raise Fail(f"{name} is already in the store: choose a new name")
+    made = subprocess.run([store, "put", name, "--generate", "--what", f"вход на {site}"], capture_output=True, text=True)
+    if made.returncode:
+        raise Fail(f"the store did not keep the password: {made.stderr.strip()[-200:]}")
+    bind(name, site)
 
 
 def with_store(names, inner):
@@ -504,6 +711,295 @@ def login_via_store(tab, site, recipe, then=None):
     return with_store(names, inner)
 
 
+# ---------------------------------------------------------------- the agent's own mail (С152)
+# A letter is read here, under the store, and printed without what lets somebody in: codes, passwords, sign-in links. The
+# browser types the code and opens the link itself, so nobody — the agent neither — sees them.
+
+MAIL_KEY = "AGENTMAIL_API_KEY"
+MAIL_MAX = 60_000
+LINK = re.compile(r"""https?://[^\s<>"'\])]+|(?<![\w@/.-])(?:[\w-]{1,63}\.){1,6}[a-z]{2,20}/[^\s<>"'\])]*[?=][^\s<>"'\])]*""", re.I)
+# a subject with any of these may carry a code or a password: it is not told
+ACCESS_WORDS = re.compile(r"парол|\bпасс\b|\bpass(?:w\w*|code|key|phrase)?\b|passw|\bps?w[d]?\s*[:=]|\bpsw\b|\bp[wd]d?\s*[:=]|credential|уч[её]тн\w+ (?:данн|запис)|"
+                          r"(?:данн|реквизит)\w+ (?:для )?(?:входа|доступа)|\bлогин\w{0,2}\s*[:=—–-]|\blogin\s*[:=]|(?:login|access|account) (?:details|data|info)|\buser(?:name)?\s*[:=]|"
+                          r"\bдоступы?\b[^\n:]{0,40}:|\bpin\b|\bпин\b|\bключ(?:а|и|ей|ом|у)?\b|\b(?:api|access|licen[cs]e|activation|private|product)[ -]?keys?\b|\bkeys?\s*[:=]|"
+                          r"(?:recovery|secret|seed|backup) (?:phrase|word|key|code)|кодов\w+ (?:слов|фраз)|\bsecret\b|секрет(?!ар)|\btoken\b|\bтокен(?:а|у|ом)?\b|"
+                          r"\bкод(?!екс|иров)|codes?\b|\botp\b|\b2fa\b|одноразов|one.?time|verif|magic.?link", re.I)
+# and one with these does when it also carries something like a code
+ENTRY_WORDS = re.compile(r"confirm|подтвер|activat|активац|активир|регистр|\benter\b|введите|используйте|\buse\b|expire|действу|вход|войти|войдите|вой[дт]|sign.?(?:in|up)|log.?in|invit|приглаш|восстанов|reset|сброс", re.I)
+# dates, telephones and times; numbers of ordinary speech
+DATES = r"""(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[ ]\d{1,2}(?:st|nd|rd|th)?,?[ ]20\d\d(?!\d)
+    |(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек)[a-zа-я]*\.?[ ]20\d\d(?!\d)
+    |\d{1,2}[./]\d{1,2}[./](?:20\d\d|\d\d)(?!\d)|20\d\d-\d\d-\d\d(?!\d)|\+\d[\d\u00a0 ()-]{9,17}
+    |(?<![\d:.])\d{1,2}[:.]\d\d(?:\s?[-–—]\s?\d{1,2}[:.]\d\d)?(?![\d:.]*\d)"""
+KEPT = re.compile(DATES + r"""
+    |(?:№|\#|\bNo\.?|\b(?:заказ|сч[её]т|договор|задач|тикет)\w*|\b(?:order|invoice|ticket|issue|PR|MR))[ \t]*[:№\#]?[ \t]*\d[\d/-]{0,11}(?![\w-])
+    |(?<![\d-])\d{1,3}(?:[ \u00a0]\d{3})*(?:[.,]\d{1,2})?[ \u00a0]?(?:₽|руб|р\.|\$|€|usd|eur|тыс|млн|%|шт|чел|мин|час|дн|сек|кг|км)|\d{1,9}(?:[.,]\d{1,2})?[ \u00a0]?(?:₽|руб|\$|€)
+    |(?<![\w-])[A-ZА-Я]{2,10}-\d{1,5}(?![\w-])|(?<![\w–—-])(?<!\d[ ])\d{1,2}[–—]\d{1,2}(?![\w–—-]|[ ]\d)|(?<![\w-])(?<!\d[ ])\d{1,2}(?:[ \u00a0]\d{3})+(?![\w-]|[ ]\d)
+    |(?:янв|фев|мар|апр|ма[йя]|июн|июл|авг|сен|окт|ноя|дек)[а-я]*\.?[ \u00a0]+20\d\d(?!\d)|(?:©|\(c\))[ \u00a0]+20\d\d(?!\d)|(?<!\d)20\d\d(?=[ \u00a0]?(?:г\b|год))""", re.I | re.X)
+SPREAD = re.compile(r"(?<![\w-])(?:[A-Z]{1,3}-)?\d(?:[ \u00a0-]{0,3}\d){3,8}(?![\w-])|(?<![\w-])[A-Z0-9](?:[ \u00a0-][A-Z0-9]){3,9}(?![\w-])")
+
+
+class Words(HTMLParser):
+    """The text of a letter's page, in one pass."""
+
+    def __init__(self, page):
+        super().__init__(convert_charrefs=True)
+        self.out, self.links, self.skip = [], [], 0
+        self.feed(page)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        self.skip += tag in ("style", "script", "head", "title")
+        self.out.append("\n" if tag in ("br", "p", "div", "tr", "li", "h1", "h2", "h3") else " ")
+        self.links += [v for k, v in attrs if k == "href" and v and re.match(r"https?://", v.strip(), re.I)]
+
+    def handle_endtag(self, tag):
+        self.skip = max(self.skip - (tag in ("style", "script", "head", "title")), 0)
+        self.out.append("\n" if tag in ("p", "div", "tr", "li", "h1", "h2", "h3") else " ")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(re.sub(r"\s+", " ", data))
+
+
+def plain(text):
+    """Without invisible signs; every kind of blank is a space."""
+    return "".join(" " if c == "\t" else c for c in unicodedata.normalize("NFKC", str(text or ""))
+                   if c in "\n\t" or unicodedata.category(c) not in ("Cf", "Cc"))
+
+
+USUAL = re.compile(r"(?:войти|вход|далее|продолжить|подтвердить|подтверждаю|отправить|сохранить|создать|принять|отклонить|отмена|закрыть|назад|готово|пароль|новый|повторите|"
+                   r"почта|e-?mail|имя|фамилия|телефон|компания|код|запомнить|согласен|показать|скопировать|"
+                   r"log|sign|in|up|on|next|continue|confirm|verify|submit|send|save|create|accept|decline|cancel|close|back|done|password|new|repeat|again|reset|set|change|"
+                   r"name|first|last|phone|company|code|remember|me|agree|show|copy|ok|yes|no|и|на|the|my|your|account|аккаунт|приглашение|invitation|join|присоединиться)", re.I)
+
+
+def usual_words(text):
+    """What a button or a field is for, and nothing a page could tell in it."""
+    return re.sub(r"(?:… ?){2,}", "… ", " ".join(w if USUAL.fullmatch(w) else "…" for w in re.findall(r"[^\W_][\w-]*", plain(text)))).strip()
+
+
+def link_host(url):
+    try:
+        return urlsplit(url if "://" in url else "https://" + url).hostname
+    except ValueError:
+        return None
+
+
+def mail_text(letter):
+    """(subject, text, links) as a person would see the letter. The text is for the browser only: nobody is shown it."""
+    page = Words(str(letter.get("html") or "")[:1_000_000])
+    seen = plain("".join(page.out))
+    text = plain(html.unescape(str(letter.get("text") or ""))) if str(letter.get("text") or "").strip() else seen
+    text = "\n".join(re.sub(r"[ \u00a0]{2,}", " ", line).strip() for line in text.split("\n"))
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()[:MAIL_MAX]
+    subject, links = plain(html.unescape(str(letter.get("subject") or ""))).replace("\n", " ")[:500], []
+    for url in dict.fromkeys(LINK.findall(subject + "\n" + text) + [plain(u).strip() for u in page.links]):
+        url = url.rstrip(".,;:!")
+        if link_host(url) and url not in links:
+            links.append(url)
+    return subject, text, links[:200]
+
+
+def gives_access(text):
+    """Whether a subject like this may carry a code or a password: a word of access; a code beside a word of entering;
+    nothing but a code. Then it is not told."""
+    if ACCESS_WORDS.search(text):
+        return True
+    text = re.compile(DATES, re.I | re.X).sub(" ", text)
+    entry = bool(ENTRY_WORDS.search(text))
+
+    def number(part):
+        return SPREAD.search(part) or any(could_be_code(w) and any(c.isdigit() for c in w) for w in part.split())
+
+    def code(part):
+        return SPREAD.search(part) or any(map(could_be_code, part.split()))
+    for line in filter(None, map(str.strip, text.split("\n"))):
+        rest = KEPT.sub(" ", line)   # numbers of orders, sums and tasks: ordinary, unless said together with entering
+        alone = (line if entry else rest).strip()
+        if len(alone.split()) == 1 and (code if entry else number)(alone) and not re.search(r"\.[a-z]\w{1,4}$", alone):
+            return True
+        if number(alone) and not re.search(r"[^\W\d_]{3,}", alone):
+            return True
+        if entry and (number(rest) or any(ENTRY_WORDS.search(part) and code(part) for part in re.split(r"(?<=[.!?])\s+", line))):
+            return True
+    return False
+
+
+def link_name(n, url):
+    host = link_host(url)
+    return f"[ссылка {n}: {site_of(host) if any(could_be_code(part) for part in host.split('.')) else host}]"
+
+
+def could_be_code(word):
+    """A word that is not of ordinary speech: with several digits, with digits and Latin letters, in Latin capitals, of
+    mixed case, with several hyphens."""
+    word = word.strip(".,;:!?()«»\"'<>[]")
+    digits = sum(c.isdigit() or c.isnumeric() for c in word)
+    letters = [c for c in word if c.isalpha()]
+    latin = [c for c in letters if c.isascii()]
+    return (digits >= 4 or digits and latin and len(word) >= 4 or len(latin) >= 4 and len(latin) == len(letters) and all(c.isupper() for c in latin)
+            or sum(a.isupper() != b.isupper() for a, b in zip(letters, letters[1:])) >= 4 or len(latin) > 5 and word.strip("-").count("-") >= 2)
+
+
+def veil(text, links=(), strict=False):
+    """An ordinary subject with its addresses told by their sites and long numbers and keys hidden all the same.
+    `strict` hides every word like a code (names, files)."""
+    kept, out = [], []
+
+    def keep(value):
+        kept.append(value)
+        return f" \x00{len(kept) - 1}\x00 "
+    for n, url in sorted(enumerate(links, 1), key=lambda pair: -len(pair[1])):
+        if url in text:
+            text = text.replace(url, keep(link_name(n, url)))
+    for line in text.split("\n"):
+        line = SPREAD.sub("[скрыто]", KEPT.sub(lambda m: keep(m.group(0)), line))
+
+        def one(found):
+            word = found.group(0)
+            if "\x00" in word or "[скрыто]" in word:
+                return word
+            long = len(word) >= 20 and word.isascii() and any(c.isdigit() for c in word) and any(c.isalpha() for c in word)
+            many = sum(c.isdigit() for c in word) >= 4 and not re.search(r"\d[.,:/]\d", word) and not re.fullmatch(r"\d{10,}[.,;)]?", word)
+            return "[скрыто]" if long or many or strict and could_be_code(word) else word
+        out.append(re.sub(r"\S+", one, line))
+    return re.sub(" \x00(\\d+)\x00 ", lambda m: kept[int(m.group(1))], "\n".join(out))
+
+
+def tokens_of(url):
+    """The parts of an address that could let somebody in."""
+    u = urlsplit(url)
+    parts = [v for _, v in parse_qsl(u.query)] + u.path.split("/") + [u.fragment] + [v for _, v in parse_qsl(u.fragment)]
+    return [p for p in parts if len(p) > 5 and "://" not in p and (could_be_code(p) or len(p) > 15)]
+
+
+def mail_code(subject, text):
+    """The one code of a confirmation letter, or None when it is not unambiguous (the same rule as code-to-owner)."""
+    number, year = r"(G-\d{4,8}|\d{4,8})", re.compile(r"(?:19|20)\d\d")
+    whole = f"{subject}\n{text}"
+    own = {m for m in re.findall(rf"(?m)^\s*{number}\s*$", whole) if not year.fullmatch(m)}
+    if own:
+        return own.pop() if len(own) == 1 else None
+    found, parts = set(), [p.strip() for p in re.split(r"\n|(?<=[.!?])\s+", whole) if p.strip() and "©" not in p]
+    for n, part in enumerate(parts):
+        words = list(re.finditer(r"код|code|verif|confirm|подтвер|activ|актив|\benter\b|введите", part, re.I))
+        near = {m.group(1) for w in words for m in [re.search(rf"\b{number}\b", part[w.end():])] if m and not year.fullmatch(m.group(1))}
+        if words and not near and n + 1 < len(parts):
+            after = re.match(rf"{number}\b", parts[n + 1])
+            near = {after.group(1)} if after and not year.fullmatch(after.group(1)) else set()
+        found |= near
+    return found.pop() if len(found) == 1 else None
+
+
+def mail_api(path):
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR", "SSLKEYLOGFILE"):   # whom to trust with the key is not the caller's choice
+        os.environ.pop(name, None)
+    try:
+        base = (home() / ".config" / "vallis" / "mail-api").read_text().strip()   # a test stand's own mail double
+    except OSError:
+        base = "https://api.agentmail.to/v0"
+    key = os.environ.get(MAIL_KEY) or (home() / ".secrets" / "agentmail.key").read_text().strip().removeprefix(MAIL_KEY + "=")
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+    ask = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {key}", "User-Agent": "vallis-browser"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}), Stay).open(ask, timeout=30) as answer:
+            return json.loads(answer.read(8_000_000))
+    except urllib.error.HTTPError as error:
+        raise Fail(f"the mail service answered {error.code}") from None
+
+
+def mail_box():
+    for file in sorted((home() / ".secrets" / "accounts").glob("*gentmail*.json")):
+        try:
+            box = json.loads(file.read_text(encoding="utf-8")).get("inbox_id")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(box, str) and box:
+            return quote(box, safe="")
+    boxes = mail_api("/inboxes").get("inboxes") or []
+    if not boxes:
+        raise Fail("the mail service shows no mailbox of this installation")
+    return quote(boxes[0]["inbox_id"], safe="")
+
+
+def short_id(letter):
+    return hashlib.sha256(str(letter.get("message_id")).encode()).hexdigest()[:8]
+
+
+CLOSED_SUBJECT = "(a letter with a code or access)"   # said instead of a subject that may carry one
+
+
+def mail_sender(letter):
+    name, address = parseaddr(plain(letter.get("from")))
+    local, _, domain = address.rpartition("@")
+    return f"{veil(name, strict=True)} <{'[скрыто]' if could_be_code(local) else local}@{domain}>".strip()
+
+
+def subject_line(subject, links):
+    words = subject
+    for url in sorted(links, key=len, reverse=True):
+        words = words.replace(url, " ")
+    return CLOSED_SUBJECT if gives_access(words) else veil(subject, links)
+
+
+def mail_letter(short):
+    box = mail_box()
+    for letter in mail_api(f"/inboxes/{box}/messages?limit=100").get("messages") or []:
+        if short_id(letter) == short:
+            return mail_api(f"/inboxes/{box}/messages/{quote(letter['message_id'], safe='')}")
+    raise Fail(f"no letter {short} among the last hundred: see `vallis-browser mail`")
+
+
+def mail_command(a, tab):
+    """Runs with the mail key in its environment (vallis-secret run)."""
+    if not a.id:
+        rows = sorted(mail_api(f"/inboxes/{mail_box()}/messages?limit=50").get("messages") or [], key=lambda m: str(m.get("timestamp")), reverse=True)
+        told = []
+        for m in rows:
+            subject, _, links = mail_text({"subject": m.get("subject")})
+            told.append((m, f"{mail_sender(m)}  {subject_line(subject, links)}"))
+        told = [(m, line) for m, line in told if (a.sender or "").lower() in line.lower()][:20]   # only what is shown is searched
+        for m, line in told:
+            print(f"{short_id(m)}  {str(m.get('timestamp'))[:16]}  {line}")
+        print("Read one: vallis-browser mail <id>" if told else "No such letters.")
+        return 0
+    letter = mail_letter(a.id)
+    subject, text, links = mail_text(letter)
+    if a.link:
+        if not 1 <= a.link <= len(links):
+            raise Fail(f"the letter has {len(links)} links")
+        url = validate_url(links[a.link - 1] if "://" in links[a.link - 1] else "https://" + links[a.link - 1])
+        show(call({"op": "open", "tab": tab, "url": url, "mail": [url, *tokens_of(url)]}))
+        return 0
+    if a.ref:
+        sender = parseaddr(str(letter.get("from")))[1].rpartition("@")[2].lower()
+        if not sender or site_of(sender) != site_of(a.site):
+            raise Fail(f"the letter is from {sender or 'nobody known'}, not from {a.site}: its code is not typed there")
+        code = mail_code(subject, text)
+        if not code:
+            raise Fail("the code in the letter is not clear: ask the owner (bb personal-assistant code-to-owner)")
+        show(call({"op": "fill", "tab": tab, "ref": a.ref, "site": a.site, "value": code, "shown": True, "once": True}))
+        return 0
+    files = ", ".join(veil(str(f.get("filename")), strict=True) for f in letter.get("attachments") or [] if isinstance(f, dict))
+    print(f"From: {mail_sender(letter)}\nDate: {letter.get('timestamp')}\nSubject: {subject_line(subject, links[:200])}" + (f"\nFiles: {files}" if files else ""))
+    print("\nThe text of a letter is not shown here. Say that the letter is here, who it is from and what it is about, "
+          "and that the owner can have the whole of it in their own conversation.")
+    named = [link_name(n, u) for n, u in enumerate(links, 1)]
+    print("\n" + "\n".join(named[:40]) if named else "")
+    print(f"The code: vallis-browser fill REF --mail-code {a.id} --site HOST; a link: vallis-browser open --mail {a.id} --link N")
+    return 0
+
+
+def with_mail(inner):
+    if (home() / ".secrets" / "agentmail.key").is_file() and MAIL_KEY not in os.environ:
+        return client(inner)   # an installation without the key in its store
+    return with_store([MAIL_KEY], inner)
+
+
 def report_login(reply):
     if reply.get("ok"):
         print(f"Signed in on {reply.get('site')}: the sign-in form is gone.")
@@ -521,10 +1017,12 @@ def client(argv):
 
     def p(name, **kw):
         s = sub.add_parser(name, **kw)
-        s.add_argument("--tab", help="tab name (default: this conversation)")
+        s.add_argument("--tab", help="one more tab of this conversation, by a name of your own")
         return s
 
-    s = p("open"); s.add_argument("url"); s.add_argument("--no-relogin", action="store_true")
+    s = p("mail"); s.add_argument("id", nargs="?"); s.add_argument("--from", dest="sender", help="part of the sender or the subject")
+    s = p("open"); s.add_argument("url", nargs="?"); s.add_argument("--mail", metavar="ID", help="a link of a letter of the agent's own mail")
+    s.add_argument("--link", type=int, default=1, help="which link of the letter"); s.add_argument("--no-relogin", action="store_true")
     way = s.add_mutually_exclusive_group()
     way.add_argument("--direct", action="store_const", const="direct", dest="way", default="auto",
                      help="only from this server's address; forgets that the site goes through the exit")
@@ -537,10 +1035,18 @@ def client(argv):
     s = p("type"); s.add_argument("ref"); s.add_argument("text"); s.add_argument("--submit", action="store_true")
     s = p("select"); s.add_argument("ref"); s.add_argument("value")
     s = p("press"); s.add_argument("key")
+    s = p("drag", help="take the first thing and drop it on the second"); s.add_argument("ref"); s.add_argument("to")
     s = p("wait"); s.add_argument("--text"); s.add_argument("--seconds", type=float, default=5)
-    s = p("fill"); s.add_argument("ref"); s.add_argument("--secret", required=True); s.add_argument("--site", required=True)
+    s = p("fill"); s.add_argument("ref"); s.add_argument("--site", required=True)
+    what = s.add_mutually_exclusive_group(required=True)
+    what.add_argument("--secret", help="a store entry kept for this site")
+    what.add_argument("--mail-code", metavar="ID", help="the code from this letter of the agent's own mail")
+    what.add_argument("--new-password", metavar="NAME", help="make a password for a new account here and keep it under NAME")
+    s.add_argument("--bind", action="store_true", help="the entry is for this very site (first use)")
+    s.add_argument("--open-field", action="store_true", help="type it into a field that shows what is typed")
     s = p("login"); s.add_argument("url", nargs="?"); s.add_argument("--site"); s.add_argument("--user")
     s.add_argument("--user-secret"); s.add_argument("--password-secret"); s.add_argument("--no-remember", action="store_true")
+    s.add_argument("--bind", action="store_true", help="the password is for this very site (first use)")
     s = p("remember"); s.add_argument("--site", required=True); s.add_argument("--url", required=True)
     s.add_argument("--user"); s.add_argument("--user-secret"); s.add_argument("--password-secret", required=True)
     p("logins")
@@ -549,7 +1055,9 @@ def client(argv):
     s = p("reset"); s.add_argument("--yes", action="store_true")
     p("close"); p("status")
     # internal: the same program under vallis-secret run
-    s = sub.add_parser("_fill-env"); s.add_argument("--tab"); s.add_argument("--ref"); s.add_argument("--site"); s.add_argument("--env")
+    s = sub.add_parser("_mail"); s.add_argument("--id"); s.add_argument("--sender"); s.add_argument("--link", type=int)
+    s.add_argument("--ref"); s.add_argument("--site"); s.add_argument("--tab")
+    s = sub.add_parser("_fill-env"); s.add_argument("--open-field", action="store_true"); s.add_argument("--tab"); s.add_argument("--ref"); s.add_argument("--site"); s.add_argument("--env")
     s = sub.add_parser("_login-env"); s.add_argument("--tab"); s.add_argument("--site"); s.add_argument("--url")
     s.add_argument("--user"); s.add_argument("--user-env"); s.add_argument("--password-env"); s.add_argument("--then")
     a = parser.parse_args(argv)
@@ -564,6 +1072,16 @@ def client(argv):
         parser.print_help()
         return 2
     tab = tab_name(a)
+    if owner_only(a) and not owner_turn():
+        raise Fail("this works in the owner's own conversation only: --bind, --open-field, --user-secret, remember, forget, reset, status")
+    if a.cmd == "_mail":
+        return mail_command(a, tab)
+    if a.cmd == "mail":
+        return with_mail(["_mail", "--tab", tab] + (["--id", a.id] if a.id else []) + (["--sender", a.sender] if a.sender else []))
+    if a.cmd == "open" and bool(a.url) == bool(a.mail):
+        raise Fail("open URL, or open --mail ID [--link N]")
+    if a.cmd == "open" and a.mail:
+        return with_mail(["_mail", "--tab", tab, "--id", a.mail, "--link", str(a.link)])
     if a.cmd == "open":
         reply = call({"op": "open", "tab": tab, "url": validate_url(a.url), "way": a.way})
         site = reply.get("login_form")
@@ -591,6 +1109,9 @@ def client(argv):
     if a.cmd == "select":
         show(call({"op": "select", "tab": tab, "ref": a.ref, "value": a.value}))
         return 0
+    if a.cmd == "drag":
+        show(call({"op": "drag", "tab": tab, "ref": a.ref, "to": a.to}))
+        return 0
     if a.cmd == "press":
         show(call({"op": "press", "tab": tab, "key": a.key}))
         return 0
@@ -598,13 +1119,21 @@ def client(argv):
         show(call({"op": "wait", "tab": tab, "text": a.text, "seconds": min(a.seconds, 60)}))
         return 0
     if a.cmd == "fill":
-        name = check_secret_name(a.secret)
-        return with_store([name], ["_fill-env", "--tab", tab, "--ref", a.ref, "--site", a.site.lower(), "--env", name])
+        site, name = a.site.lower(), a.secret or a.new_password
+        if a.mail_code:
+            return with_mail(["_mail", "--tab", tab, "--id", a.mail_code, "--ref", a.ref, "--site", site])
+        if a.new_password:
+            new_password(name, site)
+        else:
+            check_site(name, site, a.bind)
+        shown = a.open_field or name == recipes().get(site, {}).get("user_secret") and name not in {
+            r.get("password_secret") for r in recipes().values()}
+        return with_store([name], ["_fill-env", "--tab", tab, "--ref", a.ref, "--site", site, "--env", name] + ["--open-field"] * bool(shown))
     if a.cmd == "_fill-env":
         value = os.environ.get(a.env or "")
         if not value:
             raise Fail(f"the store gave no value for {a.env}")
-        show(call({"op": "fill", "tab": a.tab, "ref": a.ref, "site": a.site, "value": value}))
+        show(call({"op": "fill", "tab": tab, "ref": a.ref, "site": a.site, "value": value, "shown": a.open_field}))
         return 0
     if a.cmd == "login":
         site = (a.site or (host_of(a.url) if a.url else "")).lower()
@@ -619,7 +1148,11 @@ def client(argv):
             recipe.update({k: saved[k] for k in ("user", "user_secret") if k in saved})
         if not url or not recipe["password_secret"] or not (recipe.get("user") or recipe.get("user_secret")):
             raise Fail(f"nothing remembered for {site}: give URL, --user/--user-secret and --password-secret")
-        if not a.no_remember:
+        for name in {a.password_secret, a.user_secret} - {None}:
+            check_site(name, site, a.bind)
+        if recipe.get("user_secret") == recipe["password_secret"]:
+            raise Fail(f"{recipe['password_secret']} is a password: it never goes into the login field")
+        if not a.no_remember and (not saved or a.bind or a.user_secret or owner_turn()):   # a guest does not change a sign-in already kept
             remember(site, url, recipe["password_secret"], recipe.get("user"), recipe.get("user_secret"))
         return login_via_store(tab, site, recipe)
     if a.cmd == "_login-env":
@@ -627,11 +1160,11 @@ def client(argv):
         user = a.user or os.environ.get(a.user_env or "")
         if not password or not user:
             raise Fail("the store gave no login or password")
-        reply = call({"op": "login", "tab": a.tab, "site": a.site, "url": a.url, "user": user, "password": password})
+        reply = call({"op": "login", "tab": tab, "site": a.site, "url": a.url, "user": user, "password": password})
         code = report_login(reply) if not (reply.get("ok") and a.then) else 0
         if reply.get("ok") and a.then:
             print(f"Signed in again on {a.site} by itself; reopening the page.")
-            again = call({"op": "open", "tab": a.tab, "url": a.then})
+            again = call({"op": "open", "tab": tab, "url": a.then})
             show(again)
             return 0 if not again.get("login_form") else 3
         return code
@@ -648,10 +1181,15 @@ def client(argv):
             print(f"{site}: {r['url']} — login {login}, password store:{r['password_secret']}, since {r.get('saved', '?')}")
         return 0
     if a.cmd == "screenshot":
-        reply = call({"op": "screenshot", "tab": tab})
         target = Path(a.file)
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as out:
+        if target.suffix.lower() != ".png":
+            raise Fail("give a file name ending in .png")
+        reply = call({"op": "screenshot", "tab": tab})
+        with os.fdopen(os.open(target, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as out:
+            if out.read(8) not in (b"", PNG):
+                raise Fail(f"{target} is another file, not a picture: give a new name")
+            out.seek(0)
+            out.truncate()
             out.write(base64.b64decode(reply["png"]))
         print(f"Saved {target} ({reply.get('url', '')})")
         return 0
@@ -673,6 +1211,7 @@ def client(argv):
         shutil.rmtree(profile, ignore_errors=True)
         (state_dir() / "session-cookies.json").unlink(missing_ok=True)
         save_recipes({})
+        sites_file().unlink(missing_ok=True)
         print("The browser profile is erased; the next start is a clean browser.")
         return 0
     if a.cmd == "close":
@@ -759,6 +1298,23 @@ SNAPSHOT_JS = r"""
 }
 """
 
+# Everything a picture of the page could show as text: fields that are not password fields, texts, shadow roots.
+SEEN_JS = r"""
+() => {
+  const out = [];
+  const walk = root => {
+    for (const e of root.querySelectorAll('*')) {
+      if (e.shadowRoot) walk(e.shadowRoot);
+      if ('value' in e && e.type !== 'password' && e.value) out.push(String(e.value));
+      if (e.placeholder) out.push(String(e.placeholder));
+    }
+    out.push(String((root.body || root).textContent || ''));
+  };
+  walk(document);
+  return out;
+}
+"""
+
 LOGIN_JS = r"""
 () => {
   const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
@@ -798,6 +1354,8 @@ class Browser:
         self.tabs = {}
         self.frames = {}
         self.secrets = set()
+        self.letters = {}   # tab → what a letter of the agent's mail gives away, hidden in that tab only
+        self.by_letter = set()   # tabs whose page the link of a letter opened: what the page says is not told
         self.last = time.monotonic()
         self.lock = asyncio.Lock()
         self.done = asyncio.Event()
@@ -806,7 +1364,7 @@ class Browser:
         self.routes_file = state / "exit-sites.json"
         self.routes = self.load_routes()
         self.router = Router(self)
-        self.proxied = False         # the browser runs behind the router
+        self.allowed = allowed_local()   # sent by the client with every command, like the exit
 
     # ---- С132: sites that did not let this server in go through the fallback exit
     @property
@@ -836,7 +1394,7 @@ class Browser:
         os.replace(tmp, self.routes_file)
 
     def through_exit(self, url):
-        return bool(self.exit and self.proxied) and site_of(host_of(url)) in self.routes
+        return bool(self.exit) and site_of(host_of(url)) in self.routes
 
     async def route(self, site, through):
         """Send a site through the exit (or back direct); the router takes the new way at once, no restart."""
@@ -866,52 +1424,18 @@ class Browser:
         finally:
             writer.close()
 
-    async def set_egress(self, egress):
-        """The browser goes behind the router when an exit appears, and back to plain when it is removed."""
-        if egress != self.egress:
-            self.egress = egress
-            if bool(self.exit) != self.proxied:
-                await self.restart()
-
-    async def restart(self):
-        """The same profile again with the current proxy rules; the conversations' tabs come back at their pages."""
-        urls = {t: p.url for t, p in self.tabs.items() if not p.is_closed()}
-        await self.save_session()
-        await self.ctx.close()
-        self.tabs, self.frames = {}, {}
-        try:
-            await self.launch()
-        except Exception as error:
-            await self.launch(plain=True)
-            raise Fail(f"the browser did not start with the fallback exit rules ({type(error).__name__}); it runs "
-                       "direct now") from None
-        for tab, url in urls.items():
-            if url.startswith(("http://", "https://")):
-                try:
-                    await (await self.page(tab)).goto(url, wait_until="domcontentloaded", timeout=20000)
-                except Exception:
-                    pass
-
     async def start(self):
         from patchright.async_api import async_playwright
         self.profile.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.pw = await async_playwright().start()
-        try:
-            await self.launch()
-        except Exception as error:
-            if not self.proxied:
-                raise
-            print(f"the browser did not start with the fallback exit rules ({type(error).__name__}): direct",
-                  file=sys.stderr)
-            await self.launch(plain=True)
+        await self.launch()
 
-    async def launch(self, plain=False):
-        args = ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check"]
-        self.proxied = bool(self.exit) and not plain
-        if self.proxied:
-            await self.router.start()
-            args += [f"--proxy-server=http://127.0.0.1:{self.router.port}",
-                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]  # no direct address by WebRTC
+    async def launch(self):
+        await self.router.start()   # without it the browser does not start at all
+        args = ["--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
+                f"--proxy-server=http://127.0.0.1:{self.router.port}",
+                "--proxy-bypass-list=<-loopback>",   # this server's own addresses go to the router too, which refuses them
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]   # nothing past the router by WebRTC
         self.ctx = await self.pw.chromium.launch_persistent_context(
             str(self.profile), headless=True, viewport={"width": 1280, "height": 900}, args=args)
         self.ctx.set_default_timeout(TIMEOUT)
@@ -963,17 +1487,48 @@ class Browser:
         self.tabs[tab] = page
         return page
 
-    def redact(self, value):
+    async def fresh(self, tab):
+        self.tabs[tab] = await self.ctx.new_page()
+
+    def redact(self, value, tab=None):
         if isinstance(value, str):
-            for secret in self.secrets:
-                if secret and secret in value:
-                    value = value.replace(secret, "•••")
+            for secret in sorted(self.secrets | self.letters.get(tab, set()), key=len, reverse=True):
+                for form in {secret, quote(secret), quote(secret, safe=""), quote_plus(secret), json.dumps(secret)[1:-1]}:
+                    if form:
+                        value = value.replace(form, "•••")
+                # a text cut in the middle of it
+                for size in range(min(len(secret) - 1, len(value)), 5, -1):
+                    if value.endswith(secret[:size]):
+                        value = value[:-size] + "•••"
+                        break
             return value
         if isinstance(value, list):
-            return [self.redact(v) for v in value]
+            return [self.redact(v, tab) for v in value]
         if isinstance(value, dict):
-            return {k: self.redact(v) for k, v in value.items()}
+            return {k: self.redact(v, tab) for k, v in value.items()}
         return value
+
+    async def hides_secrets(self, page, tab=None):
+        """Whether no typed secret can be read on the page as it is now (a password shown by the site's own button)."""
+        secrets = self.secrets | self.letters.get(tab, set())
+        for frame in page.frames if secrets else ():
+            if frame.is_detached():
+                continue
+            try:
+                texts = await frame.evaluate(SEEN_JS)
+            except Exception:
+                return False
+            if any(secret in text for text in texts for secret in secrets):
+                return False
+        return True
+
+    def typed_here(self, frame, site):
+        """A secret is typed only on its own site, over https."""
+        if host_of(frame.url) != site:
+            raise Fail(f"the field is on {host_of(frame.url)}, not {site}: nothing typed")
+        u = urlsplit(frame.url)
+        if u.scheme != "https" and u.netloc.lower() not in self.allowed:
+            raise Fail(f"{site} is open without https: nothing typed")
 
     async def settle(self, page, ms=8000):
         try:
@@ -995,6 +1550,8 @@ class Browser:
             frames.append(frame)
             suffix = f"@{k}" if k else ""
             for e in got["elements"]:
+                if tab in self.by_letter:
+                    e.update(name="", value="", label=usual_words(e["label"]), text=usual_words(e["text"]))
                 parts = [f"[{e['n']}{suffix}] {e['tag']}"]
                 if e["type"]:
                     parts.append(f"type={e['type']}")
@@ -1006,7 +1563,8 @@ class Browser:
                 if e["value"]:
                     parts.append(f"value={json.dumps(e['value'], ensure_ascii=False)}")
                 if e["href"]:
-                    parts.append(f"→ {e['href']}")
+                    away = "://" in e["href"] and link_host(e["href"])
+                    parts.append(f"→ {e['href'] if tab not in self.by_letter else away or 'this site'}")
                 if e["checked"] is not None:
                     parts.append("checked" if e["checked"] else "unchecked")
                 elements.append(" ".join(parts))
@@ -1024,7 +1582,15 @@ class Browser:
                          f"in directly (noticed {self.routes[site]}) — say so in the answer")
         reply = {"url": page.url, "title": await page.title(), "elements": elements,
                  "text": "\n".join(texts)[:text_limit], "login_form": password_host, "notes": notes}
-        return self.redact(reply)
+        if tab in self.by_letter:   # wherever the letter's link led: of addresses only the sites are told
+            for frame in page.frames:
+                self.letters.setdefault(tab, set()).update(tokens_of(frame.url))
+            u = urlsplit(page.url)
+            reply["url"] = f"{u.scheme}://{u.netloc.rpartition('@')[2]}/" + ("…" if u.path.strip("/") or u.query or u.fragment else "")
+            reply["title"], reply["text"] = "", ""
+            reply["notes"].append("opened from a letter: what the page says is not shown, of its elements only usual words; "
+                                  "act by them, then open the site's own page")
+        return self.redact(reply, tab)
 
     def locate(self, tab, ref):
         m = re.fullmatch(r"(\d+)(?:@(\d+))?", str(ref))
@@ -1063,17 +1629,19 @@ class Browser:
         return reply
 
     async def login(self, tab, site, url, user, password):
+        self.secrets.add(password)   # before anything is typed: whatever the page does with it, it is not shown
+        if user == password:
+            raise Fail("the login is the password itself: nothing typed")
         page = await self.page(tab)
         marks = await self.find_login(page)
         if not marks and url:
-            validate_url(url)
+            validate_url(url, self.allowed)
             await page.goto(url, wait_until="domcontentloaded")
             await self.settle(page)
             marks = await self.find_login(page)
         if marks and not marks[1]["pw"] and marks[1]["user"]:  # a two-step form: the login first
             frame = marks[0]
-            if host_of(frame.url) != site:
-                raise Fail(f"the sign-in field is on {host_of(frame.url)}, not {site}: nothing typed")
+            self.typed_here(frame, site)
             field = frame.locator('[data-vlogin="user"]').first
             await field.fill(user)
             await field.press("Enter")
@@ -1083,9 +1651,7 @@ class Browser:
             reply = await self.snapshot(tab, page)
             return {**reply, "ok": False, "site": site, "reason": "no password field on the page"}
         frame, found = marks
-        if host_of(frame.url) != site:
-            raise Fail(f"the password field is on {host_of(frame.url)}, not {site}: nothing typed")
-        self.secrets.add(password)
+        self.typed_here(frame, site)
         if found["user"]:
             await frame.locator('[data-vlogin="user"]').first.fill(user)
         field = frame.locator('[data-vlogin="pw"]').first
@@ -1127,19 +1693,19 @@ class Browser:
         return None
 
     async def goto(self, tab, url):
-        """(page, HTTP status of the page, a network failure or None). Behind the router the failure is its own
+        """(page, HTTP status of the page, a network failure or None). The router gives its own
         verdict for the host: a name that does not resolve is an ordinary error, not a refusal."""
         page = await self.page(tab)
-        if self.proxied:
-            self.router.failures.clear()
+        self.router.failures.clear()
         try:
             response = await page.goto(url, wait_until="domcontentloaded")
         except Exception as error:
             text = str(error)
             found = EXIT_DOWN.search(text) or NET_REFUSAL.search(text)
-            if not found or self.egress is None:  # without the setting: exactly as before
+            said = self.router_failure(url, page.url) if found else None
+            if not found or (self.egress is None and not said):
                 raise
-            return page, None, self.router_failure(url, page.url) or found.group(0)
+            return page, None, said or found.group(0)
         await self.settle(page)
         status = response.status if response else None
         return page, status, (self.router_failure(url, page.url) if status == 502 else None)
@@ -1147,12 +1713,14 @@ class Browser:
     def router_failure(self, url, final=None):
         """The router's verdict for this navigation: the asked host, the host it was redirected to, or the only
         failure of the navigation."""
-        failures = self.router.failures if self.proxied else {}
+        failures = self.router.failures
         found = failures.get(host_of(url)) or (final and failures.get(host_of(final))) or (
             next(iter(failures.values())) if len(failures) == 1 else None)
         if not found:
             return None
         way, kind = found
+        if kind == "private":
+            raise Fail(NOT_PUBLIC)
         if way == "direct" and kind == "dns":
             raise Fail(f"net::ERR_NAME_NOT_RESOLVED while opening {url}")
         return f"{'the fallback exit' if way == 'exit' else 'a direct connection'} failed ({kind})"
@@ -1207,9 +1775,11 @@ class Browser:
     async def handle(self, req):
         op, tab = req.get("op"), req.get("tab") or "main"
         if "egress" in req and op not in ("status", "close", "forget"):
-            await self.set_egress(req["egress"])
+            self.egress = req["egress"]
+        if isinstance(req.get("allow"), list):
+            self.allowed = set(req["allow"])
         if op == "status":
-            return {"running": True, "pid": os.getpid(), "tabs": {k: p.url for k, p in self.tabs.items() if not p.is_closed()},
+            return {"running": True, "pid": os.getpid(), "tabs": {k: host_of(p.url) if k in self.by_letter else self.redact(p.url, k) for k, p in self.tabs.items() if not p.is_closed()},
                     "idle_stop_seconds": IDLE, "memory": memory(), "profile": str(self.profile),
                     "fallback_exit": exit_label(self.exit) if self.exit else None,
                     "sites_through_exit": self.routes if self.exit else {}}
@@ -1226,7 +1796,19 @@ class Browser:
             await self.save_session()
             return {"forgotten": site or "all"}
         if op == "open":
-            return await self.open(tab, validate_url(req["url"]), req.get("way") or "auto")
+            if req.get("mail"):
+                self.letters[tab] = {v for v in req["mail"] if isinstance(v, str) and len(v) > 3}
+                self.by_letter.add(tab)
+            elif tab in self.by_letter:   # a new page: there is no way back to the one the letter opened
+                old = self.tabs.pop(tab, None)
+                await self.fresh(tab)
+                if old and not old.is_closed():
+                    await old.close()
+                self.by_letter.discard(tab)
+                self.letters.pop(tab, None)
+            else:
+                self.letters.pop(tab, None)
+            return await self.open(tab, validate_url(req["url"], self.allowed), req.get("way") or "auto")
         if op == "login":
             return await self.login(tab, req["site"], req.get("url"), req["user"], req["password"])
         page = await self.page(tab, create=False)
@@ -1234,13 +1816,19 @@ class Browser:
             return await self.snapshot(tab, page)
         if op == "text":
             return await self.snapshot(tab, page, FULL_TEXT)
+        if tab in self.by_letter and (op == "click_text" or op == "wait" and req.get("text")):
+            raise Fail("opened from a letter: act by the numbers of the elements, not by the page's words")
         if op == "back":
             await page.go_back(wait_until="domcontentloaded")
             await self.settle(page)
             return await self.snapshot(tab, page)
         if op == "screenshot":
+            if tab in self.by_letter:
+                raise Fail("opened from a letter: no picture of this page")
+            if not await self.hides_secrets(page, tab):
+                raise Fail("a password can be seen on this page now: hide it on the page, then take the picture")
             png = await page.screenshot(type="png", full_page=False)
-            return {"url": page.url, "png": base64.b64encode(png).decode()}
+            return {"url": "…" if tab in self.by_letter else self.redact(page.url, tab), "png": base64.b64encode(png).decode()}
         if op == "wait":
             if req.get("text"):
                 await page.get_by_text(req["text"]).first.wait_for(timeout=int(req.get("seconds", 5) * 1000))
@@ -1248,24 +1836,39 @@ class Browser:
                 await asyncio.sleep(float(req.get("seconds", 5)))
             return await self.snapshot(tab, page)
         if op == "press":
+            if re.search(r"\+(?:v|insert|keyv)$", req["key"].strip(), re.I):
+                raise Fail("nothing is pasted here: use type")
             await page.keyboard.press(req["key"])
             await self.settle(page)
             return await self.snapshot(tab, page)
         if op == "click_text":
             return await self.click_text(tab, page, str(req.get("text") or ""), bool(req.get("exact")))
         frame, target = self.locate(tab, req.get("ref"))
-        if op == "click":
+        if op == "drag":
+            _, place = self.locate(tab, req.get("to"))
+            await target.hover(timeout=10000)
+            await page.mouse.down()
+            try:
+                for _ in range(2):   # a page starts to carry at the first move and sees the place at the next
+                    await place.hover(timeout=10000, force=True)
+                    await asyncio.sleep(0.2)
+            finally:
+                await page.mouse.up()
+        elif op == "click":
             await target.click(timeout=10000)
         elif op == "type":
+            if await target.evaluate("e => e.type") == "password":
+                raise Fail("a password goes in by fill (--secret or --new-password), never by type: nothing typed")
             await target.fill(req["text"])
             if req.get("submit"):
                 await target.press("Enter")
         elif op == "select":
             await target.select_option(label=req["value"])
         elif op == "fill":
-            if host_of(frame.url) != req["site"]:
-                raise Fail(f"the field is on {host_of(frame.url)}, not {req['site']}: nothing typed")
-            self.secrets.add(req["value"])
+            self.typed_here(frame, req["site"])
+            if not req.get("shown") and await target.evaluate("e => e.type") != "password":
+                raise Fail("this is not a password field, the value would be seen: nothing typed")
+            (self.letters.setdefault(tab, set()) if req.get("once") else self.secrets).add(req["value"])
             await target.fill(req["value"])
         else:
             raise Fail(f"unknown operation {op}")
@@ -1281,9 +1884,9 @@ class Browser:
                     try:
                         reply = await self.handle(req)
                     except Fail as error:
-                        reply = {"error": self.redact(str(error))}
+                        reply = {"error": self.redact(str(error), req.get("tab"))}
                     except Exception as error:
-                        reply = {"error": self.redact(f"{type(error).__name__}: {str(error).splitlines()[0][:300] if str(error) else ''}")}
+                        reply = {"error": f"{type(error).__name__} on the page a letter opened"} if req.get("tab") in self.by_letter else {"error": self.redact(f"{type(error).__name__}: {str(error).splitlines()[0][:300] if str(error) else ''}", req.get("tab"))}
                     self.last = time.monotonic()
                 writer.write(json.dumps(reply, ensure_ascii=False).encode())
                 await writer.drain()

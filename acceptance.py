@@ -10,10 +10,14 @@ a mention in a test group) come in the next version.
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import codex_requirements
 import organization
 
 OK, FAIL, OWNER, UNCHECKED = "прошло", "не прошло", "решение владельца", "не проверено"
@@ -24,6 +28,118 @@ PRINTS = Path("/var/lib/vallis-agents/login-prints")
 
 def _row(check, state, text, action=""):
     return {"id": check, "state": state, "text": text, "action": action}
+
+
+GUARD = Path(__file__).resolve().parent / "hooks" / "guest-thread-guard.py"
+
+
+def package_guard():
+    """The guard of this release: it says who is a guest; the installed copy is compared with it."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_guest_guard", GUARD)
+    guard = importlib.util.module_from_spec(spec)
+    quiet, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(guard)
+    finally:
+        sys.dont_write_bytecode = quiet
+    return guard
+
+
+def guest_folders(root, data_dir):
+    """The project folder and the folders of conversations with guests: their own folders, code worktrees. Archived ones
+    too while the folder stands: the bridge brings such a conversation back with the next message."""
+    import sqlite3
+    guard = package_guard()
+    bb = sqlite3.connect(f"file:{data_dir}/bb.db?mode=ro", uri=True)
+    try:
+        rows = bb.execute("select t.id, e.path from threads t join environments e on e.id = t.environment_id "
+                          "where e.path is not null order by t.archived_at is not null").fetchall()
+    finally:
+        bb.close()
+    folders = {str(root)}
+    for thread, folder in rows:
+        if folder not in folders and os.path.isdir(folder) and guard.guest_thread(thread, str(data_dir)):
+            folders.add(folder)
+    return [str(root), *sorted(folders - {str(root)})]
+
+
+def claude_to_guard(root, folders, home):
+    """The folders where the guard is still to be put into Claude Code's settings: the folder's or the account's."""
+    own, known = f"python3 {root / '.bb' / 'hooks' / GUARD.name}", {}
+
+    def ours(command):
+        """This project's guard, or the same guard of another project folder of the account."""
+        if command not in known:
+            path = Path(str(command).removeprefix("python3 "))
+            known[command] = command == own or (
+                str(path).endswith("/.bb/hooks/" + GUARD.name) and path.is_file() and path.read_bytes() == GUARD.read_bytes()
+                and read(path.with_suffix(".json")).get("dataDir", "") == read((root / ".bb/hooks" / GUARD.name).with_suffix(".json")).get("dataDir"))
+        return known[command]
+
+    def read(path):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def entry(data):
+        return any(group.get("matcher", "*") in ("*", "") and any(ours(h.get("command")) for h in group.get("hooks", []))
+                   for group in data.get("hooks", {}).get("PreToolUse", []))
+
+    account, bad = read(home / ".claude" / "settings.json"), []
+    for folder in folders:
+        layers = [account, *(read(Path(folder) / ".claude" / name) for name in ("settings.json", "settings.local.json"))]
+        if any(data.get("disableAllHooks") for data in layers) or not any(entry(data) for data in layers):
+            bad.append(folder)
+    return bad
+
+
+def check_guest_guard(root, data_dir, home, run=subprocess.run):
+    """The guard of this release is in place and allowed for every conversation with guests: Claude Code and Codex."""
+    def failed(text, action="setup.py guest-guard --workspace <папка проекта>; для разговоров в других папках ещё --account"):
+        return _row("guest_guard", FAIL, text, action)
+
+    installed = root / ".bb" / "hooks" / GUARD.name
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    try:
+        if not installed.is_file():
+            return failed("защиты гостевых разговоров нет")
+        if os.stat(data_dir).st_uid != os.getuid():
+            return failed("защита гостевых разговоров не проверена: приёмка запущена не от учётки агента",
+                          "запустить приёмку под учёткой агента")
+        if installed.read_bytes() != GUARD.read_bytes():
+            return failed("файл защиты гостевых разговоров не совпадает с этим выпуском")
+        folders = guest_folders(root, data_dir)
+        bad = claude_to_guard(root, folders, home)
+        if bad:
+            return failed("защиту гостевых разговоров надо поставить для Claude Code, папки: " + ", ".join(bad)[:400])
+        codex = shutil.which("codex")
+        if not codex and (codex_home / "config.toml").exists():
+            return failed(f"защита гостевых разговоров не проверена в Codex: программы нет в PATH, а настройки есть ({codex_home})",
+                          "запустить приёмку с PATH агента")
+        if codex:
+            done = run([sys.executable, str(GUARD.with_name("approve-guest-guard.py")), "--check", *folders],
+                       capture_output=True, text=True, timeout=120)
+            if done.returncode:
+                said = (done.stderr or done.stdout or "").strip().splitlines()[-1:] or ["причина не названа"]
+                return failed(f"защиту гостевых разговоров надо разрешить в Codex ({codex_home}): {said[0][:400]}")
+    except Exception as error:  # an unreadable base or a changed one: no guess that all is well
+        return failed(f"не удалось проверить защиту гостевых разговоров ({type(error).__name__})", "проверить вручную")
+    where = f"Claude Code и Codex ({codex_home})" if codex else "Claude Code, Codex не установлен"
+    return _row("guest_guard", OK, f"защита гостевых разговоров стоит и разрешена: {where}, папок {len(folders)}")
+
+
+def check_codex_hooks(home, path=None):
+    """The server keeps Codex hooks on for every account; the administrator's file, put by `setup.py server-modules`."""
+    if not shutil.which("codex") and not (Path(os.environ.get("CODEX_HOME") or home / ".codex") / "config.toml").exists():
+        return None
+    state = codex_requirements.stands(path)
+    if state is True:
+        return _row("codex_hooks", OK, "хуки Codex включены для всего сервера")
+    return _row("codex_hooks", FAIL, f"хуки Codex не закреплены на сервере: {state}",
+                "администратору сервера: sudo python3 setup.py server-modules --account <учётка>")
 
 
 def bridge_values(bb):
@@ -82,7 +198,7 @@ def check_org_copy(clone, run=subprocess.run):
         behind = counts[1] if len(counts) == 2 else "?"
         more = "; в копии есть свои незакоммиченные правки — сначала их сохранить" if dirty else ""
         return _row("org_copy", FAIL, f"копия описания организации отстала на {behind} коммит(ов){more}",
-                    "подтянуть копию (git pull --ff-only в папке организации)")
+                    "обновить копию: rules-update run, а если обновление правил не включено — запустить установку ещё раз")
     return _row("org_copy", OK, "копия описания организации совпадает с зеркалом")
 
 
@@ -158,6 +274,37 @@ def check_idle(settings):
     if isinstance(minutes, int) and minutes > 10:
         return _row("idle", FAIL, f"простаивающие сеансы держатся {minutes} мин", "повторить установщик (ставит 10)")
     return _row("idle", OK, "простаивающие сеансы закрываются за 10 мин")
+
+
+def _daily(cron):
+    """Every day or at least every working day: «0 18 * * *», «30 9 * * 1-5»."""
+    fields = str(cron or "").upper().split()
+    if len(fields) != 5 or fields[2:4] != ["*", "*"]:
+        return False
+    days = set()
+    for part in re.sub("SUN|MON|TUE|WED|THU|FRI|SAT", lambda d: str("SUNMONTUEWEDTHUFRISAT".index(d[0]) // 3), fields[4]).split(","):
+        ends = part.split("-")
+        days |= set(range(8)) if part == "*" else set(range(int(ends[0]), int(ends[-1]) + 1)) if all(e.isdigit() for e in ends) else set()
+    return set(range(1, 6)) <= days
+
+
+def owner_thread_of(status, values):
+    """The owner's conversation as the bridge has it now (С141): `/new` moves it and leaves the plugin's setting as it was."""
+    own = next((b.get("threadId") for b in (status or {}).get("chatBindings", []) if b.get("topicId") == 0), None)
+    return own or values.get("threadId")
+
+
+def check_daily_cases(automations, values, owner_thread):
+    """С151: a daily schedule walks all the cases, and the installation works through waits whose date has passed."""
+    daily = [a for a in automations if a.get("enabled") and _daily((a.get("trigger") or {}).get("cron"))
+             and "case check --all" in str((a.get("execution") or {}).get("prompt"))
+             and (not owner_thread or (a.get("execution") or {}).get("targetThreadId") == owner_thread)]
+    if not daily:
+        return _row("daily_cases", FAIL, "нет включённой ежедневной сверки всех дел",
+                    "в разговоре владельца поставить ежедневное расписание, в задании — case check --all")
+    if not values.get("overdueWaits"):
+        return _row("daily_cases", OWNER, "ежедневная сверка дел включена; просроченные ожидания она только перечисляет (настройка overdueWaits выключена)")
+    return _row("daily_cases", OK, "ежедневная сверка дел включена, просроченные ожидания разбираются")
 
 
 def check_configured(plugin_list_text):
@@ -317,6 +464,16 @@ def render(rows):
     return "\n".join(lines)
 
 
+def daily_cases_row(bb, project_id, status):
+    try:
+        found = bb("automation", "list", "--project", project_id) if project_id else []
+        values = (bb("plugin", "config", "personal-assistant") or {}).get("values", {})
+        return check_daily_cases(found if isinstance(found, list) else found.get("automations", []), values, owner_thread_of(status, values))
+    except Exception as error:   # the other rows must be reported all the same
+        return _row("daily_cases", FAIL, f"сверку всех дел проверить не удалось: {type(error).__name__}",
+                    "проверить, что расписания BB работают: bb automation list")
+
+
 def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=None):
     """All the checks for an installation folder (employees/<name> inside the organization's copy)."""
     clone = root.parent.parent if root.parent.name == "employees" else None
@@ -336,9 +493,12 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_files(values, machine),
         check_access(description, status.get("owner"), approved),
         check_org_copy(clone, run),
+        check_guest_guard(root, data_dir, home, run),
+        check_codex_hooks(home) if clone else None,
         check_login(login_fingerprint(home), others if others is not None else exchange_prints(root.name, login_fingerprint(home))),
         check_resources(meminfo if meminfo is not None else Path("/proc/meminfo").read_text()),
         check_idle(bb("settings", "show")),
+        daily_cases_row(bb, project.get("id"), status),
         check_configured(listing),
         check_group_rights(run, rights),
         check_bot_privacy(rights),

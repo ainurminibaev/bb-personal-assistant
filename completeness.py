@@ -18,6 +18,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import codex_requirements
 import tools
 
 PACKAGE = Path(__file__).resolve().parent
@@ -399,6 +400,17 @@ def server_modules(argv):
         raise SystemExit("Run as root: the services of the server are shared by its installations.")
     pwd.getpwnam(args.account)
     left, planned = [], 0
+    if codex_requirements.stands() is True:
+        print("codex-hooks: стоит")
+    elif args.dry_run:
+        print(f"codex-hooks: поставлю: [features] hooks = true в {codex_requirements.PATH}")
+        planned += 1
+    else:
+        try:
+            codex_requirements.put()
+            print(f"codex-hooks: поставлено ({codex_requirements.PATH})")
+        except (OSError, ValueError) as error:
+            left.append(("codex-hooks", str(error)))
     for line, stands, command, missing in server_steps(args.account, args.openai_key_from, args.telegram_app):
         if stands:
             print(f"{line}: стоит")

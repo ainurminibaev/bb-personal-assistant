@@ -44,13 +44,14 @@ Ask the person where they are (their chat or a mention in the group). Choose the
 |---|---|
 | Blocking or critical | 15–30 min |
 | Urgent, working day | 1 h |
-| Urgent, weekend | 2 h |
 | Not urgent, working day | 1 working day |
-| Not urgent, weekend | next working day |
+| Any, night or weekend | 09:00 of the next working day |
 
 Quiet hours 21:00–09:00 in the person's time zone, unless the team says otherwise. **Check quiet hours and the weekday right before sending**, not only when scheduling — the task may have outlived a night; if it is quiet now, move the reminder to the next allowed time.
 
-After three reminders without an answer, or when the deadline is about to be missed, escalate to the person who asked or to the owner: what answer is missing, from whom, by when it is needed, what can be done now. Escalate at once if the deadline is about to slip, even before three reminders.
+Record every reminder on the card, with the number of the sent message and the new date: `case set <id> --reminded <msgId> --waiting-back <ISO>` — the card counts them. «Вернусь тогда-то», a holiday or another date the person or the giver named is not a reminder: `--later <msgId> --waiting-back <ISO> --note "<who said what>"`. The answer came: `--no-waiting`. When the date has passed, a note or a next step alone («нового нет») is not accepted: take one of these steps and put your words into its `--note` (the working subthread's progress is accepted, `--next` with `--note`; the case stays on the list). A holiday known from the calendar: `--later` takes a link to it instead of a message number. Ending an overdue wait, or one after reminders or a raised question, needs a `--note` with the reason. `--waiting-back` is always a date, not «завтра». `case check --waits` prints only the overdue waits.
+
+After three reminders without an answer, or when the deadline is about to be missed, escalate to the person who asked or to the owner: what answer is missing, from whom, by when it is needed, what can be done now. Escalate at once if the deadline is about to slip, even before three reminders. Record it: `case set <id> --raised <msgId>`; the case then waits for their decision and is not raised again for a week. Their decision goes in with `--later` (ask again: a new count of reminders), `--no-waiting` or `case close`.
 
 ## Delivering the result
 
@@ -58,7 +59,7 @@ When you promised to come back with an answer later, deliver the finished result
 
 ## Closing
 
-A question, a partial answer or a sent request keep the task open. Close it only after checking the result against its condition and handing it to whoever asked (via `case deliver <id> --text "…"` when returning to a saved chat/topic) — or when they accept a partial result or cancel. Then: `case close <id> --result "<what was handed over, where>"` — it deletes the schedules and archives the status thread recorded in the card by itself, in any turn. A participant may have closed only a case they gave; when other people's words are in this turn, the command refuses and says what to do instead. A line «Не убрано» names what stayed and why (it is in the card too): close again, or ask the owner when the thing is not of this conversation. Then give the subthread the title «готово, проверено» (or «отменено») without ⏳, and mark it closed: `bb thread-cleanup task <subthread> closed` — only then may the thread cleanup archive it.
+A question, a partial answer or a sent request keep the task open. Close it only after checking the result against its condition and handing it to whoever asked (via `case deliver <id> --text "…"` when returning to a saved chat/topic) — or when they accept a partial result or cancel. Then: `case close <id> --result "<what was handed over, where>"` — it deletes the schedules and archives the status thread recorded in the card by itself, in any turn. A schedule another open case also records stays on for that case: do not delete it by hand. A participant may have closed only a case they gave; when other people's words are in this turn, the command refuses and says what to do instead. A line «Не убрано» names what stayed and why (it is in the card too): close again, or ask the owner when the thing is not of this conversation. Then give the subthread the title «готово, проверено» (or «отменено») without ⏳, and mark it closed: `bb thread-cleanup task <subthread> closed` — only then may the thread cleanup archive it.
 
 ## A new conversation
 
@@ -66,4 +67,6 @@ When this conversation is new (a restart, a switch of the model, a new thread fo
 
 ## Daily check
 
-Once a day (one recurring schedule in the owner's conversation) add to the summary one line of your spend — `bb personal-assistant usage --today` (today and the model window — the logs are read only where they grew since the last time; say plainly if the window is past 80 %), run `bb personal-assistant case check --all` and go through open task subthreads: a stale status, a passed return time without a run, a deadline at risk, a lost next step. Restore the next step, remind or escalate — without repeating what the journals show was already done.
+Once a day (one recurring schedule in the owner's conversation) add to the summary one line of your spend — `bb personal-assistant usage --today` (today and the model window — the logs are read only where they grew since the last time; say plainly if the window is past 80 %), run `bb personal-assistant case check --all` and go through open task subthreads: a stale status, a passed return time without a run, a deadline at risk, a lost next step. Restore the next step, remind or escalate — without repeating what the journals show was already done. A case in the list whose card is gone or cannot be read: name it to the owner once and leave it — do not write the card or a new case from memory; the owner decides, restore it from a backup or remove the line. The same with a torn line of the list: name it once, do not edit it.
+
+**Waits whose date has passed** come at the end of the check as one list by who gave the cases. If the list says it is only for the coordinator, write to nobody about it. Otherwise every line ends in a step today: remind the person, raise it, record the answer or close with the reason — «нового нет» is refused by the command. A task already closed in the tracker: propose to the giver to close the case, remind nobody; its status is unknown — look in the tracker first. To one giver — one message a day about all their cases: «жду … от … с …: спросить ещё, закрыть, передать?», recorded with the same number on each of them.

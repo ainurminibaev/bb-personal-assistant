@@ -1,5 +1,7 @@
 """The agent's own browser (С133): service limits, profile places, sign-ins only from the store.
-Without a browser and without network; the live check with a browser runs on the test stand (VALLIS_BROWSER_LIVE=1)."""
+Without a browser and without network; the live check with a browser runs on the test stand."""
+import asyncio
+import base64
 import json
 import os
 import runpy
@@ -22,6 +24,9 @@ CLI = runpy.run_path(str(LAUNCHER))
 G = CLI["client"].__globals__
 
 
+REAL = {name: G[name] for name in ("conversation", "owner_turn")}
+
+
 class Home:
     """A temporary home for the CLI's own folder."""
 
@@ -30,7 +35,7 @@ class Home:
         self.path = Path(self.dir.name)
 
     def __enter__(self):
-        self.patch = patch.dict(G, {"home": lambda: self.path})
+        self.patch = patch.dict(G, {"home": lambda: self.path, "conversation": lambda: "t", "owner_turn": lambda: True})
         self.patch.start()
         return self.path
 
@@ -105,16 +110,191 @@ class PersistentBrowserTest(unittest.TestCase):
     def test_secret_goes_through_the_store_never_through_arguments(self):
         with Home(), patch("shutil.which", return_value="/usr/local/bin/vallis-secret"), \
                 patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as run:
-            CLI["client"](["fill", "4", "--secret", "SITE_PASSWORD", "--site", "Example.org", "--tab", "t1"])
+            CLI["client"](["fill", "4", "--secret", "SITE_PASSWORD", "--site", "Example.org", "--tab", "t1", "--bind"])
             cmd = run.call_args.args[0]
             self.assertEqual(cmd[:4], ["/usr/local/bin/vallis-secret", "run", "SITE_PASSWORD", "--"])
             self.assertIn("_fill-env", cmd)
             self.assertIn("example.org", cmd)
             self.assertEqual(cmd[cmd.index("--env") + 1], "SITE_PASSWORD")
 
+    def test_a_password_goes_only_to_the_site_it_is_kept_for(self):
+        Fail, went = CLI["Fail"], []
+        with Home() as home, patch.dict(G, {"with_store": lambda names, inner: went.append((names[0], inner)) or 0}):
+            fill = lambda name, site, *more: CLI["client"](["fill", "4", "--secret", name, "--site", site, *more])
+            with self.assertRaises(Fail):
+                fill("SITE_PASSWORD", "example.org")
+            fill("SITE_PASSWORD", "example.org", "--bind")       # the first time: said to be for this site
+            fill("SITE_PASSWORD", "example.org")
+            for other in ("evil.example", "www.example.org", "example.org.evil.example"):
+                with self.subTest(other=other), self.assertRaises(Fail):
+                    fill("SITE_PASSWORD", other)
+            with self.assertRaises(Fail):                         # nor by the sign-in form of another site
+                CLI["client"](["login", "https://evil.example/", "--user", "u", "--password-secret", "SITE_PASSWORD"])
+            CLI["client"](["login", "https://example.org/in", "--user", "u", "--password-secret", "SITE_PASSWORD"])
+            CLI["remember"]("two.example", "https://two.example/", "TWO_PASSWORD", user_secret="TWO_LOGIN")
+            fill("TWO_PASSWORD", "two.example")                   # a remembered sign-in is enough
+            self.assertNotIn("--open-field", went[-1][1])
+            fill("TWO_LOGIN", "two.example")                      # the login name goes to an ordinary field
+            self.assertIn("--open-field", went[-1][1])
+            self.assertEqual(stat.S_IMODE((home / ".local/share/vallis/browser/secret-sites.json").stat().st_mode), 0o600)
+            (home / ".local/share/vallis/browser/secret-sites.json").write_text("{torn")
+            with self.assertRaises(Fail):
+                fill("SITE_PASSWORD", "example.org", "--bind")
+
+    def test_a_new_password_is_made_once_and_only_under_a_new_name(self):
+        Fail, calls = CLI["Fail"], []
+
+        def run(cmd, **more):
+            calls.append(cmd)
+            if cmd[1] == "put":
+                kept.append(cmd[2])
+            return SimpleNamespace(returncode=0, stdout="".join(f"{name}  own  вход\n" for name in kept), stderr="")
+        kept = ["OLD_PASSWORD"]
+        with Home(), patch("shutil.which", return_value="/s"), patch("subprocess.run", run):
+            fill = lambda name, site: CLI["client"](["fill", "4", "--new-password", name, "--site", site])
+            fill("NEW_PASSWORD", "example.org")
+            fill("NEW_PASSWORD", "example.org")                   # the second field of the form
+            self.assertEqual(sum(c[1] == "put" for c in calls), 1)
+            for name, site in (("OLD_PASSWORD", "example.org"), ("NEW_PASSWORD", "evil.example")):
+                with self.subTest(name=name), self.assertRaises(Fail):
+                    fill(name, site)
+            self.assertEqual(sum(c[1] == "put" for c in calls), 1)
+            kept.remove("NEW_PASSWORD")                           # taken out of the store: made again, for the same site only
+            with self.assertRaises(Fail):
+                fill("NEW_PASSWORD", "evil.example")
+            fill("NEW_PASSWORD", "example.org")
+            self.assertEqual(sum(c[1] == "put" for c in calls), 2)
+
+    def test_typed_only_over_https_into_a_password_field(self):
+        done = []
+
+        class Field:
+            kind = "password"
+
+            async def evaluate(self, js): return self.kind
+            async def fill(self, value): done.append(value)
+        with tempfile.TemporaryDirectory() as state:
+            b, field = CLI["Browser"](Path(state)), Field()
+            frame = SimpleNamespace(url="https://example.org/in")
+
+            async def page(tab, create=True): return frame
+            async def nothing(*a): return {}
+            b.page, b.settle, b.snapshot, b.locate = page, nothing, nothing, lambda tab, ref: (frame, field)
+            ask = lambda **more: asyncio.run(b.handle({"op": "fill", "site": "example.org", "value": "s3cret-value", **more}))
+            ask()
+            self.assertEqual(done, ["s3cret-value"])
+            for url, kind in (("http://example.org/in", "password"), ("https://evil.example/", "password"), ("https://example.org/in", "text")):
+                frame.url, field.kind = url, kind
+                with self.subTest(url=url, kind=kind), self.assertRaises(CLI["Fail"]):
+                    ask()
+            ask(shown=True)
+            self.assertEqual(len(done), 2)
+            with self.assertRaises(CLI["Fail"]):
+                asyncio.run(b.handle({"op": "press", "key": "Control+V"}))
+
+    def test_no_picture_of_a_shown_password(self):
+        with tempfile.TemporaryDirectory() as state:
+            b, texts = CLI["Browser"](Path(state)), ["Вход"]
+
+            async def evaluate(js): return texts
+
+            async def screenshot(**more): return b"png"
+            frame = SimpleNamespace(is_detached=lambda: False, evaluate=evaluate)
+            shown = SimpleNamespace(url="https://example.org/", frames=[frame], screenshot=screenshot)
+
+            async def page(tab, create=True): return shown
+            b.page = page
+            b.secrets.add("s3cret-value")
+            asyncio.run(b.handle({"op": "screenshot"}))
+            texts.append("s3cret-value")
+            with self.assertRaises(CLI["Fail"]):
+                asyncio.run(b.handle({"op": "screenshot"}))
+            b.secrets.add("p@ss word+1")
+            for text in ("https://e.org/?p=p%40ss+word%2B1", "https://e.org/?p=p%40ss%20word%2B1", "… p@ss wor"):
+                self.assertNotIn("ss", b.redact(text))
+
+    def test_every_connection_goes_to_a_public_address(self):
+        """The router resolves the name itself; the browser of the page never gets anywhere else."""
+        public, names = CLI["public"], {}
+        for bad in ("127.0.0.1", "10.1.2.3", "169.254.169.254", "0.0.0.0", "100.64.0.1", "224.0.0.1", "::1", "fe80::1%eth0", "fd00::1", "::ffff:127.0.0.1",
+                    "2002:7f00:1::", "64:ff9b::7f00:1"):
+            self.assertFalse(public(bad), bad)
+        for good in ("93.184.216.34", "2606:2800:220:1::1", "64:ff9b::5db8:d822"):
+            self.assertTrue(public(good), good)
+
+        async def scenario():
+            went = []
+
+            async def site(reader, writer):
+                went.append(await reader.readuntil(b"\r\n\r\n"))
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                await writer.drain()
+                writer.close()
+            server = await asyncio.start_server(site, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            browser = SimpleNamespace(exit=None, routes={}, allowed=set())
+            router = CLI["Router"](browser)
+            await router.start()
+            loop = asyncio.get_running_loop()
+
+            async def resolve(host, port, **more):
+                return [(2, 1, 6, "", (a, port)) for a in names[host]]
+
+            async def get(host, method="GET"):
+                r, w = await asyncio.open_connection("127.0.0.1", router.port)
+                target = f"{host}:{port}" if method == "CONNECT" else f"http://{host}:{port}/x"
+                w.write(f"{method} {target} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
+                await w.drain()
+                answer = await asyncio.wait_for(r.read(12), 10)
+                w.close()
+                return answer
+            names.update({"inside.example": ["127.0.0.1"], "127.0.0.1": ["127.0.0.1"], "both.example": ["10.0.0.1", "::1"]})
+            with patch.object(loop, "getaddrinfo", resolve):
+                for host in names:
+                    for method in ("GET", "CONNECT"):
+                        self.assertIn(b"502", await get(host, method), (host, method))
+                    self.assertEqual(router.failures[host][1], "private")
+                browser.exit, browser.routes = {"proxy": f"socks5://127.0.0.1:{port}"}, {"inside.example": "2999-01-01", "localhost": "2999-01-01"}
+                for host in ("inside.example", "localhost"):      # nor is the exit asked for it
+                    self.assertIn(b"502", await get(host))
+                self.assertEqual(went, [])
+                browser.exit, browser.allowed = None, {f"127.0.0.1:{port}"}    # the stand's own site
+                self.assertIn(b"200", await get("127.0.0.1"))
+                self.assertIn(b"502", await get("inside.example"))
+                # this server by its own address that counts as public: only the ports it serves to everybody
+                browser.allowed = set()
+                with patch.dict(G, {"public": lambda a: True}):
+                    self.assertIn(b"502", await get("inside.example"))
+            self.assertEqual(len(went), 1)
+            server.close()
+            router.server.close()
+        asyncio.run(scenario())
+
+    def test_the_browser_starts_only_behind_the_router(self):
+        with tempfile.TemporaryDirectory() as state:
+            b, started = CLI["Browser"](Path(state)), []
+
+            async def launch(profile, **more):
+                started.append(more["args"])
+                return SimpleNamespace(set_default_timeout=lambda t: None, pages=[])
+            b.pw = SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=launch))
+
+            async def scenario():
+                await b.launch()
+                self.assertIn(f"--proxy-server=http://127.0.0.1:{b.router.port}", started[0])
+                self.assertIn("--proxy-bypass-list=<-loopback>", started[0])
+                b.router.server.close()
+
+                async def broken(): raise OSError("no port")
+                b.router.start = broken
+                with self.assertRaises(OSError):
+                    await b.launch()
+            asyncio.run(scenario())
+            self.assertEqual(len(started), 1)
+
     def test_no_store_no_password(self):
         with Home(), patch("shutil.which", return_value=None), self.assertRaises(CLI["Fail"]):
-            CLI["client"](["fill", "4", "--secret", "SITE_PASSWORD", "--site", "example.org"])
+            CLI["client"](["fill", "4", "--secret", "SITE_PASSWORD", "--site", "example.org", "--bind"])
 
     def test_open_signs_in_again_by_itself_when_the_site_logged_out(self):
         with Home():
@@ -134,9 +314,118 @@ class PersistentBrowserTest(unittest.TestCase):
             self.assertEqual(CLI["client"](["open", "https://x.org/"]), 0)
 
     def test_tab_is_the_conversation(self):
-        with patch.dict(os.environ, {"BB_THREAD_ID": "thr_abc"}):
-            self.assertEqual(CLI["tab_name"](SimpleNamespace(tab=None)), "thr_abc")
-        self.assertEqual(CLI["tab_name"](SimpleNamespace(tab="x")), "x")
+        with patch.dict(G, {"conversation": lambda: "thr_abc"}):
+            self.assertEqual(CLI["tab_name"](SimpleNamespace(cmd="open", tab=None)), "thr_abc")
+        with patch.dict(G, {"agent_env": lambda: None}), self.assertRaisesRegex(CLI["Fail"], "no conversation is seen"):
+            CLI["tab_name"](SimpleNamespace(cmd="open", tab="x"))
+
+    def test_a_tab_stays_with_its_conversation(self):
+        with patch.dict(G, {"conversation": lambda: "thr_a"}):
+            name = lambda cmd, tab=None: CLI["tab_name"](SimpleNamespace(cmd=cmd, tab=tab))
+            self.assertEqual([name("open"), name("open", "board"), name("open", "thr_b")], ["thr_a", "thr_a:board", "thr_a:thr_b"])
+            self.assertEqual([name("_fill-env", "thr_a"), name("_fill-env", "thr_a:board")], ["thr_a", "thr_a:board"])
+            for other in ("thr_b", "thr_ab", None):
+                with self.assertRaises(CLI["Fail"]):
+                    name("_fill-env", other)
+
+    def test_outside_a_conversation_nothing_opens(self):
+        with Home(), patch.dict(G, {"conversation": REAL["conversation"], "owner_turn": REAL["owner_turn"], "agent_env": lambda: None,
+                                    "call": lambda *a, **k: self.fail("not asked"), "with_store": lambda *a: self.fail("nothing typed")}):
+            for args in (["status"], ["open", "https://a.example/"], ["fill", "3", "--secret", "A", "--site", "a.example", "--bind"], ["mail"], ["close"]):
+                with self.subTest(args=args), self.assertRaisesRegex(CLI["Fail"], "no conversation is seen"):
+                    CLI["client"](args)
+
+    def test_what_only_the_owner_may(self):
+        def nothing(*a, **k):
+            self.fail("nothing is done")
+        env = {"BB_THREAD_ID": "thr_a", "BB_CLI": "bb", "PATH": "/x"}
+        with Home(), patch.dict(G, {"conversation": REAL["conversation"], "owner_turn": REAL["owner_turn"], "agent_env": lambda: env, "with_store": nothing, "call": nothing}), \
+                patch("shutil.which", return_value="/x/bb"):
+            for said, code in (("guest", 0), ("", 1)):       # no answer is not the owner
+                with patch("subprocess.run", return_value=SimpleNamespace(returncode=code, stdout=said)):
+                    for args in (["status"], ["reset", "--yes"], ["forget", "--site", "a.example"], ["fill", "3", "--secret", "A", "--site", "a.example", "--bind"],
+                                 ["remember", "--site", "a.example", "--url", "https://a.example/", "--user", "u", "--password-secret", "A"],
+                                 ["fill", "3", "--secret", "A", "--site", "a.example", "--open-field"], ["login", "https://a.example/", "--user", "u", "--password-secret", "A", "--bind"],
+                                 ["login", "https://a.example/", "--user-secret", "B", "--password-secret", "A"]):
+                        with self.subTest(args=args), self.assertRaisesRegex(CLI["Fail"], "owner's own conversation"):
+                            CLI["client"](args)
+            asked = []
+            with patch("subprocess.run", side_effect=lambda cmd, **k: asked.append((cmd[0], k["env"]["BB_THREAD_ID"])) or SimpleNamespace(returncode=0, stdout="owner\n")):
+                self.assertTrue(CLI["owner_turn"]())
+            self.assertEqual(asked, [("/x/bb", "thr_a")])
+
+    def test_a_password_is_never_the_login(self):
+        with Home(), patch.dict(G, {"with_store": lambda *a: self.fail("nothing typed")}):
+            CLI["remember"]("a.example", "https://a.example/in", "A_PASS", "me")
+            for args in (["login", "--site", "a.example", "--user-secret", "A_PASS"], ["login", "https://a.example/in", "--user-secret", "A_PASS", "--password-secret", "A_PASS"],
+                         ["remember", "--site", "a.example", "--url", "https://a.example/in", "--user-secret", "A_PASS", "--password-secret", "B_PASS"]):
+                with self.subTest(args=args), self.assertRaisesRegex(CLI["Fail"], "is a password"):
+                    CLI["client"](args)
+        with tempfile.TemporaryDirectory() as state:
+            b = CLI["Browser"](Path(state))
+            with self.assertRaisesRegex(CLI["Fail"], "the password itself"):
+                asyncio.run(b.login("t", "a.example", None, "s3cret-value", "s3cret-value"))
+            self.assertIn("s3cret-value", b.secrets)
+
+    def test_a_guest_does_not_change_a_kept_sign_in(self):
+        with Home(), patch.dict(G, {"owner_turn": lambda: False, "login_via_store": lambda *a, **k: 0}):
+            CLI["bind"]("A_PASS", "a.example")
+            CLI["client"](["login", "https://a.example/in", "--user", "first", "--password-secret", "A_PASS"])     # a new account is remembered
+            CLI["client"](["login", "https://a.example/other", "--user", "second", "--password-secret", "A_PASS"])
+            self.assertEqual((CLI["recipes"]()["a.example"]["user"], CLI["recipes"]()["a.example"]["url"]), ("first", "https://a.example/in"))
+
+    def test_a_picture_goes_only_into_a_picture(self):
+        png = "iVBORw0KGgo="
+        with Home() as home, patch.dict(G, {"call": lambda *a, **k: {"png": png}}):
+            other, mine, link = home / "a.png", home / "b.png", home / "c.png"
+            other.write_text("not a picture")
+            link.symlink_to(home / "d")
+            for bad in (home / ".bashrc", other, link):
+                with self.subTest(bad=bad), self.assertRaises((CLI["Fail"], OSError)):
+                    CLI["client"](["screenshot", str(bad)])
+            self.assertEqual(other.read_text(), "not a picture")
+            for _ in range(2):
+                CLI["client"](["screenshot", str(mine)])
+            self.assertEqual(mine.read_bytes(), base64.b64decode(png))
+
+    def test_a_silent_address_does_not_hold_the_next_one(self):
+        async def scenario():
+            async def resolve(host, port, **more):
+                return [(2, 1, 6, "", (a, port)) for a in (*(f"2606:2800:220:1::{n}" for n in range(1, 9)), "93.184.216.34")]
+
+            async def connect(address, port):
+                if ":" in address:
+                    await asyncio.sleep(60)
+                return address, SimpleNamespace(get_extra_info=lambda what: (what,), close=lambda: None)
+            with patch.object(asyncio.get_running_loop(), "getaddrinfo", resolve), patch("asyncio.open_connection", connect):
+                reader, _ = await asyncio.wait_for(CLI["connect_public"]("a.example", 443), 5)
+                self.assertEqual(reader, "93.184.216.34")
+        asyncio.run(scenario())
+
+    def test_what_a_letter_gives_away_is_hidden_only_in_its_tab(self):
+        with tempfile.TemporaryDirectory() as state:
+            b = CLI["Browser"](Path(state))
+
+            class Page:
+                url = "https://app.example/reset?token=RESETTOKEN12345"
+
+                def is_detached(self): return False
+                async def evaluate(self, js, args):
+                    link = {"n": 1, "tag": "a", "type": "", "name": "", "label": "", "text": "Войти", "value": "", "href": "https://app.example/in?token=MAGIC98765", "checked": None}
+                    return {"elements": [link, {**link, "href": "/in?token=MAGIC98765"}], "text": "код 482913, RESETTOKEN12345", "password": False}
+                async def title(self): return "x"
+            page = Page()
+            page.frames = [page]
+            b.letters["t"], b.by_letter = {"482913"}, {"t"}
+            here, there = asyncio.run(b.snapshot("t", page)), asyncio.run(b.snapshot("other", page))
+            self.assertEqual((here["url"], here["text"]), ("https://app.example/…", ""))
+            self.assertEqual(here["elements"], ['[1] a "Войти" → app.example', '[1] a "Войти" → this site'])
+            self.assertIn("482913", there["text"])
+
+            async def current(tab, create=True): return page
+            b.page = current
+            with self.assertRaisesRegex(CLI["Fail"], "no picture"):
+                asyncio.run(b.handle({"op": "screenshot", "tab": "t"}))
 
     def test_reset_only_when_asked(self):
         with Home(), self.assertRaises(CLI["Fail"]):
@@ -154,11 +443,11 @@ class PersistentBrowserTest(unittest.TestCase):
     def test_click_by_text_or_by_ref_never_both(self):
         sent = []
         with Home(), patch.dict(G, {"call": lambda req, start=True: sent.append(req) or {"url": "u"}}):
-            self.assertEqual(CLI["client"](["click", "--text", "Рассказать о себе", "--tab", "t"]), 0)
-            self.assertEqual(CLI["client"](["click", "3", "--tab", "t"]), 0)
+            self.assertEqual(CLI["client"](["click", "--text", "Рассказать о себе"]), 0)
+            self.assertEqual(CLI["client"](["click", "3"]), 0)
             for bad in (["click"], ["click", "3", "--text", "x"]):
                 with self.assertRaises(CLI["Fail"]):
-                    CLI["client"](bad + ["--tab", "t"])
+                    CLI["client"](bad)
         self.assertEqual(sent, [{"op": "click_text", "tab": "t", "text": "Рассказать о себе", "exact": False},
                                 {"op": "click", "tab": "t", "ref": "3"}])
 
@@ -170,77 +459,6 @@ class PersistentBrowserTest(unittest.TestCase):
     def test_status_without_a_browser_starts_nothing(self):
         with Home(), patch.dict(G, {"call": lambda req, start=True: None if not start else self.fail("started")}):
             self.assertEqual(CLI["client"](["status"]), 0)
-
-
-@unittest.skipUnless(os.environ.get("VALLIS_BROWSER_LIVE") == "1", "a real browser: only on the test stand")
-class LiveBrowserTest(unittest.TestCase):
-    """Run as the stand's account: VALLIS_BROWSER_LIVE=1 python3 -m unittest tests.test_persistent_browser.
-    Needs 127.0.0.1:18134 in ~/.config/vallis/browser-allow-hosts; uses its own tab and site, signs out after."""
-    PORT = 18134
-
-    def setUp(self):
-        self.site = subprocess.Popen([sys.executable, "-I", str(ROOT / "tests/fixtures/login_site.py"), "--port", str(self.PORT)])
-        self.addCleanup(self.site.wait, 10)
-        self.addCleanup(self.site.terminate)
-        self.base = f"http://127.0.0.1:{self.PORT}"
-        for _ in range(50):
-            try:
-                urllib.request.urlopen(self.base + "/login", timeout=1)
-                break
-            except OSError:
-                import time
-                time.sleep(0.1)
-
-    def cli(self, *args):
-        done = subprocess.run([str(LAUNCHER), *args, "--tab", "live-test"] if args[0] not in ("close", "status") else
-                              [str(LAUNCHER), *args], text=True, capture_output=True, timeout=240)
-        return done.returncode, done.stdout + done.stderr
-
-    def test_sign_in_survives_closing_and_is_restored_after_the_site_drops_it(self):
-        self.addCleanup(self.cli, "close")
-        code, out = self.cli("open", self.base + "/register")
-        self.assertEqual(code, 0, out)
-        refs = {line.split("]")[0].strip(" ["): line for line in out.splitlines() if line.strip().startswith("[")}
-        name = next(r for r, l in refs.items() if "name=name" in l)
-        email = next(r for r, l in refs.items() if "name=email" in l)
-        password = next(r for r, l in refs.items() if "type=password" in l)
-        self.cli("type", name, "Live")
-        self.cli("type", email, "live@example.org")
-        code, out = subprocess.run(["vallis-secret", "put", "LIVE_TEST_PASSWORD", "--generate", "--what", "live test"],
-                                   capture_output=True, text=True).returncode, ""
-        self.addCleanup(subprocess.run, ["vallis-secret", "remove", "LIVE_TEST_PASSWORD"], capture_output=True)
-        code, out = self.cli("fill", password, "--secret", "LIVE_TEST_PASSWORD", "--site", "127.0.0.1")
-        self.assertEqual(code, 0, out)
-        self.assertNotIn("type=password value=\"", out.replace('value="(filled)"', ""))
-        code, out = self.cli("press", "Enter")
-        code, out = self.cli("login", self.base + "/login", "--user", "live@example.org", "--password-secret", "LIVE_TEST_PASSWORD")
-        self.assertEqual(code, 0, out)
-        self.addCleanup(self.cli, "forget", "--site", "127.0.0.1", "--recipe")
-        self.assertIn("Личный кабинет", out)
-        self.assertEqual(self.cli("close")[0], 0)
-        code, out = self.cli("open", self.base + "/account")
-        self.assertIn("Вы вошли как live@example.org", out)
-        urllib.request.urlopen(urllib.request.Request(self.base + "/admin/logout-all", method="POST"), timeout=5)
-        code, out = self.cli("open", self.base + "/account")
-        self.assertIn("by itself", out)
-        self.assertIn("Вы вошли как live@example.org", out)
-
-    def test_blocks_without_a_button_are_listed_and_pressed_by_text(self):
-        self.addCleanup(self.cli, "close")
-        code, out = self.cli("open", self.base + "/about")
-        self.assertEqual(code, 0, out)
-        listed = [l for l in out.splitlines() if " clickable " in l]
-        self.assertTrue(any("РАССКАЗАТЬ О СЕБЕ" in l.upper() for l in listed), out)
-        self.assertTrue(any("Изменить фото" in l for l in listed), out)
-        self.assertTrue(any("Подробнее" in l for l in listed), out)        # inside a pointer block too long to list
-        code, out = self.cli("click", "--text", "рассказать о себе")
-        self.assertEqual(code, 0, out)
-        self.assertIn("Форма «О себе» открыта", out)
-        ref = next(l.split("]")[0].strip(" [") for l in out.splitlines() if "Изменить фото" in l and " clickable " in l)
-        code, out = self.cli("click", ref)
-        self.assertIn("Второй блок открыт", out)
-        code, out = self.cli("click", "--text", "нет такого текста")
-        self.assertNotEqual(code, 0)
 
 
 if __name__ == "__main__":

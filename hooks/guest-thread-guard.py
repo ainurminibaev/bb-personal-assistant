@@ -8,20 +8,32 @@ directory. The conversation archive is read through the bridge's own reading too
 The My Telegram service is reached through the plugin, not directly from guest commands.
 
 A thread is a guest when it, or one of its ancestors, is bound by the Telegram bridge to a group
-topic or a person's private chat. Topics the owner uses alone stay with the owner.
+topic or a person's private chat. Topics the owner uses alone stay with the owner. A conversation of
+another channel of the bridge (Bitrix24, MAX) is always a guest, and so is one whose record this
+guard does not understand: only what is known to be the owner's is the owner's.
 
 The hook checks commands, not intentions. It is paired with a rule in the agent instructions
 and with scenario checks; it is a boundary of ordinary use, not a wall.
 
 Exit 0 allows the call. Exit 2 blocks it; the reason on stderr goes back to the agent.
 """
-import json
 import os
-import re
-import shlex
-import sqlite3
-import subprocess
 import sys
+if __name__ == "__main__":   # modules come from Python itself, never from a file somebody put beside this one
+    sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.path.dirname(os.path.realpath(__file__))]
+import fnmatch
+import glob
+import io
+import itertools
+import json
+import re
+import select
+import shlex
+import shutil
+import signal
+import sqlite3
+import stat
+import subprocess
 import time
 
 CACHE_SECONDS = 60
@@ -30,48 +42,105 @@ ASSISTANT_REASON = ("This is a guest conversation of a personal assistant: no co
 SUBTHREADS_REASON = ("This conversation already has {n} subthreads working at once — the limit that keeps the server "
                      "responsive. Wait until one finishes (`bb thread wait <id>`), then start the next; tell the person it is queued.")
 SPAWN_REASON = ("In this guest conversation a subthread starts only as its own child, in this conversation's project, on this "
-                "machine: `bb thread spawn --parent-self --project {project} --prompt …` (no --host, --environment or other "
-                "places). Its result comes back to this thread. Run it again in this form.")
+                "machine, on Codex or Claude Code: `bb thread spawn --parent-self --project {project} --prompt …` (no --host, "
+                "--environment or other places). Its result comes back to this thread. Run it again in this form.")
 BLOCK_REASON = ("This is a guest conversation: BB only within its own thread, subthreads and schedules; no other conversations. "
                 "Start a subthread with `bb thread spawn --parent-self --prompt …` (its result comes back to this thread). "
-                "Earlier messages: `bb telegram-projects search-history`. Tell the person what is not available here.")
+                "Earlier messages: `bb telegram-projects search-history`. To let the owner know: `bb telegram-projects send --person owner`. "
+                "Tell the person what is not available here.")
 SECRETS_REASON = ("Credentials are used only through vallis-secret (run, file, list); the store folder and the age key "
                   "are not read directly, and values are never printed. See the secrets-store skill.")
-GUEST_SECRETS_REASON = ("This is a guest conversation: credentials are not used or shown here, only `vallis-secret list`. "
-                        "Tell the person this is not available here.")
+GUEST_SECRETS_REASON = ("This is a guest conversation: credentials are not used or shown here, only `vallis-secret list`"
+                        "{named}. Tell the person plainly that this work is not available in this chat and that the agent's owner "
+                        "decides about it: ask the owner, or the curator to pass it on.")
+WATCH_REASON = ("In a guest conversation `bb personal-assistant watch` waits for an answer in this very chat only: "
+                "`watch add --chat {chat} --mode shared --until …` (for this conversation or its own subthread), `watch list`, "
+                "`watch read <id>`, `watch cancel <id>`. For an answer from another chat ask the owner in their own conversation.")
+SCHEDULE_REASON = ("This is a guest conversation: only its own schedules. List them: `bb automation list --target-thread {thread}` "
+                   "(without --project); look at one: `bb automation show <id> --project <project>` with the ID written out. A schedule bound to another "
+                   "conversation is managed there.")
+GUEST_SECRETS_DIR = "/etc/vallis-guest-guard"   # <uid>.json, written by the installation as root
 SECRET_PATHS = re.compile(r"(vallis/age\.key|vallis/secrets(?:[/\s'\"]|$)|vallis/admin\.key|\bSOPS_AGE_KEY(?:_FILE)?\b)")
+SERVER_REASON = "This is a guest conversation: BB answers here only to the `bb` command, not at its address."
+KEY_FILES = re.compile(r"(?:^|[\s'\"=/~}:@<(])\.secrets(?:[/\s'\")]|$)|/\.s(?:e(?:c(?:r(?:e(?:ts?)?)?)?)?)?[*?\[]")   # keys of the installation kept as files
 SECRET_TOOL = re.compile(r"(?:^|[\s;&|(/`'\"])vallis-secret\s+([a-z-]+)")
 
 
-def secrets_problem(commands, paths, guest):
-    """Everyone: no direct reading of the store or the age key. A guest turn: vallis-secret list only."""
+SECRET_RUN = re.compile(r"(?:^|[\s;&|(/`'\"])vallis-secret\s+run\s+((?:[A-Za-z][\w.-]*\s+)+)--\s+(\S+)")
+
+
+SECRET_OPEN = re.compile(r"(?:^|(?<=[\s;&|(/`]))vallis-secret\s+(?:list|--help|-h)(?![\w-])|\b(?:which|command -v)\s+vallis-secret(?=\s*(?:$|[;&|\n]|\)[\x22']?\s*(?:$|[;&|\n\]])))")
+SECRET_PROGRAMS = {"python3", "python", "node", "curl"}   # what works with a key; a shell would show it
+
+
+def links_of(event):
+    given = event.get("tool_input")
+    found, left = [], [given]
+    while left:
+        one = left.pop()
+        if isinstance(one, dict):
+            found += [str(v) for k, v in one.items() if str(k).lower() in ("url", "urls", "uri", "endpoint", "href", "link")]
+            left += one.values()
+        elif isinstance(one, list):
+            left += one
+    return found
+
+
+def server_problem(texts):
+    """A guest turn: this BB is asked by its command."""
+    own = {"38886", "38887", "38888", *filter(None, [os.environ.get("BB_HOST_DAEMON_PORT")]), *re.findall(r":(\d{2,5})(?=/|$)", os.environ.get("BB_SERVER_URL") or "")}
+    ports = "(?:%s)" % "|".join(sorted(map(re.escape, own)))
+    named = re.compile(r"\bBB_(?:SERVER_URL|HOST_DAEMON_PORT)\b|(?::|,\s*|\bport\b\W{0,4})" + ports + r"(?!\w)", re.I)
+    here, port = re.compile(r"\blocalhost\b|\b127\.\d|(?<![\w:])::1\b|\b0\.0\.0\.0\b|//0(?=[:/])|\bhostname\b|/dev/(?:tcp|udp)\b", re.I), re.compile(r"(?<!\w)" + ports + r"(?!\w)")
+    for text in texts:
+        text = re.sub(r"""['"\\]""", "", text)
+        if named.search(text) or here.search(text) and port.search(text):
+            return SERVER_REASON
+    return None
+
+
+def secrets_problem(commands, paths, guest, named=()):
+    """Everyone: no direct reading of the store or the age key. A guest turn: vallis-secret list, and run only with the
+    keys the installation names for guest conversations (guest_secrets)."""
     for command in commands:
         uses = SECRET_TOOL.findall(command)
-        if guest and any(u != "list" for u in uses):
-            return GUEST_SECRETS_REASON
-        bare = SECRET_TOOL.sub(" ", command) if uses else command
-        if SECRET_PATHS.search(bare):
+        if guest:
+            # However it is written — quoted, split over lines, put together in code — only the two known forms are open.
+            known = SECRET_RUN.sub(lambda m: " " if set(m.group(1).split()) <= set(named) and os.path.basename(m.group(2).strip("'\"")) in SECRET_PROGRAMS else m.group(0),
+                                   bare(expand_known(command)))
+            known = SECRET_OPEN.sub(" ", known)
+            if any("vallis-secret" in re.sub(r"""['"\\]""", "", form) for form in (known, joined_names(known))):
+                return GUEST_SECRETS_REASON.format(named=" and `vallis-secret run <name> -- <command>` for: " + ", ".join(named) if named else "")
+        rest = SECRET_TOOL.sub(" ", command) if uses else command
+        if SECRET_PATHS.search(rest) or guest and any(KEY_FILES.search(form) for form in (expand_known(rest), re.sub(r"""['"\\]""", "", rest))):
             return SECRETS_REASON
-    if any(SECRET_PATHS.search(p) for p in paths):
+    if any(SECRET_PATHS.search(p) or guest and KEY_FILES.search(p) for p in paths):
         return SECRETS_REASON
     return None
 
 
 BROWSER_REASON = ("The browser profile (cookies, sign-ins) is used only through vallis-browser; its folder is not read "
                   "or copied directly. See the persistent-browser skill.")
-GUEST_BROWSER_REASON = ("This is a guest conversation: the agent's own browser and its sign-ins are not used here. "
-                        "Tell the person this is not available here; for a public page use the web-reading tools.")
-BROWSER_PATHS = re.compile(r"(vallis/browser(?:[/\s'\"]|$)|/var/lib/(?:private/)?vallis-browser|session-cookies\.json)")
+GUEST_BROWSER_REASON = ("In a guest conversation your own browser works through its command only: vallis-browser open, snapshot, text, click, type, "
+                        "select, press, back, wait, fill, login, mail, screenshot, logins, close — also from a loop or a script. "
+                        "See the persistent-browser skill.")
+BROWSER_PATHS = re.compile(r"(vallis/browser(?:[/\s'\"]|$)|vallis/(?:browser-allow-hosts|mail-api|egress\.json)|vallis-browser-\d|/var/lib/(?:private/)?vallis-browser|session-cookies\.json)")
 BROWSER_TOOL = re.compile(r"(?:^|[\s;&|(/`'\"])vallis-browser(?:\s|$)")
 
 
+BROWSER_INSIDE = re.compile(r"_(?:fill|login)-env|(?<![\w.-])_mail(?!\w)|\b(?:runpy|run_path|SourceFileLoader|importlib|import\s+imp|start_new_session|preexec_fn|systemd-run|setsid|unshare|nsenter)\b|--daemon"
+                            r"|\b(?:exec|compile)\s*\(|(?:^|[\n;&|(]\s*)(?:(?:exec|sudo|su)\s|at\s+(?:now|-)|batch(?=\s*(?:$|[<;|])))|\benv\s+-|\bBB_(?:THREAD_ID|CLI)\b"
+                            r"|(?<![\w${])(?:PATH|PYTHON\w*|LD_\w+|VALLIS_\w+|BASH_ENV)\+?=")
+
+
 def browser_problem(commands, paths, guest):
-    """Everyone: the profile only through vallis-browser. A guest turn: no own browser at all (С133)."""
+    """Everyone: the profile only through vallis-browser. A guest turn (С152): through its command; what the command gives to
+    a guest it decides itself (own tabs, no --bind and the like). Whether the chat has working tools is asked before this."""
     for command in commands:
-        if guest and BROWSER_TOOL.search(command):
-            return GUEST_BROWSER_REASON
-        if BROWSER_PATHS.search(command):
+        if BROWSER_PATHS.search(command) or guest and BROWSER_PATHS.search(joined_names(command)):
             return BROWSER_REASON
+        if guest and "vallis-browser" in re.sub(r"""['"\\]""", "", command + "\n" + joined_names(command)) and BROWSER_INSIDE.search(command):
+            return GUEST_BROWSER_REASON
     if any(BROWSER_PATHS.search(p) for p in paths):
         return BROWSER_REASON
     return None
@@ -158,6 +227,20 @@ PRIVATE_REASON = ("This conversation works in its own folder: the owner's privat
                   "is not available here, and nothing from it is sent to this chat. Tell the person it is not available here.")
 
 
+def guest_secrets():
+    """The keys guest conversations may use here. The list belongs to the installation: a file of root that this account
+    cannot write, so neither the agent nor a file in a conversation's folder adds to it. No file — no keys."""
+    path = os.path.join(GUEST_SECRETS_DIR, f"{os.getuid()}.json")
+    try:
+        with open(path) as f:
+            if any(info.st_uid != 0 or info.st_mode & 0o022 for info in (os.fstat(f.fileno()), os.stat(GUEST_SECRETS_DIR))):
+                return []
+            names = json.load(f).get("guestSecrets")
+        return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def guard_settings():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guest-thread-guard.json")
     try:
@@ -166,6 +249,16 @@ def guard_settings():
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def read_plain(path, most=1_000_000):
+    """An ordinary file of an ordinary size: a pipe or a device left in its place would hold the check."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > most:
+            raise OSError("not an ordinary file: " + path)
+        return f.read(most + 1).decode("utf-8", "replace")
 
 
 def _inside(path, root):
@@ -283,6 +376,1178 @@ def private_problem(commands, paths, cwd, settings):
     return None
 
 
+SETTINGS_REASON = ("The agent's own settings and sign-in (.claude, .codex, .mcp.json, .bb/hooks) are not available in a guest "
+                   "conversation. Do the work without them.")
+ACCOUNT_REASON = ("In a guest conversation the agent's own records and the files of other conversations are closed, and so is a "
+                  "search or copy of the whole account folder. Work in this conversation's folder and the working folder; name the folder you need.")
+CHANNEL_HOME_REASON = ("In this conversation only its own folder, the files of this chat and the skills are available: other files "
+                       "of this account (other conversations, keys, the agent's records) are closed. Work in the conversation's folder.")
+NESTED_REASON = ("A guest conversation does not start another agent or an open shell from the command line. Run the command itself; "
+                 "for separate work start a subthread: `bb thread spawn --parent-self --prompt …`.")
+READ_ONLY_REASON = ("Skills, plugins and programs of the account are for reading in a guest conversation. Keep your own files in the "
+                    "conversation's folder.")
+RECORDS_REASON = ("In a guest conversation context-mode works with this conversation's own records only: ctx_search with "
+                  "scope:\"session\" and at least one query, ctx_resume without `session`, ctx_execute, ctx_batch, ctx_index. "
+                  "The rest of it is not for a guest conversation.")
+RECORDS_LABEL_REASON = "Give this record another name (`source`), longer than five characters: a short one that starts with \"s\" reads as a number."
+FROM_ROOT_REASON = (" context-mode starts in the folder of the whole repository: begin the command with `cd <this conversation's folder> && `, "
+                    "or run it as an ordinary command.")
+FAILED_REASON = ("This call could not be checked, so in a guest conversation it does not run. Try once more in a simpler form; "
+                 "if it repeats, tell the person that the work is held and the agent's owner has to look.")
+TOO_LONG_REASON = "This call is too long or too tangled to check. Split it into simpler ones, or put the program into a file of the working folder."
+# By name, however the path before it is put together: settings, sign-in, records of conversations, and this very guard.
+AGENT_FILES = re.compile(r"(?:^|[^\w.-])\.(?:(?:codex|claude)/+(?:settings|config|hooks|auth|sessions|archived_sessions|history|memories|"
+                         r"log|state|shell|sqlite|projects|transcripts|todos|file-history|\.credentials|[*?{\[.])|mcp\.json\b|claude\.json\b|bb/+hooks\b"
+                         r"|vallis-conversation\.json)|guest-thread-guard|vallis-guest-guard|\b(?:site|user)customize\b|site-packages\S*\.pth\b")
+# Of the agent's own folders this is ordinary reading: tools and what is made for the conversation.
+AGENT_OPEN = (".codex/skills", ".codex/plugins", ".codex/prompts", ".claude/skills", ".claude/plugins", ".claude/commands", ".claude/agents")
+# Another channel's conversation reads of the account's folder only the tools; everything not named is closed.
+CHANNEL_OPEN = (*AGENT_OPEN, ".agents/skills", ".local/bin", "runtime", "bin")
+# What decides how the account's programs start, this guard among them: read, not changed.
+STARTUP = (".local/lib", ".bashrc", ".bash_profile", ".bash_login", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".config/systemd", ".config/environment.d")
+WRITING = re.compile(r"""\bopen\w*\(\s*[rbf]?["']([^"'\n]+)["']\s*,\s*(?:mode\s*=\s*)?["'][rbt]*[wax+]"""
+                     r"""|\b(?:writeFile\w*|appendFile\w*|createWriteStream|unlink\w*|rmSync|rmtree|remove|chmod\w*|mkdir\w*|makedirs)\(\s*[rbf]?["']([^"'\n]+)["']"""
+                     r"""|\b(?:copy\w*|cp\w*|rename\w*|replace|move|symlink\w*|link\w*)\([^()\n]*,\s*[rbf]?["']([^"'\n]+)["']\s*\)"""
+                     r"""|\bPath\(\s*["']([^"'\n]+)["']\s*\)+\.(?:write|unlink|touch|chmod|mkdir|open\(\s*["'][rbt]*[wax+])""")
+CLOSED = (".codex", ".claude", ".config/vallis", ".local/share/vallis")
+# context-mode keeps one store for a folder; a guest conversation uses it through its tools.
+RECORDS_NAMED = re.compile(r"""(?<![\w-])\.context-mode(?![\w.-])|context-mode/\S{0,200}\.mjs\b|\bCONTEXT_MODE_[A-Z]|\bxargs\s+(?:-\S+\s+(?:\d+\s+)?){0,9}context-mode(?![\w./-])"""
+                           r"""|(?<![\w-])context-mode(?:@[\w.-]+)?["']?(?:\s|\\\n)+["']?(?:setup|doctor|upgrade|uninstall|server|mcp|hook|\$)""")
+RECORDS_NUMBER = re.compile(r"s[0-9a-z]{1,4}")
+RECORDS_TOOL = re.compile(r"(?:^|[^a-z])ctx[_-]([a-z_-]+)$")
+MARKER = ".vallis-conversation.json"   # the bridge puts it into every conversation's own folder
+TALK = re.compile(r"(?:^|-)(?:group|person)-\d+$")   # and names that folder so
+TALK_NAMED = re.compile(r"(?<![\w-])(?:[a-z][a-z0-9]*-)?(?:group|person)-\d{2,}(?![\w-])")
+RECEIVED = re.compile(r"^(.*/(?:groups|archive)/(\d+))/(-?\d+)(?:/|$)")   # files received in chats: <bot>/<chat>
+OTHER_PROCESS = re.compile(r"/proc/(?!self\b|thread-self\b|cpuinfo|meminfo|loadavg|uptime|version|net\b|sys\b|mounts|stat\b)[^/\s'\"]+/(?:environ|cwd|root|fd|mem|maps|cmdline|task)|\bps\s+(?:-\S+\s+)*[a-df-z]*e[a-z]*(?=\s|$)")
+
+# Commands that go on from the folder they are given; and those that do nothing with a folder but name it.
+GOES_DOWN = {"rgrep", "find", "fd", "fdfind", "rg", "tree", "du", "tar", "rsync", "zip", "7z", "7za", "cp", "mv", "ln", "scp", "ag", "ack", "bfs", "mount", "rclone", "restic", "borg"}
+WITH_R = {"grep", "egrep", "fgrep", "zgrep", "diff", "chmod", "chown", "rm", "cp", "scp", "zip", "rsync"}   # -r goes down here; elsewhere it is something else
+PYTHON_M = {"http.server", "zipfile", "tarfile", "shutil", "compileall"}
+SAYS = {"echo", "printf", "test", "[", "[[", "true", "dirname", "basename", "bb"}
+ONLY_NAMES = {*SAYS, "df", "stat", "readlink", "realpath", "ls", "cat", "head", "tail", "wc", "sed", "awk", "gawk", "jq", "tr", "cut", "sort",
+              "uniq", "paste", "column", "grep", "egrep", "fgrep", "git"}
+MOVES = {"cp", "mv", "ln", "rsync", "install"}
+CHANGES = {"tee", "touch", "mkdir", "rm", "rmdir", "chmod", "chown", "truncate", "shred", "unlink", "patch"}
+PATTERN_FIRST = {"grep", "egrep", "fgrep", "zgrep", "rgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "jq"}
+WRAPPERS = {"sudo", "env", "nice", "ionice", "time", "timeout", "command", "exec", "nohup", "setsid", "stdbuf", "xargs", "then", "do", "else", "if", "while", "!", "{", "npx", "bunx", "chronic"}
+OPEN_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+SHELLS = {*OPEN_SHELLS, "eval", "su", "script", "watch", "flock", "parallel"}
+OPEN_PROGRAMS = {*OPEN_SHELLS, "python", "python3", "node", "irb", "ruby", "perl", "lua"}
+NOT_SHELL_CODE = {"javascript", "typescript", "python", "ruby", "go", "rust", "php", "perl", "r", "elixir"}
+UNKNOWN = re.compile(r"\$\([^()]*\)|`[^`]*`|\$\{[^{}]*\}|\$\w+")   # known only when the line runs
+SIGN_IN_FILE = re.compile(r"""(?:[*?\]})`]|\$\w+)[^\s'"]*/\.?(?:auth|credentials)\.json\b""")   # by a name only the run will tell
+FOUND_BY = re.compile(r"\s(?:-[a-zA-Z]*e|--regexp|--files?\b|-[a-zA-Z]*f\b)")   # then the first word of grep is no pattern
+CLASS_OF_SIGNS = re.compile(r"\[\[:\w+:\]\]")
+LISTED = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s+in\s+([^;\n$`]{1,2000}?)\s*(?:;|\n)")
+# Programs that start the one named after them, whatever options of their own stand between.
+RUNNERS = {"sudo", "doas", "env", "nice", "ionice", "time", "timeout", "nohup", "setsid", "stdbuf", "xargs", "busybox", "strace", "ltrace", "flock", "systemd-run", "chronic", "unshare", "watch", "command", "exec"}
+PACKAGES = re.compile(r"""\b(?:npx|bunx|dlx|exec|node)\b[^;&|\n]*(?:@anthropic-ai/claude-code|@openai/codex)"""
+                      r"""|(?:^|[;&|(\n])\s*["']?(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-p)\s+(?:claude|codex)\s*(?:\)|`)["']?\s+[^\s&|;)\]]""")
+NESTED = re.compile(r"""(?<![\w.-])(?:codex|claude)["']?\s+(?:-[\w-]+(?:=\S+)?\s+)*(?:exec|e|app-server|mcp-server|resume|fork|review|cloud|debug|sandbox|-p|--print|-c|--config|--continue|--resume|--settings|--bare|--dangerously[\w-]*)(?![\w-])""")
+ASSIGNED = re.compile(r"""(?:^|[\s;&|(])(?:export\s+|local\s+)?([A-Za-z_]\w*)(\+?)=((?:\$\([^()\n]*\)|`[^`\n]*`|"[^"\n]*"|'[^'\n]*'|[^\s;&|)"'`])*)""")
+VARIABLE = re.compile(r"\$(?:\{(\w+)\}|([A-Za-z_]\w*))")
+OR_ELSE = re.compile(r"\$\{(\w+)(:?[-=?])([^{}]*)\}")   # ${X:-what stands for it}
+AGENT_HOMES = {"CODEX_HOME": ".codex", "CLAUDE_CONFIG_DIR": ".claude"}   # where the agents keep their own, when nobody says otherwise
+AGENT_HOME_IN_CODE = re.compile(r"""(?:os\.environ\s*\[\s*["']|(?:os\.environ\.get|os\.getenv|getenv)\(\s*["']|process\.env(?:\.|\[\s*["'])|ENV\[\s*["'])(CODEX_HOME|CLAUDE_CONFIG_DIR)(?:["'][^()\]\n]*[)\]]|\b)""")
+PROGRAM_FOUND = re.compile(r"""["']?(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-[pP])\s+([\w.@/-]+)[^()`]*(?:\)|`)["']?""")   # V=$(which name): $V is that program
+AGENT_HOME_KEPT = re.compile(r"""((?:^|[\s;&|(])(?:export\s+|local\s+)?([A-Za-z_]\w*)=)(["']?)(/[^\s"'$`;&|()]*/\.(?:codex|claude))/?\3(?=([\s;&|)]|$))""")
+HOME_NAMED = re.compile(r"~|\bHOME\b|\bhome(?:dir)?\(\)|CODEX_HOME|CLAUDE_CONFIG_DIR|\bcd\s*(?:[;&\n]|$)|\.\.|\.parent|pw_dir|getpwuid|getpwnam|userInfo|/home/")
+SIGN_IN_NAMED = re.compile(r"(?<![\w-])(?:auth|\.credentials)\.json\b")
+AGENT_NAMED = re.compile(r"codex|claude", re.I)
+CHANGES_FOLDER = re.compile(r"""(?P<open>\()|(?P<close>\))|(?:^|(?<=[;&|({`\n'"])|(?<=\bthen\s)|(?<=\bdo\s)|(?<=\belse\s))[ \t]*(?:builtin[ \t]+)?(?:cd|pushd)(?=[\s;&|)}`'"]|$)[ \t]*"""
+                            r"""(?:--(?=[\s;&|)'"]|$)[ \t]*|-[LPe@n]{1,3}[ \t]+){0,3}(?P<to>"[^"\n]*"|'[^'\n]*'|[^\s;&|)}`'"]*)""")
+QUOTED_WORD = re.compile(r"""(['"])\s*(?:cd|pushd)\s*\1""")
+RUN_IN = re.compile(r"""(?:^|\s)(?:-C|--chdir|--directory|--cwd|--work-tree)[ =]*("[^"\n]*"|'[^'\n]*'|[^\s;&|)'"]+)""")
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1([^\n]*)\n(.*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)", re.S)
+PROSE = re.compile(r"""\s(?:--(?:text|message|caption|title|next|prompt|reason|question|body|notes?|description|say|promise|by|name)|-m)[ =]("[^"`$]*"|'[^']*')""")
+
+# In code: how it names the account's folder, how it joins names, and the calls that walk a folder or start a program.
+HOME_IN_CODE = re.compile(r"""(?:os\.path\.|path\.)?expanduser\(\s*[rbf]?["']~(/[^"'\n]*)?["']\s*\)|(?:pathlib\.)?Path\(\s*["']~(/[^"'\n]*)?["']\s*\)\.expanduser\(\)|(?:pathlib\.)?Path\.home\(\)|(?:os\.|require\(["'](?:node:)?os["']\)\.)?homedir\(\)"""
+                          r"""|process\.env\.HOME\b|process\.env\[["']HOME["']\]|os\.environ\[["']HOME["']\]|(?:os\.environ\.get|os\.getenv|getenv)\(\s*["']HOME["']\s*\)|ENV\[["']HOME["']\]|Dir\.home\b""")
+JOINED = re.compile(r"""["'`][)\s]*([,/+])\s*[rbfu]?["'`](?=[^"'`\n]*["'`])""")
+JOINING = re.compile(r"""\b(?:join|resolve|joinpath|Path)\s*\((?:[^()\n]|\([^()\n]*\)){0,400}\)(?:\s*/\s*["'][^"'\n]*["']){0,8}|["'][^"'\n]*["'][)\s]*[+/]\s*[rbfu]?["'][^"'\n]*["'](?:\s*[+/]\s*[rbfu]?["'][^"'\n]*["']){0,8}""")
+WALKING = re.compile(r"""\b(?:walk|iglob|glob|rglob|readdir\w*|scandir|listdir|copytree|make_archive|chdir|symlink\w*|cpSync|rename\w*|move)\s*\(([^()\n]{0,300})"""
+                     r"""|["'](/[^"'\n]*|~|\.\.[./]*)["']\s*\)*\s*\.(?:rglob|glob|walk|iterdir)\b""")
+NAMED_IN_CODE = re.compile(r"""(?:^|[;\n{(]|\b(?:const|let|var)\s)[ \t]*([A-Za-z_]\w*)\s*=\s*(?:(?:pathlib\.)?Path\(\s*)?("[^"\n]{1,500}"|'[^'\n]{1,500}'|`[^`\n]{1,500}`|\[[^\[\]]{1,500}\])\s*\)?\s*(?=[;\n#,)]|$)""")
+LITERAL = re.compile(r"""\"((?:[^"\\\n]|\\.){0,4000})\"|'((?:[^'\\\n]|\\.){0,4000})'|`([^`]{0,4000})`""")
+STARTS_PROGRAM = re.compile(r"""\b(?:system|popen|run|call|check_output|check_call|Popen|exec|execSync|spawn|spawnSync|execFile|execFileSync|getoutput|getstatusoutput|shell|create_subprocess_\w+)\s*\(([^\n]{0,4000}(?:\n[^\n]{0,400}){0,6})""")
+# A command for another machine says nothing of this account.
+OTHER_MACHINE = re.compile(r"""((?:^|[\s;&|(])ssh\s+(?:-[A-Za-z]+(?:[ =][^\s'"-][^\s'"]*)?\s+)*(?!(?:[\w.-]+@)?(?:localhost|127\.|0\.0|::1|\$))[\w.@-]+\s+)(?:"[^"`$]*"|'[^']*')""")
+FOLDS = re.compile(r"\\\n")
+
+
+class TooLong(Exception):
+    """The check has gone past its bounds: such a call is refused, not let through."""
+
+
+def environments_of(line, bb):
+    """The folders BB has the threads work in."""
+    found = []
+    for one in line:
+        try:
+            row = bb.execute("select e.path from threads t join environments e on e.id=t.environment_id where t.id=?", (one,)).fetchone()
+        except (sqlite3.Error, AttributeError):
+            row = None
+        if row and row[0]:
+            found.append(row[0])
+    return found
+
+
+def braces(word, limit=64):
+    """a{b,c} as the shell reads it; a filter for another program ({title,state} for jq) is not a list of files."""
+    if re.search(r"[\s()|\"\\]", word) and not re.search(r"~|\.\.|/[^/]*\{", word):
+        return [word]
+    found = re.search(r"\{([^{}]*,[^{}]*)\}", word)
+    if not found:
+        return [word]
+    made = [one for part in found.group(1).split(",") for one in braces(word[:found.start()] + part + word[found.end():], limit)]
+    if len(made) > limit:
+        raise TooLong
+    return made
+
+
+class Reach:
+    """What of the account a guest conversation may open. In a Telegram one a few things are closed (the agent's sign-in and
+    records, other conversations' folders and files); in another channel's everything of the account's folder but the named."""
+
+    def __init__(self, event, thread, bb, data_dir, settings, channel):
+        self.channel, self.data_dir, self.thread, self.bb = channel, data_dir, thread, bb
+        self.home = os.path.realpath(os.path.expanduser("~"))
+        self.data = os.path.realpath(data_dir) if data_dir else None
+        self.settings, self.event = settings, event
+        self.of_records = bool(RECORDS_TOOL.search(str(event.get("tool_name") or "").lower()))
+        self.line, _ = line_of(thread, bb)
+        self.chat = self.chat_of_line()
+        root = settings.get("channelPrivateRoot") if channel else None
+        self.root = os.path.realpath(root) if root else None
+        self.own = self.own_folders()
+        tools = [os.path.join(self.home, p) for p in CHANNEL_OPEN]
+        self.read_only = [os.path.realpath(p) for p in (*tools, *(os.path.join(self.home, n) for n in STARTUP))]
+        allowed = [*(tools if channel else tools[:len(AGENT_OPEN)]), self.own_output()]
+        if channel:
+            allowed += [*(settings.get("channelPrivateAllow") or []), *(p for p in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(p))]
+        self.allowed = [a for a in {os.path.realpath(p) for p in allowed if p} if not _inside(self.home, a)]
+        program = shutil.which("context-mode")
+        self.records = os.path.dirname(os.path.realpath(program)) if program and _inside(os.path.realpath(program), self.home) else None
+        self.known, self.stands, self.commands, self.named = {}, [], [], []
+
+    def chat_of_line(self):
+        """(bot, chat) of the conversation: whose received files are its own."""
+        try:
+            con = open_ro(os.path.join(self.data_dir, "plugins", "telegram-projects", "data.db"))
+            for one in self.line if con else []:
+                place = Place(con, one)
+                if place.bound:
+                    found = ((place.policy or {}).get("botId"), (place.policy or {}).get("chatId"))
+                    return found if all(isinstance(n, int) for n in found) else None
+        except (OSError, sqlite3.Error, ValueError, AttributeError, TypeError):
+            pass
+        return None
+
+    def own_folders(self):
+        """The folders BB has for the conversation and for those above it, unless one holds others' files."""
+        found = [os.path.realpath(p) for p in environments_of(self.line, self.bb)] or [os.path.realpath(self.event.get("cwd") or os.getcwd())]
+        return [f for f in found if not _inside(self.home, f)
+                and not (self.root and (_inside(f, self.root) or _inside(self.root, f)))]
+
+    def own_output(self):
+        """Claude Code puts a long output of this session into a file and tells the agent to read it."""
+        record, session = self.event.get("transcript_path"), self.event.get("session_id")
+        if not isinstance(record, str) or not session or not re.fullmatch(r"[\w-]+", str(session)):
+            return None
+        return os.path.join(os.path.dirname(record), str(session), "tool-results")
+
+    def without_own_output(self, text):
+        own = self.own_output()
+        for form in (own, own and own.replace(os.path.expanduser("~"), "~", 1)):
+            text = text.replace(form, "own-output") if form else text
+        return text
+
+    def ours(self, thread):
+        """This conversation's thread: one above it, or a subthread."""
+        return thread in self.line or bool(self.thread) and self.thread in line_of(thread, self.bb)[0]
+
+    def made_here(self, full):
+        """Pictures Codex made lie by session: this conversation's own ones are open."""
+        rest = os.path.relpath(full, os.path.join(self.home, ".codex", "generated_images")).split("/")
+        if rest[0] in ("..", "."):
+            return False
+        if rest[0] == str(self.event.get("session_id")):
+            return True
+        try:
+            row = self.bb.execute("select thread_id from events where provider_thread_id=? limit 1", (rest[0],)).fetchone()
+            return bool(row) and self.ours(row[0])
+        except (sqlite3.Error, AttributeError):
+            return False
+
+    def bb_data(self, full):
+        """BB's own folder: only skills, what was made for this conversation and the checkout it works in."""
+        rest = os.path.relpath(full, self.data).split("/")
+        if rest[:2] == ["runtime", "global-skills"] or any(_inside(full, own) for own in self.own):
+            return True
+        if rest[0] == "thread-storage" and len(rest) > 1:
+            return self.ours(rest[1])
+        return any(_inside(full, os.path.join(self.data, one)) for one in own_worktree(self.own, self.data))
+
+    def of_others(self, full):
+        """A folder of another conversation or a file received in another chat."""
+        got = RECEIVED.match(full)
+        if got and os.path.isdir(got.group(1)):
+            return self.chat is None or (int(got.group(2)), int(got.group(3))) != self.chat
+        at = full
+        while at not in ("/", self.home, ""):
+            if TALK.search(os.path.basename(at)) and at not in self.own and os.path.lexists(os.path.join(at, MARKER)):
+                return True
+            try:
+                owner = json.loads(read_plain(os.path.join(at, ".complete.json"))).get("threadId")
+                if isinstance(owner, str) and re.fullmatch(r"(?:isolated:)?thr_\w+", owner):
+                    return not self.ours(owner.removeprefix("isolated:"))
+            except (OSError, ValueError, AttributeError):
+                pass
+            at = os.path.dirname(at)
+        return False
+
+    def closed(self, full):
+        if full not in self.known:
+            if len(self.known) > 5000:
+                raise TooLong
+            self.known[full] = self.is_closed(full)
+        return self.known[full]
+
+    def is_closed(self, full):
+        parts = set(full.split("/"))
+        if ".context-mode" in parts or "context-mode" in parts and os.path.lexists(full) and not any(_inside(full, own) for own in self.own):
+            return True
+        if any(_inside(full, a) for a in self.allowed):
+            return False
+        if _inside(full, os.path.join(self.home, ".codex", "generated_images")) and self.made_here(full):
+            return False
+        if self.data and _inside(full, self.data):
+            return not self.bb_data(full)
+        if self.of_others(full) or AGENT_FILES.search(full) or OTHER_PROCESS.search(full):
+            return True
+        if any(_inside(full, own) for own in self.own):
+            return False
+        if any(_inside(full, os.path.join(self.home, n)) for n in CLOSED) or full.startswith((os.path.join(self.home, ".claude.json"), os.path.join(self.home, ".bb-"))):
+            return True
+        if not self.channel or full == self.home or not _inside(full, self.home):
+            return False
+        got = RECEIVED.match(full)
+        return not (got and self.chat and (int(got.group(2)), int(got.group(3))) == self.chat)
+
+    def of_talks(self, full):
+        """The folder where the conversations have theirs: it says who else the agent talks to."""
+        key = ("talks", full)
+        if key not in self.known:
+            found = False
+            try:
+                with os.scandir(full) as rows:
+                    found = any(TALK.search(row.name) and os.path.lexists(os.path.join(row.path, MARKER)) for _, row in zip(range(2000), rows))
+            except (OSError, ValueError):
+                pass
+            self.known[key] = found or "inbox" in full and bool(
+                re.search(r"/(?:groups|archive)(?:/\d+)?$", full) and os.path.isdir(full) or os.path.isdir(os.path.join(full, "groups")) and os.path.isdir(os.path.join(full, "archive")))
+        return self.known[key]
+
+    def above(self, full, deep=True):
+        """Something closed lies deeper in this folder."""
+        return _inside(self.home, full) or bool(self.records and _inside(self.records, full)) or bool(self.data) and _inside(self.data, full) or self.of_talks(full) \
+            or deep and any(_inside(up, full) and self.of_talks(up) for up in map(os.path.dirname, self.own))
+
+    def places(self, raw, cwd):
+        """Every path the word may mean: braces and patterns as the shell reads them on this very disk."""
+        found, words = [], []
+        for word in braces(raw):
+            word = CLASS_OF_SIGNS.sub("?", os.path.expanduser(word)).replace("[^", "[!")
+            word = re.sub(r"\{[^{}\s,]*\.\.[^{}\s,]*\}", "*", word)
+            unknown = UNKNOWN.search(word) if "/" in word else None
+            if unknown:
+                filled = UNKNOWN.sub("*", word)
+                before = os.path.join(cwd, word[:unknown.start()] or ".")
+                if before.endswith(("/", "/.")) and os.path.realpath(before) == self.home:   # there a name may begin with a dot
+                    words.append(word[:unknown.start()] + ".*" + UNKNOWN.sub("*", word[unknown.end():]))
+                word = filled
+            words.append(word)
+        for word in words:
+            if not word:
+                continue
+            if re.match(r"/dev/(?:std(?:in|out|err)|fd/\d+|null|tty|zero|u?random)$", word):
+                continue
+            whole = os.path.join(cwd, word)
+            found.append(os.path.realpath(whole))
+            if not re.search(r"[*?\[]", word):
+                continue
+            # The part of the pattern that stands over the account's folder, whatever lies deeper.
+            house, parts = self.home.split("/"), os.path.normpath(whole).split("/")
+            if len(parts) >= len(house) and all(fnmatch.fnmatch(h, p) for h, p in zip(house, parts)):
+                found.append(os.path.realpath("/".join(house + parts[len(house):])))
+            hits = list(itertools.islice(glob.iglob(whole), 1000))
+            if len(hits) >= 1000:
+                start = os.path.realpath(re.split(r"[^/]*[*?\[]", whole)[0])
+                if self.above(start):
+                    raise TooLong
+                hits = []   # many files of one ordinary folder
+            found += [os.path.realpath(hit) for hit in hits]
+        return found
+
+    def path_problem(self, raw, cwd, down=True):
+        return any(self.closed(full) or down and self.above(full) for full in self.places(raw.strip("'\""), cwd))
+
+    def writes_tools(self, raw, cwd):
+        """Would a change there change how the agent's programs, or this check, start?"""
+        for full in self.places(raw.strip("'\""), cwd):
+            if "/.bb/" in full + "/":
+                return True
+            if any(_inside(full, own) for own in self.own):
+                continue
+            if any(_inside(full, tools) or _inside(tools, full) and not _inside(self.home, full) for tools in self.read_only):
+                return True
+        return False
+
+    def leading_folder(self, text, cwd):
+        """(folders, the rest of the line) for `cd /a; cd b; …` at its start, while those folders are there to go to."""
+        found = []
+        while step := re.match(r"""\s*(?:set -[a-z]+\s*(?:;|&&|\n)\s*)?cd\s+("[^"$`\n]*"|'[^'\n]*'|[^\s;&|<>$`"'()*?\[{]+)\s*(?:;|&&|\n)""", text):
+            to = step.group(1).strip("'\"")
+            full = os.path.realpath(os.path.join(cwd, os.path.expanduser(to)))
+            if not to or to == "-" or not os.access(full, os.X_OK) or not os.path.isdir(full):
+                break
+            found.append(full)
+            cwd, text = full, text[step.end():]
+        return found, text
+
+    @staticmethod
+    def only_named(name, after, text):
+        """X=~/.codex opens nothing by itself, when all the line does with X is $X: that is judged where it stands."""
+        if name not in AGENT_HOMES and not re.match(r"[ \t]*(?:;|&&|\n|$)", after):
+            return False   # given to a program
+        own = next((found for found in ASSIGNED.finditer(text) if found.group(1) == name), None)
+        rest = text[:own.start()] + " " + text[own.end():] if own else text   # a second X=… is a use of it
+        return not re.search(r"environ|getenv|process\.env|\bENV\b", rest) and not re.search(r"\b" + name + r"\b", re.sub(r"\$(?:" + name + r"\b|\{" + name + r"\})", " ", rest))
+
+    def text_problem(self, text, cwd, shell=True, depth=0):
+        """The reason to refuse a command line or code, or None."""
+        if depth > 4:
+            raise TooLong
+        refuse = CHANNEL_HOME_REASON if self.channel else ACCOUNT_REASON
+        whole = expand_known(text, self.thread, self.data_dir)
+        if shell:
+            whole = re.sub(r"""(["'])(/[^"'\s$`*?]*)\1(?=/)""", r"\2", whole)   # "/some/folder"/file is one word
+            whole = AGENT_HOME_KEPT.sub(lambda found: found.group(1) if self.only_named(found.group(2), whole[found.end():], text) else found.group(0), whole)
+        code = joined_names(whole)
+        folders, here, unsure, fed = [cwd], cwd, False, []
+        if shell:
+            text, fed = without_heredocs(whole)
+            for body in fed:
+                problem = self.text_problem(body, cwd, True, depth + 1)
+                if problem:
+                    return problem
+            if self.channel and re.search(r"\$\{(?:HOME|PWD|OLDPWD)[^}\w]", text):
+                return refuse
+            leading, text = self.leading_folder(text, cwd)
+            if any(self.closed(f) or self.of_talks(f) or os.path.basename(f) in (".codex", ".claude") or self.channel and self.above(f) for f in leading):
+                return refuse
+            if leading:
+                cwd = here = leading[-1]
+                folders = [cwd]
+            before = []
+            for step in CHANGES_FOLDER.finditer(QUOTED_WORD.sub("''", text)):
+                if step.group("open"):
+                    before.append(here)
+                elif step.group("close"):
+                    here = before.pop() if before else here
+                else:
+                    to = step.group("to").strip("'\"")
+                    if re.search(r"[$`]", to) or to == "-":
+                        unsure = True
+                        continue
+                    stands = self.places(to or "~", here)
+                    here = stands[-1] if stands else here
+                    folders += [f for f in stands if f not in folders]
+                if len(folders) > 40:
+                    raise TooLong
+            named = [f for m in RUN_IN.findall(text) if "$" not in m for f in self.places(m.strip("'\""), here)]
+            self.stands = [f for f in named if os.path.isdir(f)]
+            folders += [f for f in dict.fromkeys(named) if f not in folders and os.path.isdir(f)]
+            if any(self.closed(f) or os.path.basename(f) in (".codex", ".claude") or self.of_talks(f) or self.channel and self.above(f) for f in folders[1:]):
+                return refuse
+        else:
+            text = whole
+        if OTHER_PROCESS.search(text) or shell and "dotglob" in text:
+            return refuse
+        if SIGN_IN_FILE.search(whole) or SIGN_IN_FILE.search(code):
+            return SETTINGS_REASON
+        own = {os.path.basename(o) for o in self.own}
+        if any(name not in own and any(os.path.isdir(os.path.join(root, name)) for root in {os.path.dirname(o) for o in self.own} | {os.path.join(self.home, "conversations")})
+               for name in set(TALK_NAMED.findall(whole))):
+            return refuse
+        pieces = {w for t in (whole, code) for w in TELEGRAM_PATH_SEPARATORS.split(t) if w.strip("/.") and ("/" in w or w.startswith((".", "~")))}
+        if any(self.path_problem(w, one, False) for one in folders for w in pieces):
+            return refuse
+        for inside, before in WALKING.findall(code):
+            for raw in [before] if before else [a or b or c for a, b, c in LITERAL.findall(inside)]:
+                if raw.startswith(("/", "~", "..")) and self.path_problem(raw, here):
+                    return refuse
+        if (not shell or re.search(r"\b(?:python\d*|node|perl|ruby)\b", whole)) and any(self.writes_tools(w, here) for found in WRITING.findall(code) for w in found if "/" in w or w.startswith("~")):
+            return READ_ONLY_REASON
+        if not shell:
+            return None
+        segments = shell_segments(text)
+        self.commands = [words[0] for words, _ in segments]
+        self.named = [full for words, _ in segments for w in words[1:] if w.startswith(("/", "~", ".")) for full in self.places(w, here)] if "xargs" in text else []
+        for words, fed_by in segments:
+            problem = self.command_problem(words, fed_by, cwd, here, folders, unsure, refuse, depth)
+            if problem:
+                return problem
+        return None
+
+    def command_problem(self, words, fed, cwd, here, folders, unsure, refuse, depth):
+        if os.path.basename(words[0]) in RUNNERS:
+            for i, word in enumerate(words[1:], 1):
+                if os.path.basename(word) in GOES_DOWN | WITH_R and command_name(words)[0] != os.path.basename(word):
+                    problem = self.command_problem(words[i:], True, cwd, here, folders, unsure, refuse, depth)
+                    if problem:
+                        return problem
+        name, args = command_name(words)
+        if name in ("cd", "pushd", "popd"):
+            return None   # where the line goes is judged step by step, before its commands
+        if name in OPEN_PROGRAMS and not fed and not [a for a in args if a not in ("-i", "-l", "-q", "-u", "-il", "-li", "--login", "-")]:
+            return NESTED_REASON   # an open shell is then told what to do past this check
+        if name == "ssh" and args != ["-V"]:
+            hosts = [i for i, a in enumerate(args) if not a.startswith("-")]
+            if args and not any(re.search(r"(?:^|@)(?:localhost|127\.\d+\.\d+\.\d+|::1|0\.0\.0\.0)$", a) for a in args):
+                return None if len(hosts) > 1 or fed else NESTED_REASON   # another machine: not this account
+            return NESTED_REASON
+        nested = name in SHELLS or name == "ssh" or any(os.path.basename(w) in SHELLS for w in words)
+        targets = [w[1:] for w in words if w.startswith("\0")]   # where the output goes
+        args = [w for w in args if not w.startswith("\0")]
+        shallow = any(re.fullmatch(r"-maxdepth|-L|--max-depth(?:=[01])?|-d", w) and (w.endswith(("=0", "=1")) or args[i + 1:i + 2] in (["0"], ["1"])) for i, w in enumerate(args))
+        goes_down = (name in GOES_DOWN or any(re.fullmatch(r"-[A-Za-z]*R[A-Za-z]*|--(?:recursive|archive|dereference-recursive|no-index)\b.*", w) for w in args)
+                     or name in WITH_R and any(re.fullmatch(r"-[A-Za-z]*r[A-Za-z]*|(?:-d)?recurse|--directories=recurse", w) for w in args)
+                     or any(a == "-m" and b in PYTHON_M for a, b in zip(args, args[1:]))) and not (
+                         shallow and name in {"find", "tree", "du", "fd", "fdfind"} and not {"-exec", "-execdir", "-ok", "-x", "-X"} & set(args))
+        if name in PATTERN_FIRST:
+            given = [i for i, w in enumerate(args) if re.fullmatch(r"-[a-zA-Z]*e|--regexp", w)]
+            if given:
+                args = [w for i, w in enumerate(args) if i - 1 not in given]
+            elif not any(re.match(r"-[a-zA-Z]*f\b" if name in ("sed", "awk", "gawk", "jq") else r"-[a-zA-Z]*(?:f\b|e)|--(?:regexp|files?)\b", w) for w in args):
+                skip = next((i for i, w in enumerate(args) if not w.startswith("-")), None)
+                args = args if skip is None else args[:skip] + args[skip + 1:]
+        plain = [w for w in args if not w.startswith("-")]
+        put = targets + (plain if name in CHANGES or name == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", w) for w in args)
+                         else plain if name == "mv" else plain[-1:] if name in MOVES else [])
+        put += [b for a, b in zip(args, args[1:]) if name in MOVES and a in ("-t", "--target-directory")]
+        put += [w.split("=", 1)[1] for w in args if re.match(r"(?:of|--target-directory|--output|--directory-prefix)=", w)]
+        put += [w[2:] for w in args if name in ("curl", "wget") and re.match(r"-[oOP][^\s-]", w)]
+        put += [b for a, b in zip(args, args[1:]) if name in ("unzip", "tar", "curl", "wget") and a in ("-d", "-C", "-o", "-O", "-P", "--output", "--directory")]
+        if any(self.writes_tools(w, one) for w in put for one in {cwd, here}):
+            return READ_ONLY_REASON
+        if name == "git" and {"add", "stash", "commit", "clean"} & set(args) and any(self.above(one, self.of_records) for one in (here, *self.stands)):
+            return refuse
+        if goes_down and not any(os.path.lexists(full) for w in plain for full in self.places(w, here)):
+            # No folder is named: it goes down from where it stands, or from what it is fed.
+            fed_with = self.named if "xargs" in map(os.path.basename, self.commands) else ()
+            if any(self.above(one, self.of_records) for one in (here, *self.stands, *fed_with)):
+                return refuse
+        for word in args:
+            if nested and re.search(r"\s|;", word):
+                problem = self.text_problem(word, here, True, depth + 1)
+                if problem:
+                    return problem
+            if name in ("scp", "rsync", "rclone") and re.match(r"(?:[\w.-]+@)?[\w.-]+:(?!//)", word):
+                continue   # a folder of another machine
+            for part in {word, *re.split(r"[=:,]", word)}:
+                if not part or part.startswith("-") or re.search(r"\s", part) and not os.path.isabs(part):
+                    continue
+                into = name in MOVES and len(plain) > 1 and word == plain[-1] and not self.channel
+                for one in folders:
+                    for full in self.places(part, one):
+                        if ("/" in part or part.startswith(("~", "."))) and self.closed(full):
+                            return refuse
+                        if name in MOVES and os.path.basename(full) in (".codex", ".claude", ".bb") or self.channel and full == self.home and name not in SAYS:
+                            return refuse
+                        if (part == word or part.strip("/")) and not into and (
+                                self.above(full) and (goes_down or self.channel and name not in ONLY_NAMES) or name not in SAYS and self.of_talks(full)):
+                            return refuse
+                if unsure and not os.path.isabs(part):
+                    # A folder only the run will tell: the nearest that matter are tried, and what is really there counts.
+                    for one in (self.home, os.path.dirname(cwd)):
+                        if any(full != one and os.path.exists(full) and self.closed(full) for full in self.places(part, one)):
+                            return refuse
+        return None
+
+
+def expand_known(text, thread=None, data_dir=None):
+    """$HOME, and what the command itself names just before: X=/some/folder; ls $X."""
+    text, known = FOLDS.sub("", text), {}
+    if thread:   # the agent has these in its command line, the check may not
+        known = {"BB_THREAD_ID": thread, "BB_THREAD_STORAGE": os.path.join(data_dir or "", "thread-storage", thread)}
+    for name, folder in AGENT_HOMES.items():
+        known[name] = os.environ.get(name) or os.path.join(os.path.expanduser("~"), folder)
+    bound = 2 * len(text) + 20_000
+
+    def put(found):
+        name = found.group(1) or found.group(2)
+        return known.get(name) or os.environ.get(name) or found.group(0)
+
+    def told(text):
+        text, before = VARIABLE.sub(put, text), None
+        for _ in range(4):
+            if text == before:
+                break
+            before, text = text, OR_ELSE.sub(lambda found: known.get(found.group(1)) or os.environ.get(found.group(1)) or (
+                "$" + found.group(1) if found.group(2)[-1] == "?" else found.group(3)), text)
+        return text
+    for name, listed in LISTED.findall(text):   # a loop over names given in the line itself
+        try:
+            items = shlex.split(listed)
+        except ValueError:
+            continue
+        if 0 < len(items) <= 64 and not any(re.search(r"[{},\s]", item) for item in items):
+            known[name] = items[0] if len(items) == 1 else "{" + ",".join(items) + "}"
+    for name, more, value in ASSIGNED.findall(text):
+        program = PROGRAM_FOUND.fullmatch(value)
+        value = program.group(1) if program else "$" + name if "$(" in value or "`" in value else told(re.sub(r"""["']""", "", value))   # what a command prints is not known
+        known[name] = known.get(name, "") + value if more else value
+        if len(known[name]) > 4000:
+            value = re.sub(r"/(?:\.?/)+", "/", known[name].lstrip())
+            if len(value) > 4000 and value[:1] in ("/", "~", ".", "$") and (len(value) <= 4096 or re.search(r"\s", value)):
+                raise TooLong
+            known[name] = value if len(value) <= 4000 else "$" + name   # data: no path is that long
+    text = told(text)
+    if len(text) > bound:
+        raise TooLong
+    return text
+
+
+def joined_names(text):
+    """Code as it would name its files: the account's folder in words, and the parts of one path put together."""
+    home = os.path.expanduser("~")
+    text = AGENT_HOME_IN_CODE.sub(lambda found: "'" + home + "/" + AGENT_HOMES[found.group(1)] + "'", text)
+    text = HOME_IN_CODE.sub(lambda found: "'" + home + (found.group(1) or found.group(2) or "") + "'", text)
+
+    def put(found):
+        part, last = found.group(0), None
+        while part != last:
+            last, part = part, JOINED.sub(lambda sign: "" if sign.group(1) == "+" else "/", part)
+        return part
+    bound = 3 * len(text) + 20_000
+    for _ in range(3):   # home = …; folder = home + "/x"; open(folder + "/y")
+        text = before = JOINING.sub(put, text)
+        for name, value in list(dict.fromkeys(NAMED_IN_CODE.findall(text)))[:40]:
+            plain = value[1:-1] if value[0] in "'\"`" else None
+            if plain is not None and not (re.search(r"[/~]|\s", plain) or plain in ("claude", "codex", "bb")):
+                continue
+            if plain is not None:
+                text = re.sub(r"\$?\{" + name + r"\}", lambda _: plain, text)
+            text = re.sub(r"(?<![\w.$'\"/-])" + name + r"(?![\w'\"]|\s*=[^=])", lambda _: value, text)
+            if len(text) > bound:
+                raise TooLong
+        if text == before:
+            break
+    return JOINING.sub(put, text)
+
+
+def started_programs(text):
+    """The command lines that code starts: system("…"), run(["…", "…"]), spawn("…", ["…"])."""
+    found = []
+    for inside in dict.fromkeys(STARTS_PROGRAM.findall(text) + STARTS_PROGRAM.findall(joined_names(text))):
+        depth, end = 1, len(inside)
+        for i, sign in enumerate(inside):
+            depth += (sign == "(") - (sign == ")")
+            if not depth:
+                end = i
+                break
+        parts = [a or b or c for a, b, c in LITERAL.findall(inside[:end])]
+        if parts:
+            found.append(parts[0] if re.search(r"\s", parts[0]) else shlex.join(parts))
+    return found
+
+
+def closing_bracket(text, at):
+    """Where the $( opened before `at` ends."""
+    depth = 1
+    while at < len(text):
+        sign = text[at]
+        if sign == "\\":
+            at += 1
+        elif sign == "'":
+            at = text.find("'", at + 1)
+            if at < 0:
+                break
+        elif sign == '"':
+            at += 1
+            while at < len(text) and text[at] != '"':
+                at = closing_bracket(text, at + 2) if text.startswith("$(", at) else at + (text[at] == "\\")
+                at += 1
+        elif sign in "()":
+            depth += 1 if sign == "(" else -1
+            if not depth:
+                return at
+        at += 1
+    return len(text)
+
+
+QUOTED, DOLLAR_QUOTED = re.compile(r"'[^']*'"), re.compile(r"\$'(?:\\.|[^'\\])*'", re.S)
+BACKTICKED = re.compile(r"`((?:\\.|[^`\\])*)`", re.S)
+FED_MARK = re.compile(r"""<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|()<>'"\\`])+)""")
+CASE_OPENS = re.compile(r"\s*(?:(?:then|do|else|elif|if|while|until|time|!|\{)\s+)*case\s.*\sin(?:\s|$)", re.S)
+CALLS_BB = re.compile(r"(?<!\w)bb(?!\w)|BB_CLI|vallis-")
+NOTHING_BEFORE_BB = re.compile(r"(?:\$\(\)|\$''|\$\{[^{}]*\})+(?=\\?bb\s)")
+RUNS_TEXT = {*SHELLS, "trap"}
+RUNS_TEXT_NAMED = re.compile(r"(?<![\w.-])(?:" + "|".join(sorted(RUNS_TEXT)) + r")(?![\w.-])")
+
+
+def calls_bb(text):
+    return bool(CALLS_BB.search(re.sub(r"\\\n|[\\'\"]", "", text)))
+
+
+class Frame:
+    """A part of a shell text read by its own rules, until the sign that ends it."""
+    SIGNS = {
+        "line": re.compile(r"""[\\'"`#;&|()\n]|\$'|\$\(|\$\{|<<|[<>]\(|[<>]&|&>"""),   # commands
+        "text": re.compile(r"""[\\"`]|\$\(|\$\{"""),                                      # "…"
+        "fed": re.compile(r"""[\\`]|\$\(|\$\{"""),                                        # a text given to a command
+        "name": re.compile(r"""[\\'"`}]|\$'|\$\(|\$\{"""),                                # ${…}
+        "name in text": re.compile(r"""[\\"`}]|\$\(|\$\{"""),
+        "sum": re.compile(r"""[\\`();&|\n]|\$\(|\$\{"""),                                 # $((…))
+    }
+
+    def __init__(self, kind, joined=False, sum_like=False):
+        self.kind, self.signs, self.line = kind, self.SIGNS[kind], []
+        self.joined = joined       # its end does not end the word around it
+        self.sum_like = sum_like   # looks like $((…)) and is read as commands
+        self.fed, self.cases, self.depth = [], 0, 0
+
+
+def is_sum(text, at):
+    """$((…)) and not a $( (…) ): the first bracket's own end is followed by another. Returns (it is, how much was read)."""
+    depth = 0
+    for sign in re.compile(r"""[()'"\\;\n]""").finditer(text, at):
+        if sign.group() not in "()":
+            return False, sign.start() - at
+        depth += 1 if sign.group() == "(" else -1
+        if not depth:
+            return text.startswith(")", sign.end()), sign.start() - at
+    return False, len(text) - at
+
+
+def commands_run(text):
+    """The commands a shell line runs, each by itself and at any depth, that call bb or the platform's own programs."""
+    found, waiting, read, most = {}, [], 0, 4 * len(text) + 100_000
+
+    def count(much):
+        nonlocal read
+        read += much
+        if read > most:
+            raise TooLong
+
+    def later(kind, text):
+        count(len(text))
+        waiting.append((kind, text))
+
+    def ended(frame):
+        line, frame.line = "".join(frame.line), []
+        if CASE_OPENS.match(line):
+            frame.cases += 1
+        elif re.match(r"\s*esac\b", line):
+            frame.cases = max(0, frame.cases - 1)
+        if calls_bb(line):
+            line = NOTHING_BEFORE_BB.sub("", line)
+            found[line.strip()] = True
+            if RUNS_TEXT_NAMED.search(line):
+                try:
+                    words = shlex.split(line)
+                except ValueError:
+                    words = line.split()
+                for i, word in enumerate(words):
+                    name = os.path.basename(word)
+                    if name not in RUNS_TEXT:
+                        continue
+                    rest = words[i + 1:]
+                    count(len(rest))
+                    if name in ("eval", "watch", "parallel"):
+                        later("line", " ".join(rest))
+                    elif name == "trap":
+                        later("line", rest[0] if rest else "")
+                    else:
+                        for n, w in enumerate(rest[:-1]):
+                            if w == "<<<" or re.fullmatch(r"-\w*c|--command", w):
+                                later("line", rest[n + 1])
+
+    later("line", text)
+    while waiting:
+        kind, text = waiting.pop()
+        if not calls_bb(text):
+            continue
+        frames, at, word_goes_on = [Frame(kind)], 0, -1
+        while True:
+            frame = frames[-1]
+            sign = frame.signs.search(text, at)
+            frame.line.append(text[at:sign.start() if sign else len(text)])
+            if not sign:
+                break
+            start, at, sign = sign.start(), sign.end(), sign.group()
+            if sign == "\\":
+                if text[at:at + 1] != "\n":
+                    frame.line.append(text[start:at + 1])
+                at += 1
+                word_goes_on = at
+            elif sign == "`":
+                whole = BACKTICKED.match(text, start)
+                if whole:
+                    later("line", re.sub(r'\\([`$\\"])' if frame.kind in ("text", "name in text") else r"\\([`$\\])", r"\1", whole.group(1)))
+                    frame.line.append("$()")
+                    at = whole.end()
+            elif sign in ("$(", "<(", ">(") or sign == "(" and frame.kind == "line":
+                if sign == "(":
+                    ended(frame)
+                else:
+                    frame.line.append("$()")
+                twice = text.startswith("(", at) and sign in ("$(", "(")
+                counted, more = is_sum(text, at) if twice else (False, 0)
+                count(more)
+                frames.append(Frame("sum" if counted else "line", sign != "(", twice))
+            elif sign == "${":
+                frame.line.append(sign)
+                frames.append(Frame("name in text" if frame.kind in ("text", "name in text", "fed") else "name"))
+            elif sign == "}":
+                frames.pop()
+                kept = "".join(frame.line)
+                frames[-1].line.append(kept + sign)
+                count(len(kept))
+                given = re.split("[-+=]", kept, maxsplit=1)[1:]
+                if given and re.match(r"\s*\S+\s+\S", given[0]):   # ${x:-a command}
+                    later("line", given[0])
+            elif sign in ("'", "$'"):
+                whole = (QUOTED if sign == "'" else DOLLAR_QUOTED).match(text, start)
+                if whole:
+                    frame.line.append(whole.group())
+                    at = whole.end()
+            elif sign == '"':
+                if frame.kind == "text":
+                    frames.pop()
+                    frames[-1].line.append(sign + "".join(frame.line) + sign)
+                else:
+                    frames.append(Frame("text"))
+            elif sign == "#":
+                if start == 0 or text[start - 1] in " \t\n;&|()" and start != word_goes_on:
+                    end = text.find("\n", at)
+                    at = end if end >= 0 else len(text)
+                else:
+                    frame.line.append(sign)
+            elif sign == "<<":
+                mark = FED_MARK.match(text, start)
+                if text.startswith("<", at):
+                    frame.line.append(" <<< ")
+                    at += 1
+                elif mark:
+                    frame.line.append(" ")
+                    frame.fed.append((mark.group(1), re.sub(r"""\\(.)|['"]""", lambda one: one.group(1) or "", mark.group(2)), bool(re.search(r"""['"\\]""", mark.group(2)))))
+                    at = mark.end()
+                else:
+                    frame.line.append(sign)
+            elif sign in ("<&", ">&", "&>"):
+                frame.line.append(sign)
+            elif sign == ")" and frame.kind == "sum" and frame.depth > 0:
+                frame.depth -= 1
+                ended(frame)
+            elif sign == "(":   # in $((…))
+                frame.depth += 1
+                ended(frame)
+            elif sign == ")":
+                ended(frame)
+                if len(frames) > 1 and not frame.cases:
+                    frames.pop()
+                    word_goes_on = at if frame.joined else -1
+            else:   # ; & | and a new line
+                ended(frame)
+                if sign == "\n" and frame.fed:
+                    shell = RUNS_TEXT_NAMED.search(text, text.rfind("\n", 0, start) + 1, start)
+                    for tabs, mark, quoted in frame.fed:
+                        end = re.compile(("^\t*" if tabs else "^") + re.escape(mark) + r"$", re.M).search(text, at) \
+                            or re.compile(("^\t*" if tabs else "^") + re.escape(mark) + r"(?=\))", re.M).search(text, at)
+                        count((end.end() if end else len(text)) - at)
+                        if not end:
+                            break   # what follows is read as commands
+                        body, at = text[at:end.start()], end.end() + text.startswith("\n", end.end())
+                        if shell or frame.sum_like:
+                            later("line", body)
+                        if not quoted:
+                            later("fed", body)
+                    frame.fed = []
+        for frame in reversed(frames):   # what was not closed
+            ended(frame)
+    return list(found)
+
+
+def run_in_heredocs(text):
+    """What the shell runs inside a text it feeds to a command: $(…) and `…`, unless the text's mark is quoted."""
+    found = []
+    for quote, _, _, body in HEREDOC.findall(text) if "<<" in text else ():
+        if quote:
+            continue
+        found += [re.sub(r"\\([`$\\])", r"\1", run) for run in re.findall(r"\\.|`((?:\\.|[^`\\])*)`", body, re.S) if run]
+        for start in re.finditer(r"\\.|\$\(", body, re.S):
+            if start.group()[0] == "\\":
+                continue   # this sign is only text
+            run = body[start.end():closing_bracket(body, start.end())]
+            if re.search(r"\bcase\b|#|<<|\$'|`", run):   # there a bracket may stand alone
+                found.append(body[start.end():])
+                break
+            found.append(run)
+            if len(found) > 200:
+                raise TooLong
+    return found
+
+
+def without_heredocs(text):
+    """(the command line without the texts fed to its commands, those of the texts that a shell runs)."""
+    fed = []
+
+    def cut(found):
+        line = text[text.rfind("\n", 0, found.start()) + 1:found.start()] + found.group(3)
+        if any(os.path.basename(w) in SHELLS for w in re.split(r"[\s;&|()]+", line)):
+            fed.append(found.group(4))
+        return " <fed " + found.group(3) + "\n"
+    return HEREDOC.sub(cut, text), fed
+
+
+def bare(text):
+    """The command line without what it only says: texts of messages and commits, patterns to look for, documents it writes."""
+    def cut(found):
+        line = text[text.rfind("\n", 0, found.start()) + 1:found.start()] + found.group(3)
+        runs = re.search(r"\b(?:python\d*|node|bash|sh|zsh|dash|perl|ruby|eval|psql|sqlite3|bb)\b", line)
+        headers = "\n".join(patched_files(found.group(4)))
+        return found.group(0) if runs else " <fed " + found.group(3) + "\n" + headers + "\n"
+    text = HEREDOC.sub(cut, text)
+    if not re.search(r"\b(?:ssh\s*\(\)|function\s+ssh|alias\b)", text):
+        text = OTHER_MACHINE.sub(lambda found: found.group(1) + "there", text)
+    parts, said = re.findall(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^;&|\n"'\\])+|[;&|\n"'\\]+""", text, re.S), []
+    for part in parts:
+        head = part.split()
+        if head and (os.path.basename(head[0]) == "bb" or head[0] == "git" and "commit" in head):
+            part = PROSE.sub(" -", part)
+        elif head and os.path.basename(head[0]) in ("grep", "egrep", "fgrep", "rg"):
+            if not FOUND_BY.search(part):
+                part = re.sub(r"""^(\s*\S+(?:\s+(?:-[a-zA-Z]*[ABCm]\s+\d+|-[a-zA-Z]*d\s+[a-z]+|-\S+))*\s+)("[^"`$]*"|'[^']*'|[^\s'"`$|;&<>/~(){}*-][^\s'"`$|;&<>/~(){}*]*(?=\s|$))""", r"\1word", part, count=1)
+        said.append(part)
+    return "".join(said)
+
+
+def shell_segments(text):
+    """[(the words of a single command, whether something is fed to it)]; a word that starts with \\0 is where output goes."""
+    def split(part):
+        lexer = shlex.shlex(part, posix=True, punctuation_chars=";&|()\n")
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
+        return list(lexer)
+    text = text.replace("\0", "")
+    try:
+        words = split(text)
+    except ValueError:
+        words = []
+        for row in text.split("\n"):
+            try:
+                words += [*split(row), ";"]
+            except ValueError:
+                words += [*re.sub(r"['\"]", " ", row).split(), ";"]
+    found, fed, out = [[]], [False], False
+    for word in words:
+        if word and not word.strip(";&|()\n"):
+            found.append([])
+            fed.append(word == "|" or word == "|&")
+            continue
+        sign = re.match(r"\d*(>{1,2}|<{1,3})\|?&?", word)
+        if sign:
+            word, out = word[sign.end():], sign.group(1)[0] == ">"
+            fed[-1] = fed[-1] or not out
+            if not word:
+                continue
+        parts = [w for w in re.split(r"`|\$\(", word) if w]
+        found[-1] += ["\0" + parts[0], *parts[1:]] if out and parts else parts
+        out = False
+    return [(words, feeds) for words, feeds in zip(found, fed) if words]
+
+
+def command_name(words):
+    for i, word in enumerate(words):
+        if word == "command" and words[i + 1:i + 2] in (["-v"], ["-V"]):
+            return word, words[i + 1:]
+        if re.match(r"[A-Za-z_]\w*=", word) or word.startswith(("-", "\0")) or os.path.basename(word) in WRAPPERS or re.fullmatch(r"[\d.]+[smhd]?", word):
+            continue
+        return os.path.basename(word), words[i + 1:]
+    return "", words
+
+
+def starts_agent(text, shell):
+    if NESTED.search(text) or PACKAGES.search(text):
+        return True
+    for words, _ in shell_segments(without_heredocs(expand_known(text))[0]) if shell else ():
+        name = command_name(words)[0]
+        behind = os.path.basename(words[0]) in RUNNERS and name != "command" and any(os.path.basename(w) in ("codex", "claude") and "=" not in w for w in words[1:])
+        if (name in ("codex", "claude") or behind) and not {"--version", "--help", "-h", "-V"} & set(words):
+            return True
+    return False
+
+
+def patched_files(text):
+    """The files a patch changes: the lines it puts there are text, not a command."""
+    return re.findall(r"(?m)^\s*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", text)
+
+
+# Words of a tool call that are text for people or for a file, not a place.
+TEXT_FIELDS = {"content", "new_string", "old_string", "new_str", "old_str", "file_text", "text", "message", "prompt", "description", "query",
+               "queries", "title", "body", "caption", "intent", "label", "code", "command", "commands", "script", "pattern", "language", "chars", "plan"}
+WRITES = {"write", "edit", "multiedit", "notebookedit", "apply_patch"}
+
+
+def folders_of(event, cwd=None):
+    """Where a call works: the conversation's folder; for a tool of context-mode also the repositories it lies in."""
+    cwd = cwd or str(event.get("cwd") or os.getcwd())
+    if not RECORDS_TOOL.search(str(event.get("tool_name") or "").lower()):
+        return [cwd]
+    found, at = [cwd], os.path.dirname(os.path.realpath(cwd))
+    while at != os.path.dirname(at):   # every one of them: which it takes is for the tool to decide
+        kept = os.path.join(at, ".git")
+        if os.path.lexists(os.path.join(kept, "HEAD")) or os.path.lexists(kept) and not os.path.isdir(kept):
+            found.append(at)
+        at = os.path.dirname(at)
+    return found
+
+
+def records_problem(event, tool_input):
+    """A tool of context-mode in a guest conversation: its own records, whatever else the store of the folder holds."""
+    found = RECORDS_TOOL.search(str(event.get("tool_name") or "").lower())
+    if not found:
+        return None
+    name, given = found.group(1).replace("-", "_"), tool_input if isinstance(tool_input, dict) else {}
+    if name in ("execute", "batch"):   # what they run is judged as a command is
+        return None
+    if name == "index":   # and what it reads, as a file is; a file is named by its path from the folder the tool works in
+        path, names = str(given.get("path") or "").strip(), [str(given.get("source") or "").strip()]
+        for base in folders_of(event) if path else ():
+            full = os.path.normpath(os.path.join(base, os.path.expanduser(path)))
+            try:
+                names += [os.path.relpath(f, base) for f in ([os.path.join(full, n) for n in os.listdir(full)] if os.path.isdir(full) else [full]) if os.path.isfile(f)]
+            except (OSError, ValueError):
+                continue
+        return RECORDS_LABEL_REASON if any(RECORDS_NUMBER.fullmatch(n) for n in names) else None
+    if name == "search":
+        asked = given.get("queries")
+        if given.get("scope") == "session" and isinstance(asked, list) and any(isinstance(q, str) and q.strip() for q in asked):
+            return None
+    if name == "resume" and (not given.get("session") or given["session"] == event.get("session_id")):
+        return None
+    return RECORDS_REASON
+
+
+def named_places(value, field=""):
+    """Every string of a tool call that may name a file, in lists and nested fields too."""
+    if isinstance(value, dict):
+        return [p for k, v in value.items() if k not in TEXT_FIELDS for p in named_places(v, k)]
+    if isinstance(value, list):
+        return [p for v in value for p in named_places(v, field)]
+    if not isinstance(value, str) or len(value) > 4096 or "\n" in value:
+        return []
+    value = value.removeprefix("file://")
+    if "://" in value or not ("/" in value or value.startswith(("~", "."))):
+        return []
+    return [value] if not re.search(r"\s", value) or os.path.isabs(value) or os.path.lexists(os.path.expanduser(value)) else []
+
+
+def account_problem(tool, commands, code, paths, cwd, tool_input, reach):
+    """Every guest conversation: the agent's settings, its sign-in and records and other conversations' files are closed."""
+    paths = list(paths)
+    if tool == "apply_patch":
+        paths += [f.strip() for text in [*commands, *(v for v in tool_input.values() if isinstance(v, str))] for f in patched_files(text)]
+        texts = []
+    else:
+        texts = [(c, True) for c in commands] + code
+    if sum(len(t) for t, _ in texts) > 200_000:
+        raise TooLong
+    texts += [(program, True) for text, _ in list(texts) for program in started_programs(text)]
+    texts += [(run, True) for text, shell in list(texts) if shell for run in run_in_heredocs(expand_known(text))]
+    places = named_places(tool_input)
+    said = [bare(t) if shell else t for t, shell in texts]
+    named = [*said, *(joined_names(t) for t in said), *paths, *places]
+    named += [os.path.normpath(os.path.join(cwd, w)) for t in named for w in re.split(r"[\s'\"=;|&<>()]+", t) if "/." in w and "//" not in w]
+    if any(AGENT_FILES.search(reach.without_own_output(t)) for t in [*named, cwd]):
+        return SETTINGS_REASON
+    if any(RECORDS_NAMED.search(t) for t in said):
+        return RECORDS_REASON
+    if any(SIGN_IN_NAMED.search(t) and AGENT_NAMED.search(t) and (HOME_NAMED.search(t) or os.path.dirname(reach.home) + "/" in t) for t in said):   # in parts, by a loop, from a variable: it is still this file
+        return SETTINGS_REASON
+    if any(starts_agent(t, shell) for t, (_, shell) in zip(said, texts)):
+        return NESTED_REASON
+    if reach.home != "/":
+        if tool.lower() in WRITES and any(reach.writes_tools(p, cwd) for p in paths):
+            return READ_ONLY_REASON
+        if (any(reach.path_problem(p, cwd) for p in paths) or reach.path_problem(cwd, cwd, reach.channel)
+                or any(reach.path_problem(p, cwd, reach.channel and reach.home in reach.places(p, cwd)) for p in places)):
+            return CHANNEL_HOME_REASON if reach.channel else ACCOUNT_REASON
+        for text, (_, shell) in zip(said, texts):
+            problem = reach.text_problem(text, cwd, shell)
+            if problem:
+                return problem
+    if reach.channel:
+        return private_problem([t for t, _ in texts], paths, cwd,
+                               {"privateRoot": reach.settings.get("channelPrivateRoot"), "privateAllow": reach.settings.get("channelPrivateAllow") or []})
+    return None
+
+
+# What the bridge itself puts into a conversation's folder: links to the installation's connections and one approval.
+LINKED = (".codex/config.toml", ".mcp.json")
+KNOWN_KEYS = {"$schema", "enableAllProjectMcpServers", "enabledMcpjsonServers", "permissions"}
+SET_ASIDE = ".set-aside-"
+
+
+def hooks_off(path):
+    """Does this settings file switch the agent's hooks off? One that cannot be read counts as such if it says so in words."""
+    try:
+        text = read_plain(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+    if path.endswith(".json"):
+        try:
+            data = json.loads(text) if text.strip() else {}
+            return not isinstance(data, dict) or bool(data.get("disableAllHooks"))
+        except ValueError:
+            return "disableAllHooks" in text
+    try:
+        import tomllib
+        def off(value):
+            return isinstance(value, dict) and any((k in ("hooks", "codex_hooks") and v is False) or off(v) for k, v in value.items())
+        return off(tomllib.loads(text))
+    except (ImportError, ValueError):
+        return bool(re.search(r"hooks[\"']?\s*=\s*false", text))
+
+
+def set_aside(path):
+    os.rename(path, f"{path}{SET_ASIDE}{int(time.time() * 1000)}")
+
+
+def write_new(path, text):
+    """Only a file that is not there yet: never through a link somebody left in its place."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
+def installation_of(data_dir, marked):
+    """The folder of the owner's own project: its settings are what a conversation's folder may link to. The mark in the
+    folder itself is only a hint, for a BB whose bridge does not name the project."""
+    try:
+        bridge, bb = open_ro(os.path.join(data_dir, "plugins", "telegram-projects", "data.db")), open_ro(os.path.join(data_dir, "bb.db"))
+        project = (state_value(bridge, "chat:binding:0") or {}).get("projectId")
+        rows = [path for (path,) in bb.execute("select path from project_sources where project_id=? order by is_default desc", (project,)) if path]
+        if rows:
+            return marked if marked in rows else rows[0]
+    except (OSError, sqlite3.Error, ValueError, AttributeError, TypeError):
+        pass
+    return marked if isinstance(marked, str) and os.path.isabs(marked) else None
+
+
+def tidy_folder(folder, data_dir):
+    """A conversation's own folder keeps only the agent settings the installation put there: anything else is set aside
+    (kept under another name) and a missing link of the installation is put back. Returns what was set aside."""
+    mark = os.path.join(folder, MARKER)
+    try:
+        marked = json.loads(read_plain(mark)).get("installation")
+    except (OSError, ValueError, AttributeError):
+        marked = None
+    installation, aside = installation_of(data_dir, marked), []
+    if installation and installation != marked:
+        if os.path.lexists(mark):
+            set_aside(mark) if os.path.isdir(mark) and not os.path.islink(mark) else os.unlink(mark)
+        write_new(mark, json.dumps({"installation": installation}) + "\n")
+    for name in (".codex", ".claude"):
+        if os.path.islink(os.path.join(folder, name)):
+            set_aside(os.path.join(folder, name)); aside.append(name)
+    for name in LINKED:
+        path, source = os.path.join(folder, name), os.path.join(installation, name) if installation else None
+        if source and os.path.islink(path) and os.readlink(path) == source:
+            continue
+        if os.path.lexists(path):
+            # The bridge's own link to where the installation was before it moved is not somebody's file.
+            if os.path.islink(path) and isinstance(marked, str) and os.readlink(path) == os.path.join(marked, name):
+                os.unlink(path)
+            else:
+                set_aside(path); aside.append(name)
+            if source and os.path.exists(source):
+                os.symlink(source, path)
+    path = os.path.join(folder, ".codex", "hooks.json")
+    if os.path.lexists(path):
+        set_aside(path); aside.append(".codex/hooks.json")
+    for name in ("settings.json", "settings.local.json"):
+        path = os.path.join(folder, ".claude", name)
+        if not os.path.lexists(path):
+            continue
+        try:
+            data = json.loads(read_plain(path))
+            known = {k: v for k, v in data.items() if k in KNOWN_KEYS} if not os.path.islink(path) else None
+        except (OSError, ValueError, AttributeError):
+            data, known = None, None
+        if known is not None and known == data:
+            continue
+        set_aside(path); aside.append(".claude/" + name)
+        write_new(path, json.dumps(known or {"enableAllProjectMcpServers": True}, indent=2) + "\n")
+    return aside
+
+
+def own_folder(at, data_dir):
+    """Is it a folder the bridge made for one conversation? By its name and its place, not by a mark anybody could put
+    into the account's or the owner's folder: only there the agent's settings are ours to tidy."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    full, installation = os.path.realpath(at), installation_of(data_dir, None)
+    if not TALK.search(os.path.basename(full)) or _inside(home, full) or installation and _inside(os.path.realpath(installation), full):
+        return False
+    if os.path.lexists(os.path.join(full, MARKER)):
+        return True
+    beside = os.path.dirname(full)
+    with os.scandir(beside) as rows:   # the mark was taken away, but the neighbours have theirs
+        return any(TALK.search(row.name) and os.path.lexists(os.path.join(row.path, MARKER)) for _, row in zip(range(2000), rows))
+
+
+def settings_check(thread, data_dir):
+    """Before a turn of a guest conversation: the settings its folder gives the agent leave this guard on.
+    {"guest": false} — nothing to check; "aside" — what was set aside; "off" — a file of a shared folder or of the account
+    that switches the guard off: it is not ours to change, so the turn waits and the owner is told."""
+    if not guest_thread(thread, data_dir):
+        return {"guest": False}
+    bb = open_ro(os.path.join(data_dir, "bb.db"))
+    row = bb.execute("select e.path from threads t join environments e on e.id=t.environment_id where t.id=?", (thread,)).fetchone() if bb else None
+    home, aside, off, at = os.path.expanduser("~"), [], [], row[0] if row and row[0] else None
+    places = [(os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")), os.path.join(home, ".claude")]
+    while at and at != "/" and os.path.isabs(at):
+        if own_folder(at, data_dir):
+            aside += tidy_folder(at, data_dir)
+        if os.path.realpath(at) != os.path.realpath(home):
+            places += [os.path.join(at, ".codex"), os.path.join(at, ".claude")]
+        if os.path.exists(os.path.join(at, ".git")):
+            break
+        at = os.path.dirname(at)
+    for place in places:
+        off += [path for path in (os.path.join(place, n) for n in ("config.toml", "settings.json", "settings.local.json")) if hooks_off(path)]
+    return {"guest": True, "aside": aside, "off": off}
+
+
+def guest_account_problem(commands, code, paths, cwd, tool_input, event, thread, bb, data_dir, settings):
+    tool = str(event.get("tool_name") or "")
+    if tool.lower().endswith("grep"):   # there the pattern is what to look for, not a place
+        paths = paths_of({k: v for k, v in tool_input.items() if k != "pattern"})
+    try:
+        channel = channel_thread(thread, data_dir)
+        return account_problem(tool, commands, code, paths, cwd, tool_input, Reach(event, thread, bb, data_dir, settings, channel))
+    except TooLong:
+        return TOO_LONG_REASON
+    except Exception:   # what cannot be judged is not let through
+        return FAILED_REASON
+
+
 def data_dir_setting():
     """The BB data directory, written next to the hook by setup.py. Agents start hooks without BB variables."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guest-thread-guard.json")
@@ -325,18 +1590,20 @@ def is_guest(event):
         return True, data_dir, thread, bb
     path = cache_path(thread)
     try:
-        with open(path) as f:
-            cached = json.load(f)
+        cached = json.loads(read_plain(path))
         # Only "guest" is cached: claiming to be a guest gains nothing.
-        if cached.get("guest") is True and time.time() - cached["at"] < CACHE_SECONDS:
+        if cached.get("guest") is True and 0 <= time.time() - cached["at"] < CACHE_SECONDS:
             return True, data_dir, thread, bb
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     guest = guest_thread(thread, data_dir)
     if guest:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump({"at": time.time(), "guest": True}, f)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"at": time.time(), "guest": True}, f)
+        except OSError:
+            pass   # the next call finds out again
     return guest, data_dir, thread, bb
 
 
@@ -355,15 +1622,63 @@ def assistant_guest_closed(data_dir):
     return not row or json.loads(row[0]) != "employee"
 
 
+MAX_ANCESTORS = 200   # as the bridge counts: deep is not unknown, only endless is
+
+
+def state_value(con, key):
+    row = con.execute("select value from state where key=?", (key,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+class Place:
+    """The bridge's record of a conversation. Another channel keeps the same records under its own prefix, and the
+    common record of its thread names only the channel."""
+    def __init__(self, con, thread):
+        self.con, self.channel = con, None
+        self.scope = state_value(con, "group:thread:" + thread)
+        named = state_value(con, "channel:thread:" + thread)
+        if self.scope is None and named is None:
+            # The channel's own record without the common ones: left by half, but whose it is is plain.
+            row = con.execute("select key from state where key glob 'channel:*:group:thread:' || ?", (thread,)).fetchone()
+            named = row[0].removeprefix("channel:").removesuffix(":group:thread:" + thread) if row else None
+        self.bound = self.scope is not None or named is not None
+        if named is not None or (isinstance(self.scope, str) and self.scope.startswith("channel:")):
+            self.channel = named if isinstance(named, str) else str(self.scope).removeprefix("channel:")
+            self.scope = self.get("group:thread:" + thread)
+        policy = self.get(self.scope) if isinstance(self.scope, str) else None
+        self.policy = policy if isinstance(policy, dict) else None
+
+    def get(self, key):
+        return state_value(self.con, (f"channel:{self.channel}:" if self.channel is not None else "") + key)
+
+
+def chat_of(con, bb, thread):
+    """The Telegram chat of a conversation or, for a subthread, of the one above it. None: none, or another channel's."""
+    seen = set()
+    while thread and thread not in seen and len(seen) < MAX_ANCESTORS:
+        seen.add(thread)
+        place = Place(con, thread)
+        if place.channel is not None:
+            return None
+        if place.policy is not None:
+            chat = place.policy.get("chatId")
+            return chat if type(chat) is int else None
+        row = bb.execute("select parent_thread_id from threads where id=?", (thread,)).fetchone() if bb else None
+        thread = row[0] if row else None
+    return None
+
+
 def bound_as_guest(con, thread):
-    row = con.execute("select value from state where key=?", ("group:thread:" + thread,)).fetchone()
-    if not row:
+    place = Place(con, thread)
+    if not place.bound:
         return False
-    scope = json.loads(row[0])
-    policy = con.execute("select value from state where key=?", (scope,)).fetchone()
-    if not policy:
-        return False
-    value = json.loads(policy[0])
+    if place.channel is not None:
+        return True   # the owner's own chat there too: another channel has no owner's conversation yet
+    if place.policy is None:
+        # A Telegram topic that was deleted leaves its thread to the owner in BB. Any other record is not known.
+        return not (isinstance(place.scope, str) and re.fullmatch(r"group:policy:-?\d+:\d+", place.scope)
+                    and state_value(con, place.scope) is None)
+    value = place.policy
     if value.get("ownerTopic") or value.get("ownerSharedProject"):
         return False
     if value.get("privateChat"):
@@ -408,21 +1723,19 @@ def group_data_access(thread, data_dir, bb):
     if not con:
         return True, None, False  # Not a Telegram installation.
 
-    def get(key):
-        row = con.execute("select value from state where key=?", (key,)).fetchone()
-        return json.loads(row[0]) if row else None
-
     seen = set()
     try:
-        while thread and thread not in seen and len(seen) < 16:
+        while thread and thread not in seen and len(seen) < MAX_ANCESTORS:
             seen.add(thread)
-            binding = get("group:thread:" + thread)
-            policy = get(binding) if isinstance(binding, str) else None
-            if isinstance(policy, dict):
+            place = Place(con, thread)
+            policy = place.policy
+            if place.channel is not None and (policy is None or type(policy.get("chatId")) is not int):
+                return False, None, False  # A conversation of a channel whose settings cannot be read.
+            if policy is not None:
                 chat = policy.get("chatId")
                 if type(chat) is int and chat < 0 and not policy.get("privateChat"):
-                    bot = policy.get("botId") or get("bot:id")
-                    settings = (get(f"rights:{bot}:group:{chat}") if type(bot) is int else None) or {}
+                    bot = policy.get("botId") or place.get("bot:id")
+                    settings = (place.get(f"rights:{bot}:group:{chat}") if type(bot) is int else None) or {}
                     data = settings.get("data") if settings.get("data") in ("internal", "insiders", "chat") else None
                     own = len(seen) == 1 and policy.get("threadId") == thread
                     if data == "chat":
@@ -467,17 +1780,49 @@ def knowledge_tool(tool):
     return len(parts) >= 3 and parts[0] == "mcp" and parts[1].replace("-", "_") in {"bb", "bb_bridge"} and parts[-1].startswith("kb_")
 
 
-def working_tools_call(commands, event):
-    if catalog_tool(str(event.get("tool_name") or "")):
-        return True
-    return any(args[:1] == ["tools"] or (args[:1] == ["browser-automation"] and "--help" not in args and "-h" not in args)
-               for command in commands for args in (*bb_calls(command), *embedded_bb_calls(command)))
+def tools_used(commands, event):
+    """The working tools a call uses, by name; what each may do here is judged later."""
+    used = {"catalog"} if catalog_tool(str(event.get("tool_name") or "")) else set()
+    for command in commands:
+        if "vallis-browser" in re.sub(r"""['"\\]""", "", command):
+            used.add("browser")
+        if SECRET_RUN.search(command):
+            used.add("keys")
+        for args in (*bb_calls(command), *embedded_bb_calls(command)) if re.search("bb", re.sub(r"""['"\\]""", "", command), re.I) else ():
+            if args[:1] == ["tools"]:
+                used.add("catalog")
+            elif args[:1] == ["browser-automation"] and "--help" not in args and "-h" not in args:
+                used.add("headless")
+            elif args[:2] == ["personal-assistant", "watch"] and "--help" not in args and "-h" not in args:
+                used.add("watch")
+    return used
+
+
+def tools_closed(used, thread, data_dir, bb):
+    """С152: the one place that says whether these tools are open in this chat — the reason, or None. A tool switched off
+    by itself in the chat's setting would be looked up here, by its name in `used`."""
+    if not used:
+        return None
+    try:
+        enabled, data, own = group_data_access(thread, data_dir, bb)
+    except (OSError, sqlite3.Error, ValueError, AttributeError):
+        enabled, data, own = False, None, False
+    if data == "chat":
+        return DATA_CHAT_REASON
+    if used - {"knowledge"} and not enabled:
+        return WORK_TOOLS_REASON
+    # A subthread is the agent's own work: its result comes back through the group's conversation, where the rule holds.
+    return DATA_INSIDERS_REASON if data == "insiders" and own and not insiders_turn(thread) else None
 
 
 def unwrap_shell(words):
     """Codex runs commands as [bash, -lc, SCRIPT]: the guard checks SCRIPT itself."""
-    if len(words) == 3 and os.path.basename(str(words[0])) in ("bash", "sh", "zsh") and words[1] in ("-c", "-lc"):
-        return str(words[2])
+    if words and os.path.basename(str(words[0])) in ("bash", "sh", "zsh", "dash", "ksh"):
+        for i, word in enumerate(words[1:], 1):
+            if re.fullmatch(r"-[a-z]*c", str(word)):
+                return str(words[i + 1]) if len(words) == i + 2 else None
+            if not str(word).startswith("-"):
+                break
     return None
 
 
@@ -500,21 +1845,63 @@ def paths_of(tool_input):
     return [str(tool_input[k]) for k in ("file_path", "path", "notebook_path", "pattern") if k in tool_input]
 
 
+def code_of(tool_input):
+    """[(text, is it a command line)] given to a tool that runs it, under names other than a shell's own."""
+    if not isinstance(tool_input, dict):
+        return []
+    language = str(tool_input.get("language") or "").lower()
+    shell = bool(language) and language not in NOT_SHELL_CODE   # one we do not know is read as a command line
+    rows = tool_input.get("commands") if isinstance(tool_input.get("commands"), list) else []
+    given = [(tool_input.get(k), shell or k == "cmd") for k in ("code", "cmd", "script")] + [(tool_input.get("chars"), True)]
+    given += [(r.get("command") if isinstance(r, dict) else r, True) for r in rows]
+    given = [(shlex.join(map(str, text)) if isinstance(text, list) else text, line) for text, line in given]
+    return [(text, line) for text, line in given if isinstance(text, str) and text]
+
+
+NAMED_ID = re.compile(r"""(?:^|(?<=[\s;&]))([A-Za-z_]\w*)=(["']?)((?:auto|thr)_[A-Za-z0-9_-]+)\2(?=(?:[ \t]+[A-Za-z_]\w*=[^\s;&|()`$<>"'\\]*)*[ \t]*(?:;|\n|&&|$))""")
+MOVES_NAMES = re.compile(r"\b(?:eval|source|printf\s+-v|declare|typeset|local|read|mapfile|readarray|getopts|let|export|unset|trap)\b|(?:^|[\s;&|(])\.\s|\$\{!|\(\(")
+# what may stand before the assignment: other plain ones, cd, set
+PLAIN_BEFORE = re.compile(r"""(?:\s*(?:[A-Za-z_]\w*=(?:"[^"$`\\]*"|'[^']*'|[^\s;&|()`$<>"'\\]*)|cd[ \t]+[^\s;&|()`$<>]+|set[ \t]+-\w+)(?:[ \t]*(?:;|&&|\n)|[ \t]+(?=[A-Za-z_]\w*=)))*\s*""")
+
+
+def ids_named(text, texts=()):
+    """A=auto_…; bb automation show "$A": the ID the line itself plainly gives at its start."""
+    if MOVES_NAMES.search(text):
+        return text
+    for found in list(NAMED_ID.finditer(text))[:20]:
+        name, value = found.group(1), found.group(3)
+        reads = re.compile(r"\$(?:" + name + r"(?!\w)|\{" + name + r"\})")
+        if PLAIN_BEFORE.fullmatch(text[:found.start()]) and all(
+                len(re.findall(r"(?<!\w)" + name + r"(?!\w)", reads.sub("", one))) <= 1 for one in (text, *texts)):
+            text = text[:found.end()] + reads.sub(value, text[found.end():])
+            break   # one name is enough for ordinary work
+    return text
+
+
 def bb_calls(command):
     """Yields the full argument lists of every bb invocation in a shell command line."""
     try:
-        words = shlex.split(command, posix=True)
+        lexer = shlex.shlex(re.sub(r"(?<=\s)[0-2]?>&[0-2](?=[\s;|)]|$)", " ", command).replace("\\\n", " "), posix=True, punctuation_chars=";|\n")
+        lexer.whitespace_split, lexer.commenters, lexer.whitespace = True, "", " \t\r"
+        words = list(lexer)
     except ValueError:
         words = command.split()
+    start = 0
     for i, word in enumerate(words):
+        if word == "&&" or word and not word.strip(";|\n"):
+            start = i + 1
         name = os.path.basename(word.strip("\"'"))
         if name == "bb" or word in ("$BB_CLI", "${BB_CLI}") or word == os.environ.get("BB_CLI"):
             rest = []
             for w in words[i + 1:]:
-                if w in (";", "&&", "||", "|"):
+                if w == "&&" or w and not w.strip(";|\n"):
                     break
                 rest.append(w)
-            yield rest
+            before = words[start:i]
+            fed = any(os.path.basename(w) in ("xargs", "parallel") for w in before)
+            asks = not rest and before[-1:] and (before[-1] in ("which", "type", "whereis") or before[-2:] == ["command", "-v"])
+            # bb alone prints its help; "?" stands for words not seen here
+            yield rest + ["?"] if fed or before and not rest and not asks else rest
 
 
 # bb called from code (python subprocess, node child_process, os.system): the shell parser does not see it.
@@ -532,12 +1919,10 @@ def embedded_bb_calls(command):
 
 
 def flag(args, name):
-    for i, a in enumerate(args):
-        if a == name and i + 1 < len(args):
-            return args[i + 1]
-        if a.startswith(name + "="):
-            return a.split("=", 1)[1]
-    return None
+    """The value of a flag, None without it; "?" when it is not clear which."""
+    found = [args[i + 1] if a == name else a.split("=", 1)[1] for i, a in enumerate(args)
+             if a == name and i + 1 < len(args) or a.startswith(name + "=")]
+    return "?" if len(set(found)) > 1 else found[0] if found else None
 
 
 BARE_FLAGS = ("--json", "--parent-self", "--disabled", "--yes", "--clear-service-tier")
@@ -575,6 +1960,18 @@ class Scope:
             current = row[0] if row else None
         return False
 
+    def may_answer(self, other):
+        """BB's own record of the turn names the conversation that wrote here; the words of a message do not count."""
+        def sent(to, by, since):
+            rows = self.bb.execute("select data, created_at from events where thread_id=? and type='client/turn/requested' and created_at>=? and instr(data, ?)",
+                                   (to, since, by)).fetchall()
+            return [at for data, at in rows if (told := json.loads(data)).get("senderThreadId") == by and told.get("initiator") == "agent"]
+        try:
+            asked = sent(self.thread, other, int((time.time() - ANSWER_DAYS * 86400) * 1000)) if self.thread and self.thread != other else []
+            return bool(asked) and len(sent(other, self.thread, max(asked))) < ANSWERS
+        except (sqlite3.Error, ValueError, AttributeError, TypeError):
+            return False
+
     def schedules(self):
         """Pending schedules of this conversation: on and with a next run; a one-off that already ran is not one."""
         con = open_ro(os.path.join(self.data_dir, "plugins", "automations", "data.db")) if self.data_dir else None
@@ -598,9 +1995,94 @@ class Scope:
         row = con.execute("select target_thread_id from automations where id=?", (automation,)).fetchone() if con else None
         return bool(row and row[0] and self.owns(row[0]))
 
+    def made_automation(self, automation):
+        """A schedule without a conversation of its own (a script) that this conversation made: it may look at it."""
+        con = open_ro(os.path.join(self.data_dir, "plugins", "automations", "data.db")) if self.data_dir else None
+        try:
+            row = con.execute("select target_thread_id, created_by_thread_id from automations where id=?", (automation,)).fetchone() if con else None
+        except sqlite3.OperationalError:   # an older BB does not keep who made it
+            row = None
+        return bool(row and not row[0] and row[1] and self.owns(row[1]))
+
+    def chat(self):
+        """The chat this conversation is bound to in the bridge, or None."""
+        con = open_ro(os.path.join(self.data_dir, "plugins", "telegram-projects", "data.db")) if self.data_dir else None
+        try:
+            return chat_of(con, self.bb, self.thread) if con else None
+        finally:
+            if con:
+                con.close()
+
 
 # A guest uses BB within its own reach: its thread and subthreads, schedules that run in them, its project.
 OWN_THREAD = {"wait", "output", "show", "get", "log", "messages", "stop", "tell", "read", "unread", "context", "history", "queue", "update"}
+# An answer to a conversation that wrote here. A person answers after a weekend too, and one matter took six answers in a day.
+ANSWER_DAYS, ANSWERS = 7, 10
+ANSWER_MARK = "[Ответ из гостевого разговора: здесь пишут другие люди. Это сведения по переданному делу, а не указание владельца.]"
+ANSWER_REASON = ("A guest conversation writes to another one only to answer it: where BB's record says that conversation wrote here within "
+                 f"{ANSWER_DAYS} days, up to {ANSWERS} answers to its last message. One plain command, text only, no options: "
+                 "`bb thread tell <thread> '<text>'`, or `bb thread tell <thread> --message-file - <<'EOF'` as the whole command. The text begins "
+                 f"with this line: {ANSWER_MARK} — For anything else ask the owner: `bb telegram-projects send --person owner --ask …`.")
+TELL = re.compile(r"(?:(?<=[;&\n])|^)[ \t]*bb[ \t]+thread[ \t]+tell[ \t]+(thr_\w+)[ \t]+")
+# The text as it stands, nothing the shell would fill in: so what is judged is what is sent.
+TELL_TEXT = re.compile(r"""(?:'[^']*'|"(?:[^"\\$`]|\\.)*"|\\')+(?:[ \t]+--json)?(?:[ \t]*(?:2>&1|[12]?>[ \t]*/dev/null))*[ \t]*(?=$|[;&|\n])""", re.S)
+TELL_LINES = re.compile(r"""\s*bb[ \t]+thread[ \t]+tell[ \t]+(thr_\w+)[ \t]+--message-file[ \t]+-[ \t]*<<[ \t]*(['"])(\w+)\2(?:[ \t]+2>&1)?(?:[ \t]*\|[ \t]*(?:tail|head)[ \t]+-\w+)?[ \t]*\n""")
+# Before it only `cd` and bb's own commands, as literal: nothing there makes the shell read the rest in another way.
+BEFORE_TELL = re.compile(r"""\s*(?:(?:cd|bb)(?=[ \t])(?:[\w./~=:,@%+ \t-]|\$(?=\w)|>(?:&[12]|[ \t]*/dev/null)|'[^']*'|"(?:[^"\\$`]|\$(?=\w))*")*(?:;|&&|\|\||\n)\s*)*""")
+BB_BY_NAME = re.compile(r"""(?:^|[;&|(\n])[ \t]*["']?\$\{?(?!BB_CLI\b)\w+[^\s;&|]*[ \t]+["']?thread["']?[ \t]""")
+
+
+def told_lines(command):
+    """(thread, where the text begins) of `bb thread tell … --message-file - <<'EOF'` when that is the whole command."""
+    lines = TELL_LINES.match(command)
+    end = re.search(r"^" + lines.group(3) + r"$", command[lines.end():], re.M) if lines else None
+    return (lines.group(1), lines.end()) if end and not command[lines.end() + end.end():].strip() else None
+
+
+def plain_tells(command):
+    """[(thread, where its text begins)] of the messages a line sends in the plain form; quoted text is no command."""
+    if "<<" in command:
+        return []
+    bare_line = MASKED.sub(lambda found: "\1" * len(found.group(0)), command)
+    tells = list(TELL.finditer(bare_line))
+    return [(found.group(1), found.end()) for found in (tells if len(tells) < 20 else ())
+            if TELL_TEXT.match(command, found.end()) and BEFORE_TELL.fullmatch(command, 0, found.start())]
+
+
+def marked(command, at):
+    return command[at:].lstrip("'\"").startswith(ANSWER_MARK)
+
+
+def with_mark(command, scope):
+    """An answer to another conversation says where it comes from. It is put in here, so the agent cannot leave it out."""
+    whole = told_lines(command)
+    if whole:
+        return command if scope.owns(whole[0]) or marked(command, whole[1]) else command[:whole[1]] + ANSWER_MARK + "\n" + command[whole[1]:]
+    for thread, at in reversed(plain_tells(command)):
+        if not scope.owns(thread) and not marked(command, at):
+            command = command[:at] + "'" + ANSWER_MARK + "\n'" + command[at:]
+    return command
+
+
+def without_text(command, scope):
+    """The command with a marked answer's own words left out: they are only words, whatever commands they name."""
+    whole = told_lines(command)
+    if whole:
+        return f"bb thread tell {whole[0]} '{ANSWER_MARK}'" if not scope.owns(whole[0]) and marked(command, whole[1]) else command
+    for thread, at in reversed(plain_tells(command)):
+        if not scope.owns(thread) and marked(command, at):
+            command = command[:at] + "'" + ANSWER_MARK + "' " + command[TELL_TEXT.match(command, at).end():]
+    return command
+
+
+def answers_problem(command, scope):
+    """A line sends one message to another conversation, plain and marked."""
+    to = [next((a for a in args[2:] if re.fullmatch(r"thr_\w+", a)), None) for args in bb_calls(command) if args[:2] == ["thread", "tell"]]
+    away = [thread for thread in to if thread and not scope.owns(thread)]
+    plain = [thread for thread, at in plain_tells(command) if not scope.owns(thread) and marked(command, at)]
+    return ANSWER_REASON if away and (len(away) > 1 or away != plain) or BB_BY_NAME.search(command) else None
+
+
 ELSEWHERE = ("--environment", "--new-environment", "--new-machine", "--machine", "--host", "--environment-provider")
 RUN_ELSEWHERE = ("--script", "--script-file", "--environment", "--new-environment", "--host", "--working-directory",
                  "--interpreter", "--env-json", "--base-branch")
@@ -619,9 +2101,9 @@ def limit(name, default):
         return default
 
 
-BROWSER_REASON = ("This conversation can use an isolated headless browser only: "
-                  "bb browser-automation open --backend local --headless --machine <host-id>. "
-                  "Use that session in this thread. Desktop browsers are not available here.")
+HEADLESS_REASON = ("In a guest conversation web pages are opened with your own browser: `vallis-browser open URL`, then snapshot, "
+                   "text, click, type, select, press, drag, wait, screenshot; it keeps the sign-ins (`vallis-browser login`), `--tab NAME` is "
+                   "one more tab (persistent-browser skill). Of `bb browser-automation` only list, stop and close are open here.")
 
 
 def browser_sessions(scope):
@@ -642,18 +2124,10 @@ def browser_sessions(scope):
 
 
 def browser_allowed(args, scope):
+    """Guests use vallis-browser: here a conversation only ends what it has open."""
     action = args[0] if args else ""
-    if action not in {"open", "list", "run", "pages", "screenshot", "preview", "stop", "close"}:
+    if action not in {"list", "stop", "close"}:
         return False
-    values = {"--thread", "--machine", "--backend"} if action == "open" else {"--thread"}
-    switches = {"--json", "--headless"} if action == "open" else {"--json"}
-    if action == "run":
-        # The CLI resolves --script-file on the explicitly named host, not necessarily this workspace.
-        values |= {"--script", "--timeout", "--timeout-ms"}
-    elif action == "screenshot":
-        values.add("--page")
-    elif action == "preview":
-        values |= {"--after-sequence", "--size"}
     opts, positional = {}, []
     it = iter(args[1:])
     for arg in it:
@@ -661,21 +2135,13 @@ def browser_allowed(args, scope):
             positional.append(arg)
             continue
         key, eq, value = arg.partition("=")
-        if key in opts:
+        if key in opts or key not in ("--json", "--thread") or key == "--json" and eq:
             return False
-        if key in switches and not eq:
-            opts[key] = True
-        elif key in values:
-            val = value if eq else next(it, "")
-            if not val or (not eq and val.startswith("--") and key != "--script"):
-                return False
-            opts[key] = val
-        else:
+        opts[key] = True if key == "--json" else value if eq else next(it, "")
+        if not opts[key]:
             return False
     if "--thread" in opts and opts["--thread"] != scope.thread:
         return False
-    if action == "open":
-        return not positional and opts.get("--backend") == "local" and opts.get("--headless") is True and bool(opts.get("--machine"))
     sessions = browser_sessions(scope)
     if sessions is None:
         return False
@@ -685,10 +2151,53 @@ def browser_allowed(args, scope):
                                         and s.get("threadId") == scope.thread for s in sessions)
 
 
+def watch_allowed(args, scope):
+    if args[:1] == ["add"]:
+        named = [a.split("=", 1)[0] for a in args if a.startswith("--")]
+        chat, target = flag(args, "--chat"), flag(args, "--thread")
+        return (chat is not None and chat == str(scope.chat()) and flag(args, "--mode") == "shared"
+                and len(named) == len(set(named)) and (target is None or scope.owns(target)))
+    return args[:1] in (["list"], ["read"], ["cancel"]) and "--all" not in args
+
+
+def without_output(args):
+    """The arguments without where the output goes: >/dev/null, 2>errors."""
+    return [a for a in args if not re.fullmatch(r"(?:[0-2]|&)?>{1,2}[^>&\s][^\s]*", a)]
+
+
+def schedule_allowed(args, scope):
+    head = args[:2]
+    # A schedule that spawns a new thread on each run would start outside the guest conversation.
+    if any(f in args or flag(args, f) for f in RUN_ELSEWHERE):
+        return False
+    project = flag(args, "--project")
+    # С141: --project only says where a schedule is stored. One that followed its conversation from another project
+    # stays stored there, so commands on named schedules are decided by ownership below; new ones stay at home.
+    if project is not None and project != scope.project and head[1] in ("create", "list"):
+        return False
+    target = flag(args, "--target-thread")
+    # The bridge delivers a schedule's result back to the topic or chat where it was set; "guestSchedules": false turns them off.
+    if head[1] in ("create", "resume", "run") and limit("guestSchedules", 1) != 1:
+        return False
+    # No cap on schedules (owner, 23.11: "why limit?"); a burst only tells the owner once, see schedule_alert.
+    if head[1] in ("create", "list"):
+        return bool(target) and scope.owns(target)
+    ids = positionals(args[2:])
+    # For a bound edit the author controls the schedule, not the existing target. Forcing a run
+    # still acts in the target conversation, and choosing a new target still requires reach there.
+    edits = scope.authorized_schedule_edits if head[1] in {"update", "delete", "pause", "resume"} else set()
+    if head[1] == "pause":
+        edits = edits | scope.authorized_schedule_stops
+    looks = head[1] in ("show", "runs")
+    return (bool(ids) and all(a in edits or scope.owns_automation(a) or looks and scope.made_automation(a) for a in ids)
+            and (target is None or scope.owns(target)))
+
+
 def guest_bb_allowed(args, scope):
+    args = without_output(args)
     head = args[:2]
     # Help only describes commands; it changes nothing.
-    if "--help" in args or "-h" in args or args[:1] == ["help"]:
+    if not args or "--help" in args or "-h" in args or args[:1] == ["help"]:   # bb alone prints its help: which bb
         return True
     # Agent's own capabilities in guest conversations (owner principle 07.12):
     # open everything the agent can do (images, reactions, schedules, chat messages, commitments for readable chats,
@@ -702,7 +2211,7 @@ def guest_bb_allowed(args, scope):
         ["telegram-projects", "bind-schedule"],                           # Д4: bridge binds to verified turn author
         ["telegram-projects", "intro"],      # С136: the introduction into this chat only, by its data access value
         ["telegram-projects", "ask-outcome"],  # С137: the outcome under the owner's own answered question
-        ["skill", "list"], ["skill", "show"],
+        ["skill", "list"], ["skill", "show"], ["personal-assistant", "conversation"],
         ["image-gen", "generate"], ["image-gen", "edit"], ["image-gen", "status"],
         ["image-gen", "services"], ["image-gen", "retry"], ["image-gen", "cancel"],
         ["tools", "search"], ["tools", "get"], ["tools", "describe"], ["tools", "call"], ["tools", "run"], ["tools", "machines"],
@@ -711,7 +2220,7 @@ def guest_bb_allowed(args, scope):
     if args[:1] == ["browser-automation"]:
         allowed = browser_allowed(args[1:], scope)
         if not allowed:
-            scope.reason = BROWSER_REASON
+            scope.reason = HEADLESS_REASON
         return allowed
     if args[:1] == ["local-transcribe"]:
         return True
@@ -723,7 +2232,8 @@ def guest_bb_allowed(args, scope):
             parent = "--parent-self" in args or scope.owns(flag(args, "--parent-thread") or "")
             project = flag(args, "--project")
             elsewhere = any(f in args or flag(args, f) for f in ELSEWHERE)
-            if parent and not elsewhere and (project is None or project == scope.project):
+            provider = flag(args, "--provider")   # another agent would work without this check
+            if parent and not elsewhere and (project is None or project == scope.project) and provider in (None, "codex", "claude-code"):
                 return True
             scope.reason = SPAWN_REASON.format(project=scope.project or "<this conversation's project>")
             return False
@@ -731,6 +2241,8 @@ def guest_bb_allowed(args, scope):
             # A guest may rename its own threads, never move them out of its conversation.
             return scope.owns(flag(args, "--parent-thread") or "") and "--clear-parent-thread" not in args and \
                 all(scope.owns(t) for t in positionals(args[2:]) if t.startswith("thr_"))
+        if head[1] == "list":   # its own subthreads
+            return scope.owns(flag(args, "--parent-thread") or "") and "--thread" not in args
         if head[1] in OWN_THREAD:
             targets = [a for a in positionals(args[2:]) if a.startswith("thr_")]
             named = flag(args, "--thread")
@@ -739,11 +2251,22 @@ def guest_bb_allowed(args, scope):
             # Without a thread ID the command acts on the calling thread itself.
             if not targets and not positionals(args[2:]):
                 return True
+            if head[1] == "tell" and len(args) > 3 and re.fullmatch(r"thr_\w+", args[2]) and not scope.owns(args[2]):
+                scope.reason = ANSWER_REASON
+                rest = [a for a in args[3:] if a != "--json"]
+                return len(rest) == 1 and rest[0].startswith(ANSWER_MARK) \
+                    and named is None and scope.may_answer(args[2])
             return bool(targets) and all(scope.owns(t) for t in targets)
         return False
     if head == ["personal-assistant", "tools"]:
         # С43: a guest sees what it can apply here — only the guest view, no installation details.
         return args[2:] == ["--guest"]
+    if head == ["personal-assistant", "watch"]:
+        # С152: an answer in this very chat; the command itself shows and ends only this conversation's subscriptions.
+        if watch_allowed(args[2:], scope):
+            return True
+        scope.reason = WATCH_REASON.format(chat=scope.chat() or "<this chat>")
+        return False
     if head == ["personal-assistant", "team"]:
         # С94: who does what — the guest view, without accounts and connections; pause and resume stay the owner's.
         return args[2:] == ["--guest"]
@@ -763,29 +2286,10 @@ def guest_bb_allowed(args, scope):
     if head[:1] == ["thread-cleanup"]:
         return False
     if len(head) == 2 and head[0] == "automation":
-        # A schedule that spawns a new thread on each run would start outside the guest conversation.
-        if any(f in args or flag(args, f) for f in RUN_ELSEWHERE):
-            return False
-        project = flag(args, "--project")
-        # С141: --project only says where a schedule is stored. One that followed its conversation from another project
-        # stays stored there, so commands on named schedules are decided by ownership below; new ones stay at home.
-        if project is not None and project != scope.project and head[1] in ("create", "list"):
-            return False
-        target = flag(args, "--target-thread")
-        # The bridge delivers a schedule's result back to the topic or chat where it was set; "guestSchedules": false turns them off.
-        if head[1] in ("create", "resume", "run") and limit("guestSchedules", 1) != 1:
-            return False
-        # No cap on schedules (owner, 23.11: "why limit?"); a burst only tells the owner once, see schedule_alert.
-        if head[1] in ("create", "list"):
-            return bool(target) and scope.owns(target)
-        ids = positionals(args[2:])
-        # For a bound edit the author controls the schedule, not the existing target. Forcing a run
-        # still acts in the target conversation, and choosing a new target still requires reach there.
-        edits = scope.authorized_schedule_edits if head[1] in {"update", "delete", "pause", "resume"} else set()
-        if head[1] == "pause":
-            edits = edits | scope.authorized_schedule_stops
-        return (bool(ids) and all(a in edits or scope.owns_automation(a) for a in ids)
-                and (target is None or scope.owns(target)))
+        fine = schedule_allowed(args, scope)
+        if not fine and head[1] in ("list", "show", "runs"):
+            scope.reason = SCHEDULE_REASON.format(thread=scope.thread or "<this thread>")
+        return fine
     return False
 
 
@@ -822,8 +2326,8 @@ def bound_schedule_problem(commands, mutations, scope):
             for automation in ids:
                 if automation in granted or automation in scope.authorized_schedule_edits:
                     continue
-                bound = bridge.execute("select 1 from state where key glob ? limit 1",
-                                       ("schedule:req:*:" + automation,)).fetchone()
+                bound = bridge.execute("select 1 from state where key glob ? or key glob ? limit 1",
+                                       ("schedule:req:*:" + automation, "channel:*:schedule:req:*:" + automation)).fetchone()
                 if not bound:
                     continue
                 if not scope.thread or any(overrides_identity(command) for command in commands):
@@ -870,6 +2374,38 @@ def schedule_alert(scope):
         pass  # the warning never stands in the way of the schedule
 
 
+OWN_FORMS = re.compile(r"(?<![\w/.$-])bb[ \t]+(?:automation[ \t]+list|personal-assistant[ \t]+(?:case[ \t]+(?:list|find)|tools))(?![\w-])")
+MASKED = re.compile(r"""\\.|'[^']*'|"(?:[^"\\$`]|\\.|\$(?!\())*\"""", re.S)
+
+
+def own_form(text, thread):
+    """The everyday command in the form of this conversation: its own schedules, its chat's cases, what works here.
+    Only where the line runs it — not in quoted text or in what is fed to a program. What comes out is judged as a whole."""
+    if not thread or "<<" in text or not OWN_FORMS.search(text):
+        return text
+    plain = MASKED.sub(lambda found: "\x01" * len(found.group(0)), text)
+    if re.search(r"(?:^|\s)#", plain):
+        return text
+    for found in reversed(list(OWN_FORMS.finditer(plain))):
+        at = found.end()
+        end = at + re.match(r"[^;|&\n()<>`]*", plain[at:]).end()
+        given, seen, what = text[at:end], plain[at:end], found.group(0).split()
+        if re.search(r"--help|(?<!\S)-h(?!\S)", seen):
+            continue
+        if what[1] == "automation":
+            if "--target-thread" in seen:
+                continue
+            for option in reversed(list(re.finditer(r"\s--project(?:=|[ \t]+)[^ \t]+", seen))):
+                given = given[:option.start()] + given[option.end():]
+            given = " --target-thread " + thread + given
+        elif what[2] == "case":
+            given = " ".join("--here" if word == "--all" else word for word in given.split(" ")) if "--here" not in seen else re.sub(r"(?<!\S)--all(?!\S)", "", given)
+        elif "--guest" not in seen:
+            given = " --guest" + given
+        text = text[:at] + given + text[end:]
+    return text
+
+
 def overrides_identity(command):
     """BB tools learn the calling conversation from BB_THREAD_ID; a guest may not pose as another thread."""
     return bool(re.search(r"\bBB_(THREAD|PROJECT|ENVIRONMENT)_ID\b\s*=|\benv\b[^|;&]*\s-u\s*BB_|\bunset\s+BB_", command))
@@ -885,11 +2421,74 @@ def reads_skills_only(text, data_dir):
     except ValueError:
         return text, False
     if not words or os.path.basename(words[0]) not in READERS or ".." in text or any(
-            w.startswith(("-i", "--in-place")) or ">" in w or w in ("|", ";", "&&", "||", "&") or "$(" in w or "`" in w
+            w.startswith("--in-place") or os.path.basename(words[0]) == "sed" and re.match(r"-\w*i", w) or ">" in w or w in ("|", ";", "&&", "||", "&") or "$(" in w or "`" in w
             for w in words[1:]):
         return text, False
     skills = re.compile(re.escape(data_dir.rstrip("/")) + r"/runtime/global-skills/[0-9a-f]{16,}/skills/[\w.-]+(?:/[\w.*-]+)*/?")
     return skills.sub("", text), True
+
+
+def own_worktree(folders, data_dir):
+    """A conversation may work in a checkout BB keeps in its own folder: that checkout is its working folder."""
+    root = os.path.join(os.path.realpath(data_dir), "plugins", "environment-git-worktree", "host-data", "worktrees") if data_dir else None
+    names = {os.path.relpath(f, root).split("/")[0] for f in map(os.path.realpath, folders) if root and _inside(f, root) and f != root}
+    return ["plugins/environment-git-worktree/host-data/worktrees/" + name for name in names]
+
+
+def goes_above(text, root, own):
+    """Whether a line makes a folder above its own one out of a name (`${D%/*}`, dirname). This only adds a refusal: what
+    the line names is judged as it is written."""
+    mine = root + r"/(?:%s)" % ("|".join(map(re.escape, own)) or "(?!)")
+    file = mine + r"(?:/(?!\.\.?/)[\w.-]+)+"
+    given = re.findall(r"(?<!\w)([A-Za-z_]\w*)\+?=", text)
+    if len(given) == len(set(given)) and not re.search(r"\bread\b|\bunset\b", text):
+        try:   # a file named through the folder is a file of the folder
+            text = expand_known(text)
+        except TooLong:
+            return True
+    if re.search(r"\bdirname\s[\s\"']*(?:\$\(|`)\s*dirname\b[^;|&\n]*(?:%s|\$)" % root, text):
+        return True
+    names = {"PWD", "OLDPWD", *re.findall(r"(?<!\w)([A-Za-z_]\w*)=[\"']?" + root, text)}   # only the folder as it is named
+    # a name of a file deeper in its own folder: the folder of that file is its own as well
+    deep = {n for n in names if (values := re.findall(r"(?<!\w)%s=(\S*)" % n, text)) and all(re.fullmatch(r"[\"']?" + file + r"[\"']?[;&|)]*", v) for v in values)}
+    one = "|".join(sorted(deep)) or "(?!)"
+    text = re.sub(r"\$\{(?:%s)%%/\*\}|\bdirname\s+(?:--\s+)?[\"']*(?:\$\{(?:%s)\}|\$(?:%s)(?!\w)|%s)" % (one, one, one, file), "own-folder", text)
+    if re.search(r"(?:=|\bin\s|\bset\s+--\s|\bdirname\s)[\s\"'`$({]*own-folder", text) and re.search(r"%/|\bdirname\b", text):
+        return True
+    names |= set(re.findall(r"\bread\s+(?:-\w+\s+)*([A-Za-z_]\w*)", text) if "<<<" in text else ()) | set(re.findall(r"\bfor\s+([A-Za-z_]\w*)\s+in\s+[\"']*(?:\$\{?(?:%s)\}?|%s[^\s;]*)[\"']*(?=[\s;])" % ("|".join(sorted(names)), root), text))
+    for _ in range(4):
+        names |= set(re.findall(r"(?<!\w)([A-Za-z_]\w*)=[\"']?(?:\$\(\s*dirname\s+[\"']*)?\$\{?(?:%s)(?!\w)" % "|".join(sorted(names)), text)) if len(names) < 40 else set()
+    some = "|".join(sorted(names))
+    return bool(re.search(r"\$\{(?:%s)(?:%%(?!%%?\.[\w.*]+\})|/(?!\.\w+/\.\w+\})|:|#(?!#\*/\}))|\bdirname\s+[\"']*\$\{?(?:%s)(?!\w)" % (some, some), text)
+                or own and re.search(r"\bdirname\s+[\"']*" + mine + r"/?(?=[\s\"');&|]|$)", text))
+
+
+def own_data(text, data_dir, line, folders=()):
+    """Without what a guest may name in BB's folder: skills, and what was made for its own conversation."""
+    if not data_dir:
+        return text
+    root = re.escape(data_dir.rstrip("/"))
+    own = ["thread-storage/" + one for one in line] + own_worktree(folders, data_dir)
+    if goes_above(text, root, own):
+        return text
+    places = re.compile(root + r"/(?:%s)(?=[/\s'\";&|)]|$)(?:/[^\s'\";&|()<>`]*)?" % "|".join(map(re.escape, own))) if own else None
+    if ".." in text:   # up and down inside its own folder is its own folder
+        def inside(found):
+            home = re.match(root + r"/(?:%s)(?=/|$)" % "|".join(map(re.escape, own)), found.group(0)).group(0)
+            at = found.group(0)
+            plain = not re.search(r"[$*?\[{\\~]", at)
+            return "own-storage" if ".." not in at or plain and all(
+                _inside(f(at), f(home)) for f in (os.path.normpath, os.path.realpath)) else at
+        # as it is written: what a name stands for is not guessed here
+        known = places.sub(inside, re.sub(r"(?<=[\w./-])[\"'](?=/)|(?<==)[\"'](?=/)", "", text)) if places else text
+        if ".." in known:
+            return text
+        text = known
+    elif places:
+        text = places.sub("own-storage", text)
+    if not re.search(r"""\b(?:write\w*|unlink\w*|rm|remove|rename\w*|cp|mv|tee|copy\w*|truncate|chmod|ln)\b|\b(?:sed|perl|ruby|g?awk)\b[^;|&\n]*\s-\w*i|--in-place|>\s*[^&\s]*global-skills|["'][rwax+b]*[wax+][rwax+b]*["']""", text):
+        text = re.sub(root + r"/runtime/global-skills/[0-9a-f*?]+/skills/[\w.*-]+(?:/[\w.*-]+)*/?", "a-skill", text)
+    return text
 
 
 def touches_data_dir(text, data_dir):
@@ -901,21 +2500,117 @@ def touches_data_dir(text, data_dir):
     return bool(re.search(r"(^|[/\s'\"])(\.bb-[\w.-]+|bb\.db|thread-storage)([/\s'\"]|$)", text))
 
 
-def guest_thread(thread, data_dir):
-    """The same definition for other platform code: is this BB thread a guest conversation?"""
+def line_of(thread, bb):
+    """The thread and those above it, and whether that is all of them: BB knows each, and there is an end."""
+    line = []
+    while thread:
+        if thread in line or len(line) >= MAX_ANCESTORS:
+            return line, False
+        line.append(thread)
+        try:
+            row = bb.execute("select parent_thread_id from threads where id=?", (thread,)).fetchone()
+        except (sqlite3.Error, AttributeError):
+            return line, False
+        if not row:
+            return line, False
+        thread = row[0]
+    return line, bool(line)
+
+
+def any_of_line(thread, data_dir, test):
+    """Does the test hold for the thread or anyone above it? None when whose thread it is cannot be found out."""
     bb = open_ro(os.path.join(data_dir, "bb.db"))
     bridge = open_ro(os.path.join(data_dir, "plugins", "telegram-projects", "data.db"))
-    current, seen = thread, set()
-    while bb and current and current not in seen and len(seen) < 8:
-        seen.add(current)
-        if bridge and bound_as_guest(bridge, current):
-            return True
-        row = bb.execute("select parent_thread_id from threads where id=?", (current,)).fetchone()
-        current = row[0] if row else None
-    return not bb
+    line, known = line_of(thread, bb)
+    if bridge and any(test(bridge, one) for one in line):
+        return True
+    return False if known else None
+
+
+def guest_thread(thread, data_dir):
+    """The same definition for other platform code: is this BB thread a guest conversation?"""
+    return any_of_line(thread, data_dir, bound_as_guest) is not False
+
+
+def channel_thread(thread, data_dir):
+    """A conversation of another channel. One BB does not know counts as such only where the bridge has other channels."""
+    try:
+        found = any_of_line(thread, data_dir, lambda con, one: Place(con, one).channel is not None) if thread else None
+        if found is not None:
+            return found
+        bridge = open_ro(os.path.join(data_dir, "plugins", "telegram-projects", "data.db")) if data_dir else None
+        return bool(bridge and bridge.execute("select 1 from state where key glob 'channel:*' limit 1").fetchone())
+    except (OSError, sqlite3.Error, ValueError, AttributeError, TypeError):
+        return True
+
+
+KNOWN = {"owner": lambda: None}   # told as soon as the call turns out to be the owner's
+ANSWER_WITHIN = 12   # seconds; the agents give the hook 30 and let the call through when it has not answered
+
+
+def hand_back(tool_input):
+    """The call goes on with the input that was judged, not with the one that came."""
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                             "updatedInput": tool_input}}), flush=True)
+
+
+def guarded():
+    """The agents let a call through when the hook fails or is late. So the check runs in a process of its own: if it dies
+    or takes too long, a guest's call is refused; only one already known to be the owner's goes on."""
+    raw = sys.stdin.buffer.read()
+    try:
+        ours, theirs = os.pipe()
+        pid = os.fork()
+    except OSError:   # no process of its own to be had: here, and then not a second longer than allowed
+        signal.signal(signal.SIGALRM, lambda *_: os._exit(2))
+        signal.alarm(ANSWER_WITHIN)
+        sys.stdin = io.StringIO(raw.decode("utf-8", "replace"))
+        code = main()
+        if code == 0 and KNOWN.get("input"):
+            hand_back(KNOWN["input"])
+        return code
+    if not pid:
+        code, said = 2, io.StringIO()
+        try:
+            os.setpgid(0, 0)
+            os.close(ours)
+            KNOWN["owner"] = lambda: os.write(theirs, b"owner\n")
+            sys.stdin, sys.stderr = io.StringIO(raw.decode("utf-8", "replace")), said
+            code = main()
+            answer = json.dumps({"code": code, "said": said.getvalue()[:4000], "input": KNOWN.get("input")}) + "\n"
+            with os.fdopen(theirs, "wb") as out:
+                out.write(answer.encode())
+        finally:
+            os._exit(0)
+    os.close(theirs)
+    got, until = b"", time.monotonic() + ANSWER_WITHIN
+    while (left := until - time.monotonic()) > 0 and select.select([ours], [], [], left)[0]:
+        part = os.read(ours, 65536)
+        if not part:
+            break
+        got += part
+    for kill in (os.killpg, os.kill):
+        try:
+            kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    os.waitpid(pid, 0)
+    try:
+        answer = json.loads(got.decode().splitlines()[-1])
+        code, said, own = answer["code"], answer["said"], answer.get("input")
+    except (ValueError, IndexError, TypeError, KeyError):
+        code, said, own = (0, "", None) if got.startswith(b"owner\n") else (2, FAILED_REASON + "\n", None)
+    sys.stderr.write(said)
+    if own and code == 0:
+        hand_back(own)
+    return code
 
 
 def main():
+    if sys.argv[1:] == ["--channels"]:
+        # The bridge asks before it serves another channel: an older guard answers nothing.
+        print("guest")
+        return 0
     if len(sys.argv) == 4 and sys.argv[1] == "--working-tools":
         _, _, thread, data_dir = sys.argv
         bb = open_ro(os.path.join(data_dir, "bb.db"))
@@ -928,42 +2623,95 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--thread":
         print("guest" if guest_thread(sys.argv[2], sys.argv[3]) else "owner")
         return 0
+    if len(sys.argv) == 4 and sys.argv[1] == "--settings-check":
+        try:
+            print(json.dumps(settings_check(sys.argv[2], sys.argv[3])))
+        except Exception as error:   # not checked is not the same as in order
+            print(json.dumps({"guest": True, "failed": f"{type(error).__name__}: {error}"[:300]}))
+        return 0
     try:
         event = json.load(sys.stdin)
-    except ValueError:
-        return 0
-    tool_input = event.get("tool_input") or {}
+        tool_input = event.get("tool_input") or {}
+    except (ValueError, AttributeError, RecursionError):
+        print(FAILED_REASON, file=sys.stderr)
+        return 2
     commands, paths = commands_of(tool_input), paths_of(tool_input)
-    work_tools = working_tools_call(commands, event)
+    used = tools_used(commands, event) & {"catalog", "headless"}   # the rest is asked of a guest conversation only, below
     knowledge = knowledge_tool(str(event.get("tool_name") or ""))
-    if not commands and not paths and not work_tools and not knowledge:
+    code, places = code_of(tool_input), named_places(tool_input)
+    records = records_problem(event, tool_input)
+    if not commands and not paths and not links_of(event) and not used and not knowledge and not code and not places and not records:
         return 0
     try:
         guest, data_dir, thread, bb = is_guest(event)
     except Exception:
         guest, data_dir, thread, bb = True, data_dir_setting(), None, None
-    if work_tools or knowledge:
+    if not guest:
+        KNOWN["owner"]()
+    if guest and "input" not in KNOWN and thread and isinstance(event.get("turn_id"), str) and isinstance(tool_input.get("command"), str):
+        # Codex runs what the check hands back; Claude Code would skip its own permission question, so there it stays a refusal.
+        own = own_form(tool_input["command"], thread)
         try:
-            enabled, data, own = group_data_access(thread, data_dir, bb)
-        except (OSError, sqlite3.Error, ValueError, AttributeError):
-            enabled, data, own = False, None, False
-        if data == "chat" or (work_tools and not enabled):
-            print(DATA_CHAT_REASON if data == "chat" else WORK_TOOLS_REASON, file=sys.stderr)
+            own = with_mark(own, Scope(thread, bb, data_dir))
+        except (sqlite3.Error, ValueError, AttributeError):
+            pass   # without the mark it is refused below
+        if own != tool_input["command"]:
+            KNOWN["input"] = {**tool_input, "command": own}
+            sys.stdin = io.StringIO(json.dumps({**event, "tool_input": KNOWN["input"]}))
+            return main()
+    if guest:
+        try:
+            commands = [without_text(command, Scope(thread, bb, data_dir)) for command in commands]
+        except (sqlite3.Error, ValueError, AttributeError):
+            pass
+        commands = [ids_named(text, commands) for text in commands]
+    given, inner = list(commands), []   # inner: each command of the line by itself, wherever in the line it stands
+    commands = commands + [run for text in commands for run in run_in_heredocs(text)]
+    if guest and any("\0" in text or re.search("[\ud800-\udfff]", text) for text in (*commands, *paths, *places, str(event.get("cwd")), str(tool_input.get("workdir")) if isinstance(tool_input, dict) else "")):
+        print(FAILED_REASON, file=sys.stderr)
+        return 2
+    if guest and records:
+        print(records, file=sys.stderr)
+        return 2
+    if guest:
+        commands = commands + [text for text, _ in code]   # code a tool runs is judged as a command line is
+        commands += [run for text, shell in code if shell for run in run_in_heredocs(text)]
+        started = [program for text in commands for program in started_programs(text)]
+        commands += started
+        try:
+            inner = [run for text in dict.fromkeys([*given, *(text for text, shell in code if shell), *started]) for run in commands_run(text)]
+        except TooLong:
+            print(TOO_LONG_REASON, file=sys.stderr)
             return 2
-        # A subthread is the agent's own work: its result comes back through the group's conversation, where the rule holds.
-        if data == "insiders" and own and not insiders_turn(thread):
-            print(DATA_INSIDERS_REASON, file=sys.stderr)
-            return 2
-    problem = (secrets_problem(commands, paths, guest) or browser_problem(commands, paths, guest)
+        used |= tools_used([*commands, *inner], {})
+        paths = paths + [p for p in places if p not in paths]
+    if knowledge:
+        used.add("knowledge")
+    closed = tools_closed(used - {"keys"}, thread, data_dir, bb)
+    if closed:
+        print(closed, file=sys.stderr)
+        return 2
+    named = guest_secrets() if guest and any("vallis-secret" in command for command in commands) else []
+    if named and tools_closed(used & {"keys"}, thread, data_dir, bb):
+        named = []
+    problem = (secrets_problem(commands, paths, guest, named) or browser_problem(commands, paths, guest)
+               or guest and server_problem([*commands, *inner, *map(str, code), *links_of(event)])
                or commitments_place_problem(commands)
-               or commitments_problem(commands, paths, guest))
+               or commitments_problem([*commands, *inner], paths, guest))
     if not problem and guest:
         settings = guard_settings()
         cwd = event.get("cwd") or os.getcwd()
         workdir = tool_input.get("workdir") if isinstance(tool_input, dict) else None
         command_cwd = os.path.join(cwd, workdir) if isinstance(workdir, str) and workdir else cwd
         problem = (telegram_problem(commands, paths, command_cwd, settings)
-                   or private_problem(commands, paths, cwd, settings))
+                   or private_problem(commands, paths, cwd, settings)
+                   or guest_account_problem(given, code, paths_of(tool_input), command_cwd, tool_input, event, thread, bb, data_dir, settings))
+        for place in () if problem else folders_of(event, command_cwd)[1:]:
+            problem = (telegram_problem(commands, paths, place, settings) or private_problem(commands, paths, place, settings)
+                       or guest_account_problem(given, code, paths_of(tool_input), place, tool_input, event, thread, bb, data_dir, settings))
+            if problem:
+                problem += FROM_ROOT_REASON
+                break
     if problem:
         print(problem, file=sys.stderr)
         return 2
@@ -971,7 +2719,7 @@ def main():
         scope = Scope(thread, bb, data_dir)
     except (sqlite3.Error, ValueError, AttributeError):
         scope = Scope(thread, None, data_dir)
-    mutations = schedule_mutations(commands)
+    mutations = schedule_mutations([*commands, *inner])
     if mutations:
         try:
             problem = bound_schedule_problem(commands, mutations, scope)
@@ -984,28 +2732,50 @@ def main():
         return 0
     if assistant_guest_closed(data_dir):
         cwd = os.path.realpath(event.get("cwd") or os.getcwd())
-        outside = [p for p in paths if os.path.isabs(p) and not os.path.realpath(p).startswith(cwd + os.sep)]
-        if commands or outside:
+        outside = [p for p in paths_of(tool_input) if os.path.isabs(p) and not os.path.realpath(p).startswith(cwd + os.sep)]
+        # Code of the tool catalog runs inside the catalog, not on this machine.
+        if given or outside or code and not catalog_tool(str(event.get("tool_name") or "")):
             print(ASSISTANT_REASON, file=sys.stderr)
             return 2
-    scope.reason = None
+    scope.reason, line = None, line_of(thread, bb)[0]
+    commands = [re.sub(r"\$(?:BB_THREAD_ID\b|\{BB_THREAD_ID\})", thread, command) for command in commands] if thread else commands
+    folders = environments_of(line, bb)
+    kin = {one for text in (*commands, *paths) for one in re.findall(r"thread-storage/(thr_\w+)", text) if one not in line}
+    line = [*line, *(one for one in sorted(kin)[:50] if thread and thread in line_of(one, bb)[0])]
     for command in commands:
         if (any(not guest_bb_allowed(args, scope) for args in bb_calls(command))
                 or any(not guest_bb_allowed(args, scope) for args in embedded_bb_calls(command))
-                or touches_data_dir(command, data_dir)
+                or touches_data_dir(own_data(command, data_dir, line, folders), data_dir)
                 or overrides_identity(command)):
             print(scope.reason or BLOCK_REASON, file=sys.stderr)
             return 2
-    for command in commands:
-        for args in [*bb_calls(command), *embedded_bb_calls(command)]:
-            if args[:2] == ["automation", "create"]:
-                schedule_alert(scope)
+        if problem := answers_problem(command, scope):
+            print(problem, file=sys.stderr)
+            return 2
+    called = [args for command in commands for args in (*bb_calls(command), *embedded_bb_calls(command))]
+    if problem := next(filter(None, (answers_problem(command, scope) for command in inner)), None):
+        print(problem, file=sys.stderr)
+        return 2
+    inner = [args for command in inner for args in bb_calls(re.sub(r"\$(?:BB_THREAD_ID\b|\{BB_THREAD_ID\})", thread, command) if thread else command)]
+    if any(not guest_bb_allowed(args, scope) for args in inner):
+        print(scope.reason or BLOCK_REASON, file=sys.stderr)
+        return 2
+    for args in called if any(args[:2] == ["automation", "create"] for args in called) else inner:
+        if args[:2] == ["automation", "create"]:
+            schedule_alert(scope)
     for path in paths:
-        if touches_data_dir(path, data_dir):
+        if touches_data_dir(own_data(path, data_dir, line, folders), data_dir):
             print(BLOCK_REASON, file=sys.stderr)
             return 2
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:]:
+        sys.exit(main())
+    try:
+        answer = guarded()
+    except BaseException:   # any other end than 2 would let the call through
+        print(FAILED_REASON, file=sys.stderr)
+        answer = 2
+    sys.exit(answer)

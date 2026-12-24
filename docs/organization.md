@@ -52,7 +52,7 @@ bot: example_support_bot      # Telegram bot username
 provider: codex               # codex or claude-code
 model: <model ID>
 timezone: Europe/Berlin       # optional, overrides the organization's
-groups: [-1001234567890]      # Telegram group chats the employee works in
+groups: [-1001234567890]      # Telegram group chats the employee works in; what a group may read is its «Доступ к данным» in the bridge
 quiet_hours: "21:00-09:00"    # reserved for task tracking
 reminders: {}                 # reserved for task tracking
 tools: {add: [], exclude: []} # general platform tools for this employee (docs/tools.md)
@@ -171,7 +171,8 @@ Optional files in `employees/<name>/presentation/` replace parts of the assemble
 ## How shared rules and skills reach an employee
 
 - The installer makes a sparse git copy: root files, `shared/` and `employees/<name>/` only. The BB project folder is
-  `employees/<name>`.
+  `employees/<name>`. The choice of folders is made once: in an existing copy with other folders the installer stops,
+  because a new choice makes git delete ignored files there.
 - Codex reads `AGENTS.md` from the repository root down to the project folder; Claude Code reads `CLAUDE.md` from the
   project folder up. The root `AGENTS.md` links to `shared/AGENTS.md`, so both agents get the shared rules together
   with the employee's own `AGENTS.md`.
@@ -179,6 +180,29 @@ Optional files in `employees/<name>/presentation/` replace parts of the assemble
   the employee folder. An employee's own skill wins over a shared one with the same name. Links follow every update.
 - Installation files (`local/`, `projects.md`, hooks and agent settings written by the installer, the skill links) are
   excluded in the copy's `.git/info/exclude`, so the employee's `git status` shows only real changes.
+
+### Updating the rules by schedule
+
+Off by default. A script schedule (no model) checks main every few minutes and puts a new version into every listed
+copy. The agent reads the rules when BB opens its session: a new conversation has them at once, a running one from the first
+turn after a pause (BB closes a session that is idle for `idleProviderSessionTimeoutMinutes`, checked every five minutes).
+Until such a pause, or `bb thread stop <thread>`, a conversation goes on by the rules it began with.
+
+- Switch on, from the server's shell, only when nobody can push to main around a review:
+  `python3 rules_update.py --state <plugin data>/rules-update enable --employee <name> --copy <folder>… --main-protected "<who and when>"`.
+  Then a BB schedule with the script `bb personal-assistant rules-update run`.
+- Before a version is put in, it is checked aside: the passport is readable, rule files are there and are text, no
+  conflict marks or secrets, skills have headers, links lead somewhere, Codex can read the rules whole. Only what is worse
+  than in the present version stops it.
+- Git puts it in (`merge --ff-only`). It writes a file anew, so for about 0.4 ms per update a rule file is not there.
+- It never overwrites: an edited file, a foreign file in the way or own commits stop that copy, the others go on. Foreign
+  files are looked for by the command itself: in a sparse copy git 2.43 overwrites them without a word, `git pull` too.
+- Cut off in the middle, a copy is not touched any more; the message names the folder and the command that mends it.
+- One message per reason, as the output of the schedule's run and as a numbered event in `rules-update.json`; no news,
+  no output.
+- `rules-update status | pause | resume | rollback`: by the owner in his conversation or from the server.
+  `rollback` returns the previous version and pauses.
+- The installer updates an existing copy in the same way and with the same checks; a paused copy it leaves as it is.
 
 ## Who sees what
 

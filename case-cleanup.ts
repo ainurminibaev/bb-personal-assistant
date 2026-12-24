@@ -9,12 +9,15 @@ import type { Card } from "./cases";
  * is touched. The name matters: a card is written by the agent, and renaming a bound schedule is guarded — so a
  * schedule of another purpose cannot be put into a card to be deleted by closing it. Within these limits closing a case
  * does more than the guard lets the agent do by hand in the same turn: whoever may have the case closed ends it whole.
+ * A schedule another open case also records is not deleted but let go; a closed case remembers it in «handed», and the
+ * last open case that shares it removes it by that record.
  */
 export interface Cleanup {
   schedules: string[];              // deleted now
   absent: string[];                 // no such schedule in any project of this BB, the personal one included
   spent: string[];                  // one-off schedules that have run: BB only switches them off, nothing to delete
   thread: boolean;                  // the status thread is archived (now or before)
+  kept: { what: string; by: string }[];   // another open case needs it: this case only lets it go; by — in words
   left: { what: string; why: string }[];
   names: Record<string, string>;    // what the removed things were called, for the card
 }
@@ -111,25 +114,42 @@ export async function allSchedules(sdk: BbPluginApi["sdk"]): Promise<Map<string,
 export async function cleanUpCase(
   sdk: BbPluginApi["sdk"], card: Card, callerThread: string | undefined,
   conversationOf: (threadId: string) => Promise<string | null>, workThreads: ReadonlySet<string>,
+  cardOf: (id: string) => Card | null, holder: (schedule: string) => { id: string; chat: string } | null,   // an open case that records it, as of now
 ): Promise<Cleanup> {
-  const out: Cleanup = { schedules: [], absent: [], spent: [], thread: false, left: [], names: {} };
-  const ours = async (threadId: string | null | undefined) =>
-    Boolean(threadId) && await conversationOf(threadId!).catch(() => null) === card.chat;
+  const out: Cleanup = { schedules: [], absent: [], spent: [], thread: false, kept: [], left: [], names: {} };
+  const ours = async (threadId: string | null | undefined, chat = card.chat) =>
+    Boolean(threadId) && await conversationOf(threadId!).catch(() => null) === chat;
 
-  if (card.schedules.length) {
+  const recorded = [...new Set([...card.schedules, ...card.handed ?? []])];
+  // A chat does not learn which cases another one has.
+  const keptFor = (id: string): boolean => {
+    const needs = holder(id);
+    if (needs) out.kept.push({ what: id, by: needs.chat === card.chat ? `открытому делу ${needs.id}` : "другому открытому делу" });
+    return Boolean(needs);
+  };
+  if (recorded.length) {
     let live: Map<string, Automation> | null = null;
     try { live = await timed(allSchedules(sdk)); } catch (e) {
-      for (const id of card.schedules) out.left.push({ what: id, why: `список расписаний не получен: ${words(e)}` });
+      // What another case needs is not for the agent to delete by hand either.
+      for (const id of recorded) if (!keptFor(id)) out.left.push({ what: id, why: `список расписаний не получен: ${words(e)}` });
     }
-    if (live) for (const id of card.schedules) {
+    if (live) for (const id of recorded) {
       const a = live.get(id);
       if (!a) { out.absent.push(id); continue; }
-      out.names[id] = a.name;
+      const first = named(a.name, card.id) ? null : cardOf(/^\P{L}*(c-\d{8}-[a-z0-9-]+):/u.exec(a.name ?? "")?.[1] ?? "");
+      // The name goes into the journal, which this chat reads: only one known to be of this chat, by the case it begins with.
+      if (named(a.name, card.id) || first?.chat === card.chat) out.names[id] = a.name;
       // Only a one-off one whose time has passed: a paused schedule has no next run either, and can be switched on again.
       if (a.trigger?.triggerType === "once" && a.enabled === false && !a.nextRunAt && (a.trigger.runAt ?? Infinity) <= Date.now()) { out.spent.push(id); continue; }
+      // Named after this case, or after a closed one that left it to the cases sharing it: then it is that one's chat.
+      const owner = named(a.name, card.id) ? card : first?.state === "closed" && [...first.handed ?? [], ...first.schedules].includes(id) ? first : null;
+      const chat = owner?.chat;
       // A conversation moved to a new thread keeps its schedules on it, while their creator is a thread no longer its own.
-      if (!await ours(a.createdByThreadId) && !await ours(a.execution?.targetThreadId)) { out.left.push({ what: id, why: "создано не этим разговором" }); continue; }
-      if (!named(a.name, card.id)) { out.left.push({ what: id, why: `имя не начинается с «${card.id}:»` }); continue; }
+      const here = await ours(a.createdByThreadId, chat) || await ours(a.execution?.targetThreadId, chat);
+      // Asked after the last wait, right before the removal: a case may have recorded it meanwhile.
+      if (keptFor(id)) continue;
+      if (!here) { out.left.push({ what: id, why: "создано не этим разговором" }); continue; }
+      if (!owner) { out.left.push({ what: id, why: `имя не начинается с «${card.id}:»` }); continue; }
       try {
         await timed(sdk.plugins.callRpc({ pluginId: "automations", method: "automations_delete",
           input: { projectId: a.projectId, automationId: id }, outputSchema: z.object({ ok: z.literal(true) }).passthrough() }));
@@ -145,7 +165,7 @@ export async function cleanUpCase(
   if (id) {
     try {
       const t = await timed(sdk.threads.get({ threadId: id })) as unknown as StatusThread;
-      out.names[id] = t.title ?? "";
+      if (named(t.title, card.id)) out.names[id] = t.title!;
       if (t.archivedAt) out.thread = true;
       else if (!t.parentThreadId || !await ours(id)) out.left.push({ what: id, why: "тред заведён не этим разговором" });
       else if (!named(t.title, card.id)) out.left.push({ what: id, why: `название не начинается с «${card.id}:»` });

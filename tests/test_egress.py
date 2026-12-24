@@ -222,7 +222,6 @@ class BrowserRoutesTest(unittest.TestCase):
     def make(self, state, answers):
         Browser = BROWSER["Browser"]
         b = Browser(Path(state))
-        b.restarts = 0
         gone = []
 
         async def goto(tab, url):
@@ -237,19 +236,14 @@ class BrowserRoutesTest(unittest.TestCase):
                 notes.append("opened through the fallback exit")
             return {"url": page.url, "text": b.last_text, "notes": notes}
 
-        async def restart():
-            b.restarts += 1
-            b.proxied = bool(b.exit)
-            b.tabs = {}  # a restart closes the pages
-
         async def page(tab, create=True):
             return b.tabs.setdefault(tab, FakePage("https://reopened.example/"))
 
-        b.goto, b.snapshot, b.restart, b.page = goto, snapshot, restart, page
+        b.goto, b.snapshot, b.page = goto, snapshot, page
         return b, gone
 
     async def open(self, b, setting, url, way="auto"):
-        await b.set_egress(setting)
+        b.egress = setting
         return await b.open("t", url, way)
 
     def test_refused_site_then_direct_for_others(self):
@@ -257,7 +251,6 @@ class BrowserRoutesTest(unittest.TestCase):
             b, _ = self.make(state, [(403, BLOCK_PAGE, None), (200, "Catalog", None), (200, "Example", None)])
             reply = asyncio.run(self.open(b, SETTING, "https://www.shop.example/t/x"))
             self.assertIn("shop.example", b.routes)
-            self.assertEqual(b.restarts, 1)  # once, to go behind the router; remembering a site needs none
             self.assertEqual(reply["notes"], ["opened through the fallback exit", "directly the site answered: HTTP 403"])
             reply = asyncio.run(self.open(b, SETTING, "https://example.com/"))
             self.assertEqual(reply["notes"], [])
@@ -269,7 +262,7 @@ class BrowserRoutesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state:
             b, _ = self.make(state, [(403, BLOCK_PAGE, None)])
             reply = asyncio.run(self.open(b, None, "https://www.shop.example/"))
-            self.assertEqual((reply["notes"], b.routes, b.restarts), ([], {}, 0))
+            self.assertEqual((reply["notes"], b.routes), ([], {}))
 
     def test_without_an_exit_honest_note(self):
         with tempfile.TemporaryDirectory() as state:
@@ -329,10 +322,10 @@ class BrowserRoutesTest(unittest.TestCase):
             asyncio.run(self.open(b, SETTING, "https://www.shop.example/", "direct"))
             self.assertNotIn("shop.example", b.routes)
 
-    def test_no_exit_mark_when_the_browser_runs_direct(self):
+    def test_no_exit_mark_without_an_exit(self):
         with tempfile.TemporaryDirectory() as state:
             b, _ = self.make(state, [])
-            b.egress, b.routes, b.proxied = SETTING, {"shop.example": "2999-01-01"}, False  # a direct fallback start
+            b.egress, b.routes = None, {"shop.example": "2999-01-01"}  # the exit was removed
             self.assertFalse(b.through_exit("https://www.shop.example/"))
 
     def test_router_sends_only_remembered_sites_through_the_exit(self):
@@ -348,8 +341,8 @@ class BrowserRoutesTest(unittest.TestCase):
             async def socks(reader, writer):  # a SOCKS5 exit that records the names it was asked for
                 await reader.readexactly(3)
                 writer.write(b"\x05\x00")
-                head = await reader.readexactly(5)
-                name = (await reader.readexactly(head[4])).decode()
+                self.assertEqual(await reader.readexactly(4), b"\x05\x01\x00\x01")   # an address checked here, never a name
+                name = ".".join(map(str, await reader.readexactly(4)))
                 port = int.from_bytes(await reader.readexactly(2), "big")
                 seen.append(name)
                 up_r, up_w = await asyncio.open_connection("127.0.0.1", port)
@@ -361,7 +354,7 @@ class BrowserRoutesTest(unittest.TestCase):
             origin = await asyncio.start_server(site, "127.0.0.1", 0)
             exit_ = await asyncio.start_server(socks, "127.0.0.1", 0)
             oport, xport = origin.sockets[0].getsockname()[1], exit_.sockets[0].getsockname()[1]
-            browser = SimpleNamespace(exit={**EXIT, "proxy": f"socks5://127.0.0.1:{xport}"}, routes={})
+            browser = SimpleNamespace(exit={**EXIT, "proxy": f"socks5://127.0.0.1:{xport}"}, routes={}, allowed={f"127.0.0.1:{oport}"})
             router = BROWSER["Router"](browser)
             await router.start()
 

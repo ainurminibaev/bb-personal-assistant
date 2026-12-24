@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { chatContextOf } from "./case-command";
-import { openCase, readCard, readIndex, setCase } from "./cases";
+import { cardOfRow, inList, openCase, readCard, readIndex, setCase } from "./cases";
 import { taskRefs } from "./traces";
 import { taskFormat } from "./tracker-access";
 
@@ -43,7 +43,10 @@ export async function autoCases(bb: BbPluginApi, root: string | undefined, now =
       if (!chat.startsWith("tg:")) continue;   // not made from a Telegram chat: the installation's own schedule
       const named = /^(c-\d{8}-[a-z0-9-]+):/.exec(a.name ?? "")?.[1];
       let id: string;
-      if (named && readIndex(root).some(r => r.id === named)) {
+      const card = named ? cardOfRow(root, { id: named }) : null;
+      // The card of that case is lost: no new one is made up; the schedule is looked at again, the card may come back.
+      if (named && !card && inList(root, named)) { seen.delete(a.id); continue; }
+      if (named && card) {
         setCase(root, named, { scheduleAdd: [a.id], note: `расписание «${a.name}» привязано само`, quiet: true });
         id = named;
       } else {

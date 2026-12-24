@@ -94,6 +94,112 @@ def configure_conversation_folders(folders, rules):
     return True
 
 
+def guest_guard_main(argv):
+    """The guest thread guard of an installed agent: put it, allow it in Codex and make sure it is allowed. Nothing else is
+    set up again. With --account it covers every folder of the agent's account: a code worktree is outside the project."""
+    parser = argparse.ArgumentParser(prog="setup.py guest-guard", description=guest_guard_main.__doc__)
+    parser.add_argument("--workspace", type=Path, required=True, help="The agent's project folder, already installed")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--account", action="store_true", help="Guard the whole account, not only the project folder")
+    scope.add_argument("--account-off", action="store_true", help="Take the guard back to the project folder only")
+    args = parser.parse_args(argv)
+    root = args.workspace.expanduser().resolve()
+    package = Path(__file__).resolve().parent
+    if not (root / ".bb" / "hooks" / GUARD.name).is_file():
+        raise SystemExit("There is no guest guard in this folder: name the project folder of an installed agent.")
+    values = {}
+    if args.account or args.account_off:
+        values = bb("plugin", "config", "telegram-projects")
+        values = values.get("values", values)
+    if args.account and values.get("installKind") != "employee":
+        raise SystemExit("Only an employee's account is guarded as a whole: here it is the owner's own, with agents started "
+                         "outside BB. Nothing is changed.")
+    if args.account_off:
+        used = [name for name in ("conversationFoldersRoot", "channels") if values.get(name) not in (None, "", "[]", "{}", [], {})]
+        if used:
+            raise SystemExit(f"Conversations here work outside the project folder ({', '.join(used)} is set) and only the "
+                             "account's guard reaches them. Nothing is changed.")
+        for left in guard_account_off(root):
+            print(f"Another guard entry stays in the account's settings, look at it by hand: {left}")
+        import acceptance
+        folders = acceptance.guest_folders(root, bb("status")["dataDir"])
+        to_guard = acceptance.claude_to_guard(root, folders, Path.home())
+        if to_guard:
+            print("To be put for Claude Code: " + ", ".join(to_guard))
+        checked = subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), "--check", *folders])
+        if to_guard or checked.returncode:
+            raise SystemExit("The guard is to be put for the conversations with guests in the folders named above: the same "
+                             "command with --account.")
+    else:
+        install_guest_guard(package, root, bb("status")["dataDir"], user_level=args.account)
+        subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root)], check=True)
+    print("The guest guard covers " + ("the whole account." if args.account else "the project folder."))
+    print("An open conversation keeps the old settings: `bb thread stop <thread>` when it is idle, its context stays.")
+    if args.account:
+        print("Agents started under this account outside BB now count as guests too: they get no BB control and no keys.")
+
+
+def write_settings(path, data):
+    """Whole or not at all: running agents read these files at any moment."""
+    fresh = path.with_name(f".{path.name}.{os.getpid()}.new")
+    fresh.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if path.exists():
+        fresh.chmod(path.stat().st_mode & 0o777)
+    os.replace(fresh, path)
+
+
+def guard_account_off(root, home=None):
+    """Only this installation's entry leaves the account's settings; the project folder keeps its guard. Returns the guard
+    entries that stay: of a moved installation or written by hand."""
+    home = Path(home or Path.home())
+    command = f"python3 {root / '.bb' / 'hooks' / GUARD.name}"
+    own = [(root / name).resolve() for name in (".codex/hooks.json", ".claude/settings.json")]
+    configs = [c for c in (Path(os.environ.get("CODEX_HOME") or home / ".codex") / "hooks.json", home / ".claude" / "settings.json")
+               if c.resolve() not in own]  # the project in the home folder itself: this is the project's own guard
+    for config in configs:
+        if config.is_symlink():
+            raise SystemExit(f"Review the linked {config} first. Nothing is changed.")
+    stay = []
+    for config in configs:
+        data = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+        groups = data.get("hooks", {}).get("PreToolUse", [])
+        left = [{**g, "hooks": [h for h in g.get("hooks", []) if h.get("command") != command]} for g in groups]
+        stay += [f"{config}: {h['command']}" for g in left for h in g["hooks"] if str(h.get("command")).endswith("/.bb/hooks/" + GUARD.name)]
+        if left != groups:
+            data["hooks"]["PreToolUse"] = [g for g in left if g["hooks"]]
+            write_settings(config, data)
+    return stay
+
+
+def channel_folders_main(argv):
+    """An installed agent gets another channel of the bridge (Bitrix24, MAX): a folder for that channel's conversations and
+    the guest guard for the whole account. Nothing else is set up again, and the bridge's own folder setting is not
+    written: conversations in Telegram stay where they are."""
+    parser = argparse.ArgumentParser(prog="setup.py channel-folders", description=channel_folders_main.__doc__)
+    parser.add_argument("--workspace", type=Path, required=True, help="The agent's project folder, already installed")
+    args = parser.parse_args(argv)
+    root = args.workspace.expanduser().resolve()
+    if not (root / ".bb" / "hooks" / GUARD.name).is_file():
+        raise SystemExit("There is no guest guard in this folder: name the project folder of an installed agent.")
+    values = bb("plugin", "config", "telegram-projects")
+    values = values.get("values", values)
+    if "channels" not in values:
+        raise SystemExit("This bridge has no other channels yet: update it, then run this again. Nothing is changed.")
+    if values.get("installKind") != "employee":
+        raise SystemExit("For now only an employee gets another channel: the guard would cover the whole account, and here it "
+                         "is the owner's own, with agents started outside BB. Nothing is changed.")
+    clone = root.parent.parent if (root / "employee.yml").is_file() and root.parent.name == "employees" else None
+    folders, rules, allow = conversation_folders("employee", root, clone)
+    folders.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if rules and not values.get("conversationRulesFile"):
+        bb("plugin", "config", "telegram-projects", "set", "conversationRulesFile", str(rules))
+    package = Path(__file__).resolve().parent
+    install_guest_guard(package, root, bb("status")["dataDir"], (root, allow), user_level=True, channel=True)
+    subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root), str(folders)], check=True)
+    print(f'The guest guard covers the whole account. In the channel\'s entry of the bridge\'s channels setting: "folders": "{folders}"')
+    print("Agents started under this account outside BB now count as guests too: they get no BB control and no keys.")
+
+
 def configure_bridge(kind, inbox, machine=None, in_copy=False):
     """The kind of installation, the folder for received files and the machine files are handed to; existing
     settings stay."""
@@ -392,15 +498,18 @@ def remember_agent(project_id, provider, model):
     print(f"Agent check started in thread {thread.get('id') or thread.get('thread', {}).get('id')}.")
 
 
-def install_guest_guard(package, root, data_dir, private=None, user_level=False, home=None):
+def install_guest_guard(package, root, data_dir, private=None, user_level=False, home=None, channel=False):
     """Guest thread guard for Codex and Claude Code: threads with groups and other people keep
     every tool but do not manage BB. Codex runs a new or changed hook only after the owner allows it."""
     target = root / ".bb" / "hooks" / GUARD.name
     target.parent.mkdir(parents=True, exist_ok=True)
     source = (package / GUARD).read_bytes()
     if not target.exists() or target.read_bytes() != source:
-        target.write_bytes(source)
-        target.chmod(0o755)
+        # Whole or not at all: the agents let every call through while the file is only half there.
+        fresh = target.with_name(f".{target.name}.{os.getpid()}.new")
+        fresh.write_bytes(source)
+        fresh.chmod(0o755)
+        os.replace(fresh, target)
     # Agents start hooks without BB variables: the hook finds BB's data here.
     # Keep settings set by hand (guestSchedules, etc.) next to the installation paths.
     settings = target.with_name("guest-thread-guard.json")
@@ -417,7 +526,11 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
         wanted["telegramSocket"] = socket
     if private:  # С76: the owner's folder, closed to conversations that live in their own folders
         folder, allow = private
-        wanted.update(privateRoot=str(folder), privateAllow=[str(a) for a in allow])
+        # For another channel under names of its own: a group in Telegram may work in a folder of its choice, as before.
+        names = ("channelPrivateRoot", "channelPrivateAllow") if channel else ("privateRoot", "privateAllow")
+        if channel:   # the agent's connections are used by the agent, not read by a conversation
+            allow = [a for a in allow if Path(a).name not in (".mcp.json", "config.toml")]
+        wanted.update(zip(names, (str(folder), [str(a) for a in allow])))
     if wanted != current or not settings.exists():
         settings.write_text(json.dumps(wanted, ensure_ascii=False) + "\n", encoding="utf-8")
     command = f"python3 {target}"
@@ -435,7 +548,7 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
         hooks = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
         if not any(h.get("command") == command for group in hooks for h in group.get("hooks", [])):
             hooks.append(entry)
-            config.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            write_settings(config, data)
     return target
 
 
@@ -662,6 +775,10 @@ def main():
         except (OSError, UnicodeError, ValueError) as error:
             raise SystemExit(f"Codex settings not changed: {error}") from None
         return
+    if sys.argv[1:2] == ["guest-guard"]:
+        return guest_guard_main(sys.argv[2:])
+    if sys.argv[1:2] == ["channel-folders"]:
+        return channel_folders_main(sys.argv[2:])
     if sys.argv[1:2] == ["acceptance"]:
         sys.exit(acceptance_main(sys.argv[2:]))
     if sys.argv[1:2] == ["server-modules"]:
@@ -727,7 +844,8 @@ def main():
     if args.organization:
         args.kind = "employee"
         clone = root
-        print(f"Organization copy {organization.checkout(args.organization, clone, args.employee)}: {clone}.")
+        rules = Path(bb("status")["dataDir"]) / "plugins/personal-assistant/rules-update"
+        print(f"Organization copy {organization.checkout(args.organization, clone, args.employee, rules)}: {clone}.")
         root = clone / "employees" / args.employee
         description, employee, layout = organization.read_organization(clone, args.employee)
     if args.workspace_repo:
@@ -885,7 +1003,8 @@ def main():
                         *([str(folders)] if own_folders else [])], check=True)
         print("Guest thread guard installed and allowed in Codex.")
     else:
-        print("Guest thread guard installed. Allow it once: the \"Codex hooks\" card in BB, or run setup.py again with --allow-guest-guard.")
+        print("Guest thread guard installed; the guard must be allowed in Codex. Allow it once: the \"Codex hooks\" "
+              f"card in BB, or setup.py guest-guard --workspace {root}. The acceptance checks it.")
     project = projects[0] if projects else bb(
         "project", "create", "--name", args.employee if clone is not None and args.name == "Personal Assistant" else args.name, "--root", str(root),
         "--machine", args.machine
@@ -996,8 +1115,13 @@ def main():
         if any(configured.get(k) and configured[k] != v for k, v in expected.items()):
             raise SystemExit("A different coordinator is already configured. Check the chat binding before replacing it.")
         if any(configured.get(k) != v for k, v in expected.items()):
+            first = not configured.get("projectId")
             for key, value in expected.items():
                 bb("plugin", "config", "personal-assistant", "set", key, value)
+            # С151: on from the start only where there are no old cases; a working installation starts with the list only.
+            if first and "overdueWaits" in configured and not any(
+                    next((home / "local" / "cases").glob("c-*.md"), None) for home in (root, Path(data_dir) / "plugins" / "personal-assistant")):
+                bb("plugin", "config", "personal-assistant", "set", "overdueWaits", "true")
             bb("plugin", "reload", "personal-assistant")
         print("The private chat and assistant instructions are bound to the coordinator.")
     elif preferences["tokenPresent"] or status.get("owner") or status["chatBindings"]:

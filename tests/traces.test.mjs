@@ -1,7 +1,7 @@
 import "./host-isolation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin from "../dist/server.js";
@@ -14,7 +14,7 @@ const OWNER = 7, PERSON = 21, STRANGER = 99, TEAM = -1001, FOREIGN = -1002, TEAM
 const calls = [];   // the bridge calls a silent bridge received (hang "all")
 
 async function setup({ organization = true, binding = { projectId: "proj", threadId: "owner" }, pluginDir = null,
-  spaces = "", catalog = null, secondEmployee = false, automations = null, members = null, archive = {}, hang: hangAs = false, bots = "", rights = null } = {}) {
+  spaces = "", catalog = null, secondEmployee = false, automations = null, members = null, archive = {}, hang: hangAs = false, bots = "", rights = null, data = {} } = {}) {
   // hang: false, true (the archive is silent), "all" (the whole bridge is silent) — or a function giving one of them now.
   const hanging = () => typeof hangAs === "function" ? hangAs() : hangAs;
   const base = mkdtempSync(join(tmpdir(), "traces-"));
@@ -66,6 +66,11 @@ async function setup({ organization = true, binding = { projectId: "proj", threa
           if (hanging() === "all" && pluginId === "telegram-projects") { calls.push(method); return new Promise(() => {}); }
           // The bridge's list of people with rights (Telegram ids and names).
           if (pluginId === "telegram-projects" && method === "rightsAccess" && rights) return outputSchema.parse(rights);
+          // «Доступ к данным в этом чате», as the bridge keeps it: chat → internal | insiders | chat (С136).
+          if (pluginId === "telegram-projects" && method === "rightsGroup") {
+            if (data[input.chatId] === "broken") throw Error("bridge_error");
+            return outputSchema.parse(data[input.chatId] ? { version: 1, data: data[input.chatId] } : null);
+          }
           if (pluginId === "automations") return outputSchema.parse(automations && method === "automations_list" && input?.projectId === "proj" ? automations : [{ id: "auto_a", enabled: true }]);
           if (pluginId === "telegram-projects" && method === "turnPeople") return { conversation: true, people: [], owner: false };
           if (pluginId === "telegram-projects" && method === "conversationOf") return outputSchema.parse(conversations[input.threadId] ?? null);
@@ -146,7 +151,7 @@ test("error 47: the case waits in the owner's chat, the result comes in a privat
   // With its own case on the link: «сделано» without the private chat — no text, no who, no id, no title, no link.
   const own = (await kase("team", "open", "--title", "Своё дело группы", "--space", "TST-16")).stdout.split("\n")[0];
   const inGroup = await trace("team", "find", "--space", "TST-16");
-  assert.match(inGroup.stdout, /^\d{4}-\d\d-\d\d \d\d:\d\d · сделано — есть в личке, здесь закрыто; здесь можно ответить: «сделано, итог получен лично [^»]+; содержание здесь не пересказываю»\. Нет доступа к трекеру или к тому разговору — не повод говорить «не подтверждено»; закрывать дело словами «итога не вижу» нельзя$/m);
+  assert.match(inGroup.stdout, /^\d{4}-\d\d-\d\d \d\d:\d\d · сделано — есть в личке, здесь закрыто; здесь можно ответить: «сделано, итог получен лично [^»]+; содержание здесь не пересказываю»\. Нет доступа к трекеру или к тому разговору — не повод говорить «не подтверждено»; закрывать дело словами «итога не вижу» нельзя\. Что именно решили, отсюда не видно: не додумывай, спроси .*$/m);
   for (const secret of ["Банка-Тест", "Вера", `tg:${PERSON}:`, id, "Уточнить", "провайдер"]) assert.ok(!inGroup.stdout.includes(secret), secret);
   const groupShow = JSON.parse((await kase("team", "show", own)).stdout);
   assert.ok(groupShow.traces.some(l => /есть в личке, здесь закрыто/.test(l)));
@@ -193,12 +198,12 @@ test("without an organization a place sees only its own traces; the doctor tells
   assert.match(doctor.stdout, /traces: written, last 20\d\d-/);
 });
 
-test("rules: one line replaces the old one, no longer than it", async () => {
+test("rules: one line for a result, an agreement a person just told included", async () => {
   const { rules } = await setup();
   const text = rules();
-  const line = text.split("\n").find(l => l.startsWith("Ответ или итог по делу"));
+  const line = text.split("\n").find(l => l.startsWith("Человек сообщил рабочее"));
   assert.ok(line, "the new rule is there");
-  assert.ok(line.length <= 272, `rule length ${line.length}`);
+  assert.ok(line.length <= 480, `rule length ${line.length}`);
   assert.doesNotMatch(text, /во всех своих местах, включая личку/);
 });
 
@@ -801,7 +806,7 @@ test("review 12: a silent bridge — the coordinator thread reads every case wit
   const show = await timed(() => kase("owner", "show", group));
   assert.equal(show.exitCode, 0, show.stderr);
   assert.equal(JSON.parse(show.stdout).bridge, SILENT_OWNER);
-  for (const args of [["list"], ["list", "--all"], ["find", "Дело"], ["check"]]) {
+  for (const args of [["list"], ["list", "--all"], ["find", "Дело"], ["check"], ["check", "--all", "--waits"]]) {
     const r = await timed(() => kase("owner", ...args));
     assert.equal(r.exitCode, 0, `${args}: ${r.stderr}`);
     assert.ok(r.stdout.endsWith(`\n${SILENT_OWNER}`), `${args}: ${r.stdout}`);
@@ -897,4 +902,184 @@ test("a silent bridge: received is measured from the case's own place, not from 
   assert.equal(silentOwn.bridge, SILENT_OWNER);
   assert.equal(silentOwn.received, undefined);
   assert.equal((await shown(kase, "owner", group)).received, healthyGroup);
+});
+
+// С122, the work result: «срок записан, а группа его не видит» (24.12).
+const PRIVATE = /свадьб|дословно|секрет/i;
+const told = ["add", "--what", "Вера рассказала про свадьбу, дословно: секрет", "--by", "Вера Секретова", "--topic", "секретная тема",
+  "--outcome", "макет каталога: сдаём вариант 3", "--with", "Верой", "--due", "21 января"];
+
+test("a work result told in a private chat: the group's case gets the result itself, nothing else of the conversation", async () => {
+  const data = { [FOREIGN]: "internal" }, { kase, trace, root } = await setup({ data });
+  const id = (await kase("foreign", "open", "--title", "Согласовать срок макета", "--by", "Анна")).stdout.split("\n")[0];
+  await kase("foreign", "set", id, "--waiting-who", "Вера", "--waiting-back", "2030-01-01T10:00:00Z", "--schedule", "auto_a");
+  assert.equal((await trace("person", ...told, "--case", id)).exitCode, 0);
+  const shown = JSON.parse((await kase("foreign", "show", id)).stdout), check = (await kase("foreign", "check", "--here")).stdout;
+  const found = (await trace("foreign", "find", "--case", id)).stdout;
+  for (const text of [shown.received, check, found]) {
+    assert.match(text, /макет каталога: сдаём вариант 3; с кем: Верой; срок: 21 января/); assert.doesNotMatch(text, PRIVATE);
+  }
+  assert.doesNotMatch(JSON.stringify(shown), PRIVATE);
+  assert.match(shown.received, /назови его здесь.*не пересказывай и не цитируй/); assert.equal(shown.notSeen, undefined);
+  // The date moved, and later the work was opened again: the last word is told, the earlier one is not lost.
+  await trace("person", "add", "--outcome", "макет каталога: срок перенесён", "--due", "28 января", "--case", id);
+  await trace("person", "add", "--what", "секрет: передумали", "--case", id);
+  const later = JSON.parse((await kase("foreign", "show", id)).stdout).received;
+  assert.match(later, /^Итог по делу есть: макет каталога: срок перенесён; срок: 28 января/); assert.match(later, /Раньше по этому делу: макет каталога: сдаём вариант 3/);
+  assert.match(later, /снова открыто/); assert.doesNotMatch(later, PRIVATE);
+  assert.match((await trace("foreign", "find", "--case", id)).stdout, /21 января — .*раньше по тому же делу/);
+  // The wait is off: the check does not repeat it. The setting changed: the case stops showing it at once.
+  await kase("foreign", "set", id, "--no-waiting");
+  assert.doesNotMatch((await kase("foreign", "check", "--here")).stdout, /итог получен/);
+  data[FOREIGN] = "chat";
+  assert.doesNotMatch((await kase("foreign", "show", id)).stdout, /января|вариант/);
+  assert.doesNotMatch(readFileSync(join(root, "local", "cases", `${id}.md`), "utf8"), /января|вариант/);
+});
+
+test("a work result with no case is found by its words, in the words of a question; what is closed does not help to find it", async () => {
+  const { trace } = await setup({ data: { [FOREIGN]: "internal" } });
+  await trace("person", ...told);
+  await trace("owner", "add", "--what", "секрет владельца", "--outcome", "выезд на склад", "--due", "28 января");
+  for (const q of [["макета", "каталога"], ["какой", "срок", "по", "каталогу"], ["каталог"], ["вера"]]) {
+    const out = (await trace("foreign", "find", ...q)).stdout;
+    assert.match(out, /рабочий итог: макет каталога/, q.join(" ")); assert.doesNotMatch(out, PRIVATE);
+  }
+  assert.doesNotMatch((await trace("foreign", "find", "каталог")).stdout, /склад/);
+  for (const q of ["свадьба", "секретова", "тема"]) assert.match((await trace("foreign", "find", q)).stdout, /Следов не найдено/, q);
+  assert.match((await trace("owner", "find", "каталог")).stdout, /Вера рассказала.*рабочий итог: макет/);   // the owner sees all
+});
+
+test("who may read a work result: the chat's setting in the bridge decides; no answer, no choice, an outsider — nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bb-cli-")), bin = join(dir, "bb"), before = process.env.BB_CLI;
+  try {
+    const seen = async (value, turn) => {
+      writeFileSync(bin, `#!/bin/sh\n[ "$1 $2" = "telegram-projects check-data-access" ] && [ "$BB_THREAD_ID" = foreign ] && exit ${turn === "ours" ? 0 : 1}\nexit 1\n`, { mode: 0o755 });
+      process.env.BB_CLI = bin;
+      const { trace } = await setup({ data: value ? { [FOREIGN]: value, [TEAM]: value } : {} });
+      await trace("person", ...told);
+      return /21 января/.test((await trace("foreign", "find", "каталог")).stdout);
+    };
+    assert.equal(await seen("internal"), true);
+    assert.equal(await seen("insiders", "ours"), true);
+    assert.equal(await seen("insiders", "outsider"), false);
+    for (const v of ["chat", "broken", undefined]) assert.equal(await seen(v, "ours"), false, String(v));
+  } finally { if (before === undefined) delete process.env.BB_CLI; else process.env.BB_CLI = before; }
+  // A group listed in employee.yml, its access not chosen: markers as before, no result. A person of the organization reads it, another does not.
+  const { trace, kase } = await setup(), id = (await kase("team", "open", "--title", "Дело команды")).stdout.split("\n")[0];
+  await trace("owner", ...told, "--case", id, "--done");
+  const team = (await trace("team", "find", "--case", id)).stdout;
+  assert.match(team, /сделано — есть в разговоре владельца/); assert.match(team, /Что именно решили, отсюда не видно/); assert.doesNotMatch(team, /января|вариант/);
+  assert.match((await trace("person", "find", "каталог")).stdout, /21 января/);
+  assert.match((await trace("stranger", "find", "каталог")).stdout, /только следы этого разговора/);
+});
+
+test("an old trace and a malformed one: no result is made up, the agent is told where to ask", async () => {
+  const { root, kase, trace } = await setup({ data: { [TEAM]: "internal" } });
+  const id = (await kase("team", "open", "--title", "Старое дело")).stdout.split("\n")[0];
+  await trace("person", "add", "--what", "секрет: срок 14 января", "--case", id);
+  const file = join(root, "local", "traces", readdirSync(join(root, "local", "traces"))[0]);
+  const old = JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1));
+  for (const outcome of ["срок", 5, null, [], {}, { decided: 7 }, { with: "Вера" }]) writeFileSync(file, readFileSync(file, "utf8") + JSON.stringify({ ...old, id: "t-20261224-0000000" + Math.random(), outcome }) + "\n");
+  const out = (await trace("team", "find", "--case", id)).stdout;
+  assert.match(out, /Что именно решили, отсюда не видно: не додумывай, спроси об этом здесь/); assert.doesNotMatch(out, /рабочий итог|14 января|секрет|undefined/);
+  assert.doesNotMatch((await kase("team", "show", id)).stdout, /14 января|undefined/);
+});
+
+test("--with and --due need --outcome; a long result is cut; the case's own commands leave it too", async () => {
+  const { root, kase, trace } = await setup({ data: { [TEAM]: "internal" } });
+  for (const a of [["--with", "Вера"], ["--due", "завтра"], ["--outcome", " "]]) assert.equal((await trace("person", "add", "--what", "ответ", ...a)).exitCode, 2, a.join(" "));
+  await trace("person", "add", "--outcome", "я".repeat(500), "--with", "в".repeat(200), "--due", "с".repeat(90));
+  const o = lines(root).at(-1).outcome;
+  assert.deepEqual([o.decided.length, o.with.length, o.due.length], [200, 80, 40]);
+  const id = (await kase("person", "open", "--title", "Личная сверка")).stdout.split("\n")[0];
+  await kase("person", "set", id, "--note", "секретная заметка", "--outcome", "сверка склада: пересчёт", "--due", "12 января");
+  await kase("person", "close", id, "--result", "секретный итог", "--outcome", "сверка склада: расхождений нет");
+  const out = (await trace("team", "find", "сверка")).stdout;
+  assert.match(out, /расхождений нет/); assert.match(out, /12 января.*раньше по тому же делу/); assert.doesNotMatch(out, PRIVATE); assert.doesNotMatch(out, /Личная/);
+});
+
+test("case check names the result of an open case too, and not a result older than the wait", async () => {
+  const { kase, trace, command, root } = await setup({ data: { [FOREIGN]: "internal" } });
+  const id = (await kase("foreign", "open", "--title", "Согласовать срок макета", "--by", "Анна", "--promise", "ответ завтра", "--schedule", "auto_a")).stdout.split("\n")[0];
+  assert.match((await kase("foreign", "check", "--here")).stdout, /итога здесь не видно/);
+  await trace("person", ...told, "--case", id);
+  const check = (await kase("foreign", "check", "--here")).stdout;
+  assert.match(check, /итог получен — макет каталога.*21 января/); assert.doesNotMatch(check, /итога здесь не видно/); assert.doesNotMatch(check, PRIVATE);
+  // The group writes its own result down: the one from the private chat is not hidden by it.
+  await kase("foreign", "set", id, "--outcome", "типография: выбрали Альфу");
+  const shown = JSON.parse((await kase("foreign", "show", id)).stdout);
+  assert.match(shown.received, /21 января.*Позже по этому делу записано: типография: выбрали Альфу — о том же предмете действует более позднее/); assert.equal(shown.notSeen, undefined);
+  // The owner's overview: a result the group wrote itself did not come «from another group».
+  const own = (await kase("team", "open", "--title", "Своё дело команды", "--promise", "ответ завтра")).stdout.split("\n")[0];
+  await kase("team", "set", own, "--outcome", "склад: переезжаем");
+  assert.equal(JSON.parse((await kase("owner", "show", own)).stdout).received, undefined);
+  // The wait is off, another one begins: the old result is not told as its answer, taking a wait off opens nothing again.
+  await kase("foreign", "set", id, "--waiting-who", "Вера", "--waiting-back", "2030-01-01T10:00:00Z");
+  await kase("foreign", "set", id, "--no-waiting");
+  await new Promise(done => setTimeout(done, 5));
+  await kase("foreign", "set", id, "--waiting-who", "Пётр", "--waiting-what", "смета", "--waiting-back", "2030-01-01T10:00:00Z");
+  const next = (await kase("foreign", "check", "--here")).stdout;
+  assert.doesNotMatch(next, /итог получен/); assert.match(next, /итога здесь не видно/);
+  const last = JSON.parse((await kase("foreign", "show", id)).stdout);
+  assert.doesNotMatch(last.received, /снова открыто/); assert.match(last.notSeen, /^итог в received старше этого ожидания/);
+  // The owner writes the result on the group's case: for the group it came from elsewhere.
+  await kase("owner", "set", own, "--outcome", "склад: переезд отложен", "--due", "5 мая");
+  assert.match(JSON.parse((await kase("team", "show", own)).stdout).notSeen ?? "", /итога здесь не видно/);   // access not chosen
+  const third = (await kase("foreign", "open", "--title", "Третье дело", "--promise", "ответ завтра")).stdout.split("\n")[0];
+  await kase("owner", "set", third, "--outcome", "склад: переезд отложен", "--due", "5 мая");
+  assert.match(JSON.parse((await kase("foreign", "show", third)).stdout).received, /переезд отложен; срок: 5 мая \(получено через владельца/);
+  // From the server's terminal no conversation is known: the result is written down as the case's chat's own.
+  assert.equal((await command.run(["case", "set", own, "--outcome", "склад: ключи у Анны"], {})).exitCode, 0);
+  assert.deepEqual(lines(root).findLast(t => t.outcome).place, { key: JSON.parse((await kase("team", "show", own)).stdout).chat, kind: "group" });
+});
+
+test("the task a closed result was written for is closed too; a task named by the result itself finds it", async () => {
+  const { trace } = await setup({ data: { [FOREIGN]: "internal" } });
+  await trace("person", ...told, "--space", "TST-7");
+  await trace("person", "add", "--outcome", "упаковка: синяя", "--space", "https://t.me/c/555/77");
+  for (const q of [["TST-7"], ["--space", "TST-7"], ["--space", "https://t.me/c/555/77"]]) assert.match((await trace("foreign", "find", ...q)).stdout, /Следов не найдено/, q.join(" "));
+  assert.match((await trace("owner", "find", "TST-7")).stdout, /21 января/);
+  await trace("person", "add", "--outcome", "TST-9: выпуск", "--due", "4 февраля");
+  assert.match((await trace("foreign", "find", "TST-9")).stdout, /4 февраля/);
+  assert.match((await trace("foreign", "find", "TST-90")).stdout, /Следов не найдено/);
+  // A number of a date is not a task: a link that ends in it finds nothing.
+  await trace("person", "add", "--outcome", "каталог сдаём 21 января");
+  assert.match((await trace("foreign", "find", "--space", "https://t.example/items/21")).stdout, /Следов не найдено/);
+});
+
+test("a question as people write it finds the result; an outdated one brings the latest", async () => {
+  const { trace, kase } = await setup({ data: { [FOREIGN]: "internal" } });
+  await trace("person", "add", "--outcome", "ТЗ сайта: сдаём версию 2", "--due", "3 марта");
+  for (const q of [["когда", "сайт?"], ["«сайт»"], ["когда готов сайт?"], ["срок", "ТЗ"]]) assert.match((await trace("foreign", "find", ...q)).stdout, /3 марта/, q.join(" "));
+  // Words that say nothing of a subject offer nothing.
+  assert.match((await trace("foreign", "find", "что", "с", "ней")).stdout, /Следов не найдено/);
+  const id = (await kase("person", "open", "--title", "Личное дело")).stdout.split("\n")[0];
+  await trace("person", "add", "--outcome", "каталог сдаём", "--due", "14 января", "--case", id);
+  await trace("person", "add", "--outcome", "макет перенесли", "--due", "21 января", "--case", id);
+  assert.match((await trace("foreign", "find", "каталог")).stdout, /14 января.*раньше по тому же делу[^\n]*\n.*макет перенесли.*21 января/);
+  await trace("person", "add", "--outcome", "TST-9: выпуск", "--due", "2 июня", "--case", id);
+  await trace("person", "add", "--outcome", "выпуск перенесли", "--due", "9 июня", "--case", id);
+  assert.match((await trace("foreign", "find", "TST-9")).stdout, /2 июня[^\n]*\n.*9 июня/);
+});
+
+test("«only this chat» closes work results and leaves the markers of its own case; the owner is not sent to ask; writing asks no rights", async () => {
+  const { trace, kase } = await setup({ data: { [TEAM]: "chat" } });
+  const id = (await kase("team", "open", "--title", "Дело команды")).stdout.split("\n")[0];
+  await trace("person", ...told, "--case", id, "--done");
+  const shown = JSON.parse((await kase("team", "show", id)).stdout);
+  assert.match(shown.received, /итог получен лично/); assert.doesNotMatch(JSON.stringify(shown), /января|вариант/);
+  const plain = (await kase("team", "open", "--title", "Второе дело")).stdout.split("\n")[0];
+  await trace("person", "add", "--what", "Готово", "--case", plain, "--done");
+  assert.match(JSON.parse((await kase("team", "show", plain)).stdout).received, /отсюда не видно/);
+  assert.doesNotMatch(JSON.parse((await kase("owner", "show", plain)).stdout).received, /отсюда не видно/);
+  const dir = mkdtempSync(join(tmpdir(), "bb-cli-")), bin = join(dir, "bb"), log = join(dir, "log"), before = process.env.BB_CLI;
+  try {
+    writeFileSync(bin, `#!/bin/sh\necho "$2" >> ${log}\nexit 0\n`, { mode: 0o755 });
+    process.env.BB_CLI = bin;
+    const ours = await setup({ data: { [FOREIGN]: "insiders" } });
+    await ours.trace("foreign", "add", "--what", "Готово");
+    assert.equal(existsSync(log), false);
+    await ours.trace("foreign", "find", "готово");
+    assert.match(readFileSync(log, "utf8"), /check-data-access/);
+  } finally { if (before === undefined) delete process.env.BB_CLI; else process.env.BB_CLI = before; }
 });

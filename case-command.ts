@@ -4,15 +4,17 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import type { BbPluginApi } from "@bb/plugin-sdk";
 import { z } from "zod";
 import {
-  acquireDeliveryLease, checkCases, closeCase, findCases, formatDeliveryTarget, listCases,
+  acquireDeliveryLease, cardOfRow, checkCases, closeCase, findCases, formatDeliveryTarget, listCases, lostCards, openHolder,
   normalizeDeliveryTarget, noteElsewhere, openCase, readCard, recordDelivery, recordDeliveryFailure,
-  readIndex, recordCleanup, releaseDeliveryLease, setCase,
+  readIndex, recordCleanup, releaseDeliveryLease, setCase, workState,
   type Card, type DeliveryTarget, type IndexRow,
 } from "./cases";
+import { overdueReport, type WaitView } from "./case-waits";
 import { termOf } from "./case-term";
+import { placeViewer } from "./place-access";
 import { cleanUpCase, closerOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
-import { appendTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, placeOf, readTraces, sameSpace, type PlaceKind, type Trace, type Viewer } from "./traces";
+import { appendTrace, tryTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, caseOutcome, mayName, outcomeOf, outcomeWords, placeOf, readTraces, sameSpace, type Outcome, type PlaceKind, type Trace, type Viewer } from "./traces";
 import { taskFormat, employeeTrackers, trackerRights, type CatalogSource } from "./tracker-access";
 
 /**
@@ -41,16 +43,17 @@ export interface ChatContext {
   silent?: boolean;
 }
 
+const whose = z.object({ channel: z.string().optional(), rootThreadId: z.string() }).passthrough().nullable();
 const archiveAnswer = z.object({ json: z.string() });
 /** How long one command waits for the bridge, all its calls together: past it, the bridge «did not answer» — nothing
  * is linked on it. */
 export const BRIDGE_WAIT_MS = 4000;
 /** The moment a command stops waiting for the bridge: one for the whole command, every call gets only what is left. */
 export const bridgeDeadline = () => Date.now() + BRIDGE_WAIT_MS;
-const LATE = Symbol("late");
+export const LATE = Symbol("late");
 
 /** A call raced against the command's deadline: LATE when the time is out, null when it failed. */
-async function within<T>(call: () => Promise<T>, until: number): Promise<T | null | typeof LATE> {
+export async function within<T>(call: () => Promise<T>, until: number): Promise<T | null | typeof LATE> {
   const left = until - Date.now();
   if (left <= 0) return LATE;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -139,6 +142,12 @@ export async function chatContextOf(sdk: BbPluginApi["sdk"], threadId: string, u
     const kind: PlaceKind = conv.kind ?? (Number(conv.chatId) < 0 ? "group" : "person");
     return { key, defaultDeliver, kind };
   }
+  // A conversation of another channel (Bitrix24, MAX): the bridge names no Telegram place for it. It has its own cases,
+  // and its title — which people there can choose — never stands for a Telegram chat.
+  const asked = await within(() => sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "resolveThreadCaller", input: { threadId }, outputSchema: whose })
+    .then(caller => ({ caller })), until);
+  if (asked === LATE) return { key: `silent:${threadId}`, defaultDeliver: null, kind: "other", silent: true };
+  if (asked?.caller?.channel) return { key: `thread:${asked.caller.rootThreadId}`, defaultDeliver: null, kind: "other" };
   // An older bridge without conversationOf: the binding of the owner's chat, then the conversation's title.
   const get = async (id: string) => (await sdk.threads.get({ threadId: id })) as unknown as Thread;
   let t = await get(threadId);
@@ -148,7 +157,9 @@ export async function chatContextOf(sdk: BbPluginApi["sdk"], threadId: string, u
   if (status?.chatBindings.some(b => b.threadId === t.id && (b.topicId ?? 0) === 0)) {
     return { key: "tg:owner", defaultDeliver: { person: "owner" }, kind: "owner" };
   }
-  if (t.title && TELEGRAM_TITLE.test(t.title)) return { key: `tg:${t.title.trim()}`, defaultDeliver: null, kind: "other" };
+  // A bridge that has other channels and could not say whose thread this is: it may be a channel's, so no title.
+  const nameable = asked || (answer !== LATE && !(status && "channels" in status));
+  if (nameable && t.title && TELEGRAM_TITLE.test(t.title)) return { key: `tg:${t.title.trim()}`, defaultDeliver: null, kind: "other" };
   for (let i = 0; i < 12 && t.sourceThreadId; i++) t = await get(t.sourceThreadId).catch(() => ({ id: t.sourceThreadId! }));
   return { key: `thread:${t.id}`, defaultDeliver: null, kind: "other" };
 }
@@ -195,11 +206,11 @@ async function markerRule(bb: BbPluginApi, root: string, installation: string | 
 /** Is a tracker connected for this place: a tracker space of the employee this place has the right to. A guest place
  * (a group outside the employee, a person outside the organization) is never told, however the tracker is connected. */
 async function trackerConnected(bb: BbPluginApi, installation: string | undefined, ctx: { threadId?: string; projectId?: string },
-  chat: ChatContext, owner: boolean): Promise<boolean> {
+  chat: ChatContext, owner: boolean, work: () => Promise<Viewer>): Promise<boolean> {
   const services = employeeTrackers(installation);
   if (!services.length) return false;
   if (owner) return true;
-  if (!viewerOf(installation, chat, false).work) return false;
+  if (!(await work()).work) return false;
   const rights = await rightsOf(bb, installation, ctx, chat);
   return services.some(rights);
 }
@@ -216,6 +227,22 @@ export function trackerHint(root: string, places: string[], connected: boolean):
   if (!tasks.length) return null;
   const seen = readTraces(root).some(t => t.kind === "tracker" && t.space && tasks.some(p => sameSpace(p, t.space!)));
   return seen ? null : "статус в трекере не записан — сверь его в трекере, прежде чем отвечать «не сделано»";
+}
+
+/** The case's task by the last trace of the tracker: closed there, or its status is not known here. */
+function taskState(root: string, places: string[], connected: boolean): "closed" | "unknown" | null {
+  if (!connected) return null;
+  const tasks = places.filter(isTaskLink);
+  if (!tasks.length) return null;
+  const last = tasks.map(p => readTraces(root).filter(t => t.kind === "tracker" && t.space && sameSpace(p, t.space)).at(-1));
+  return last.some(t => !t) ? "unknown" : last.every(t => t!.state === "done") ? "closed" : null;
+}
+
+/** The people's time zone as the bridge has it; a silent bridge does not hold the command: undefined is Moscow's. */
+async function bridgeZone(sdk: BbPluginApi["sdk"], until: number): Promise<string | undefined> {
+  const got = await within(() => sdk.plugins.getSettings({ pluginId: "telegram-projects" }) as Promise<{ values?: Record<string, unknown> }>, until);
+  const zone = got === LATE ? undefined : got?.values?.timeZone;
+  return typeof zone === "string" && zone ? zone : undefined;
 }
 
 export function viewerOf(installation: string | undefined, chat: ChatContext, everything: boolean): Viewer {
@@ -284,10 +311,10 @@ export type BridgeSender = (
   ctx: { threadId?: string; projectId?: string },
 ) => Promise<BridgeSendResult>;
 
-function defaultBridgeSender(args: string[], ctx: { threadId?: string; projectId?: string }): Promise<BridgeSendResult> {
+export function runBridge(args: string[], ctx: { threadId?: string; projectId?: string }, timeout = 60_000): Promise<BridgeSendResult> {
   const bin = process.env.BB_CLI || "bb";
   return new Promise(resolvePromise => {
-    const child = execFile(bin, args, { timeout: 60_000, maxBuffer: 4 * 1024 * 1024, env: deliverEnv(process.env, ctx) },
+    const child = execFile(bin, args, { timeout, maxBuffer: 4 * 1024 * 1024, env: deliverEnv(process.env, ctx) },
       (error, stdout, stderr) => {
         const err = error as (Error & { code?: unknown; killed?: boolean; signal?: string }) | null;
         const timedOut = Boolean(err && (err.killed || err.signal));
@@ -315,7 +342,7 @@ function isInsideDir(baseDir: string, targetPath: string): boolean {
 /** Flags: `--name value` or `--name=value`, repeated ones collected; positionals separately. */
 export function flags(argv: string[]): { pos: string[]; one: (k: string) => string | undefined; many: (k: string) => string[]; has: (k: string) => boolean } {
   const pos: string[] = [], m = new Map<string, string[]>(), bare = new Set<string>();
-  const BARE = new Set(["--here", "--all", "--closed", "--no-waiting", "--clear-deliver", "--force", "--done"]);
+  const BARE = new Set(["--here", "--all", "--closed", "--no-waiting", "--clear-deliver", "--force", "--done", "--waits"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--") && BARE.has(a)) {
@@ -334,12 +361,25 @@ export function flags(argv: string[]): { pos: string[]; one: (k: string) => stri
   return { pos, one: k => m.get(k)?.at(-1), many: k => m.get(k) ?? [], has: k => bare.has(k) };
 }
 
+/** --outcome, --with, --due: the work result a trace carries for the other work places. */
+function outcomeFlags(f: ReturnType<typeof flags>): { outcome?: Outcome; error?: string } {
+  const decided = f.one("--outcome")?.trim(), who = f.one("--with")?.trim(), due = f.one("--due")?.trim();
+  if (!decided) return f.one("--outcome") !== undefined || who || due ? { error: "--outcome is what was decided, with its subject; --with and --due only add to it" } : {};
+  return { outcome: outcomeOf({ decided, with: who, due }) };
+}
+
+/** The case's own work result, for the other work places: a trace, so a chat closed later stops seeing it at once.
+ * The result a case command carries: its place is the conversation that wrote it (the owner's result on a group's case
+ * came to the group from elsewhere); a terminal or a silent bridge knows none — the case's chat. */
+const traceOutcome = (root: string, c: Card, outcome: Outcome, from: ChatContext) => tryTrace(root, { kind: "result", state: workState(c.state), case: c.id, topic: c.title,
+  what: outcome.decided, place: from.silent || !from.key ? placeOf(c.chat, c.chatKind ?? undefined) : placeOf(from.key, from.kind), space: c.places[0], outcome });
+
 const row = (r: IndexRow) => `${r.id} | ${r.state} | ${r.title} | ${r.next} | ${r.place} | ${r.by} | ${r.date}`;
 
 export const CASE_USAGE = "bb personal-assistant case open --title … [--by …] [--place …] [--message …] [--thread …] [--next …] [--promise …] [--schedule auto_…] [--space …] [--text <the assignment as given>] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …]\n"
-  + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--no-waiting] [--promise …] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …]\n"
+  + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--reminded <msgId>|--raised <msgId>|--later <msgId>|--no-waiting] [--promise …] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …] [--outcome <subject: what was decided> [--with …] [--due …]]\n"
   + "  | deliver <id> (--text … | --text-file …) [--file …] [--reply-to …] [--force]\n"
-  + "  | close <id> [--result …] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed] | find <words> [--all] | check [--here|--all]";
+  + "  | close <id> [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed] | find <words> [--all] | check [--here|--all] [--waits]";
 
 const isPosInt = (v: string | undefined): boolean => Boolean(v && /^\d+$/.test(v.trim()) && Number(v.trim()) > 0);
 
@@ -378,8 +418,9 @@ export async function runCase(
   ctx: { threadId?: string; projectId?: string },
   root: string | undefined,
   coordinator: (threadId: string) => boolean,
-  sendBridge: BridgeSender = defaultBridgeSender,
+  sendBridge: BridgeSender = runBridge,
   installation?: string,
+  overdueWaits = false,   // С151: the installation works through overdue waits; off — `check` only lists them
 ): Promise<{ exitCode: number; stdout?: string; stderr?: string }> {
   const [sub, ...rest] = argv;
   if (!root) return { exitCode: 1, stderr: ctx.threadId
@@ -422,8 +463,17 @@ export async function runCase(
       ? "итога здесь не видно; личные разговоры отсюда не видны — спроси человека или владельца, не говори «не сделано»; дело не закрывай, пока итога нет"
       : null;
     // A result reached in another place, as this place may see it: the same visibility as trace find gives a marker.
+    let viewer: Promise<Viewer> | undefined;
+    const place = () => viewer ??= placeViewer(bb.sdk, installation, chatCtx, ctx, all || coordinator(ctx.threadId ?? ""), until, sendBridge);
+    const outcomeHere = async () => {
+      const v = await place();
+      return (c: Card) => caseOutcome(root, chatCtx.silent ? { ...v, key: c.chat } : v, c);
+    };
+    /** Does a result answer what the case waits for now: one older than the wait is about something else (a wait
+     * reworded for the same person is the same wait). */
+    const fresh = (c: Card, said: ReturnType<typeof caseOutcome>) => said && !(c.waiting?.since && said.at < c.waiting.since) ? said : undefined;
     const receivedHere = async () => {
-      const v = viewerOf(installation, chatCtx, all || coordinator(ctx.threadId ?? ""));
+      const v = await place();
       const rule = v.kind === "owner" ? () => true : await markerRule(bb, root, installation, ctx, chatCtx);
       // The place of this conversation is not known (a silent bridge): a result is «received» when it came from
       // elsewhere than where the case was given, not from elsewhere than an unknown key.
@@ -480,14 +530,19 @@ export async function runCase(
         const id = f.pos[0]; const held = mine(id);
         const exp = explicitDeliveryFromFlags(f);
         if (exp.error) return { exitCode: 2, stderr: exp.error };
+        const res = outcomeFlags(f);
+        if (res.error) return { exitCode: 2, stderr: res.error };
         const worker = await recordingOfThread(bb.sdk, held, f.one("--thread"), terminal ? undefined : ctx.threadId);
         if (worker.refusal) return { exitCode: 1, stderr: worker.refusal };
+        let unsaid = "";
         const c = setCase(root, id, { state: f.one("--state"), next: f.one("--next"), thread: f.one("--thread"), threadBy: worker.by, statusThread: f.one("--status-thread"),
           waitingWho: f.one("--waiting-who"), waitingWhat: f.one("--waiting-what"), waitingBack: f.one("--waiting-back"),
-          noWaiting: f.has("--no-waiting"), promise: f.one("--promise"), scheduleAdd: f.many("--schedule"),
+          noWaiting: f.has("--no-waiting"), reminded: f.one("--reminded"), raised: f.one("--raised"), later: f.one("--later"), act: overdueWaits,
+          progress: overdueWaits && Boolean(ctx.threadId) && held.thread === ctx.threadId && await closerOf(bb.sdk, ctx.threadId!) === "subthread", promise: f.one("--promise"), scheduleAdd: f.many("--schedule"),
           scheduleRemove: f.many("--unschedule"), space: f.one("--space"), person: f.one("--person"),
-          deliver: exp.target, clearDeliver: f.has("--clear-deliver"), note: f.one("--note") });
-        return { exitCode: 0, stdout: `${c.id}: ${c.state}${c.next ? `; дальше: ${c.next}` : ""}` };
+          deliver: exp.target, clearDeliver: f.has("--clear-deliver"), note: f.one("--note"), onRefused: why => { unsaid = why; } });
+        if (res.outcome) traceOutcome(root, c, res.outcome, chatCtx);
+        return { exitCode: 0, stdout: `${c.id}: ${c.state}${c.next ? `; дальше: ${c.next}` : ""}${unsaid ? `\nРасписания, подтред и ссылки записаны, слова — нет. ${unsaid}` : ""}` };
       }
       case "deliver": {
         const id = f.pos[0];
@@ -600,6 +655,8 @@ export async function runCase(
       }
       case "close": {
         const id = f.pos[0]; const asked = mine(id);
+        const res = outcomeFlags(f);
+        if (res.error) return { exitCode: 2, stderr: res.error };
         const closer: Closer = terminal ? "unknown" : await closerOf(bb.sdk, ctx.threadId!);
         const refusal = terminal ? null : closingRefusal(asked, closer, ctx.threadId!);
         if (refusal) return { exitCode: 1, stderr: refusal };
@@ -607,10 +664,12 @@ export async function runCase(
         // Not a refusal: the result line is the agent's words. Only a reminder of the mark the case has, as seen here.
         const done = (await receivedHere())(id);
         const closed = closeCase(root, id, f.one("--result") ?? "", by);
+        if (res.outcome) traceOutcome(root, closed, res.outcome, chatCtx);
         const cleaned = await cleanUpCase(bb.sdk, closed, ctx.threadId, async threadId => {
           const c = await chatContextOf(bb.sdk, threadId);
           return c.silent ? null : c.key;
-        }, new Set(readIndex(root).flatMap(r => { try { return [readCard(root, r.id).thread]; } catch { return []; } }).filter(Boolean)));
+        }, new Set(readIndex(root).flatMap(r => { try { return [readCard(root, r.id).thread]; } catch { return []; } }).filter(Boolean)),
+          other => cardOfRow(root, { id: other }), schedule => openHolder(root, schedule, id));
         const card = recordCleanup(root, id, cleaned, by);
         const lines = [`${card.id}: закрыто.`];
         if (done) lines.push(`У дела есть отметка итога (${ORIGIN_WORDS[done.from]}, `
@@ -619,8 +678,9 @@ export async function runCase(
         if (cleaned.absent.length) lines.push(`Этих расписаний в BB уже нет: ${cleaned.absent.join(", ")}.`);
         if (cleaned.spent.length) lines.push(`Разовые расписания уже отработали: ${cleaned.spent.join(", ")}.`);
         if (cleaned.thread) lines.push("Тред статуса убран в архив.");
+        for (const k of cleaned.kept) lines.push(`Расписание ${k.what} не снято, только отвязано: нужно ${k.by}.`);
         for (const l of cleaned.left) lines.push(`Не убрано: ${l.what} — ${l.why}. Записано в карточке; повтори case close ${card.id} или ${l.what.startsWith("auto_") ? `сними сам: bb automation delete ${l.what}` : "скажи владельцу: тред остался открытым"}.`);
-        lines.push(`Найди и сними забытые: bb automation list --project ${ctx.projectId} — имена, начинающиеся с «${card.id}:».`);
+        lines.push(`Найди и сними забытые: bb automation list --project ${ctx.projectId} — имена, начинающиеся с «${card.id}:»${cleaned.kept.length ? `, кроме ${cleaned.kept.map(k => k.what).join(", ")}: нужно другому делу` : ""}.`);
         if (card.thread) lines.push(`Отметка уборки: bb thread-cleanup task ${card.thread} closed`);
         return { exitCode: 0, stdout: lines.join("\n") };
       }
@@ -628,14 +688,16 @@ export async function runCase(
         const c = mine(f.pos[0]);
         // The case's traces from every place, as this place may see them: a result reached elsewhere is visible here.
         // The case is this place's own (mine() let it through): its markers are this place's to know.
-        const traces = findTraces(root, viewerOf(installation, chatCtx, all || coordinator(ctx.threadId ?? "")), "",
+        const traces = findTraces(root, await place(), "",
           { caseId: c.id, spaces: c.places, markerAllowed: () => true }).map(formatSeen);
         const tracker = c.state === "closed" ? null : trackerHint(root, c.places,
-          await trackerConnected(bb, installation, ctx, chatCtx, all || chatCtx.kind === "owner" || coordinator(ctx.threadId ?? "")));
+          await trackerConnected(bb, installation, ctx, chatCtx, all || chatCtx.kind === "owner" || coordinator(ctx.threadId ?? ""), place));
         // A result reached in a place closed here: the ready answer this place may give, not only a marker.
         const done = c.state === "closed" ? undefined : (await receivedHere())(c.id);
-        const received = done ? `Итог по делу есть: ${mayAnswer(done.from, done.at)}` : undefined;
-        const unseen = done ? null : notSeenHere(c);
+        // The work result itself, when it is written down and this place may read it (also of a case not yet done).
+        const said = (await outcomeHere())(c);
+        const received = said ? `Итог по делу есть: ${mayName(said)}` : done ? `Итог по делу есть: ${mayAnswer(done.from, done.at, (await place()).kind !== "owner")}` : undefined;
+        const awaits = fresh(c, said) || done ? null : notSeenHere(c), unseen = said && awaits ? `итог в received старше этого ожидания: ${awaits}` : awaits;
         return { exitCode: 0, stdout: JSON.stringify({ ...c, traces, ...(received ? { received } : {}), ...(unseen ? { notSeen: unseen } : {}),
           ...(tracker ? { tracker } : {}), ...(ownerReads ? { bridge: BRIDGE_SILENT_OWNER } : {}) }, null, 1) };
       }
@@ -648,11 +710,24 @@ export async function runCase(
         return { exitCode: 0, stdout: owned(rows.map(row).join("\n") || "Ничего не найдено.") };
       }
       case "check": {
-        const connected = await trackerConnected(bb, installation, ctx, chatCtx, all || chatCtx.kind === "owner" || coordinator(ctx.threadId ?? ""));
-        const received = await receivedHere();
+        const connected = await trackerConnected(bb, installation, ctx, chatCtx, all || chatCtx.kind === "owner" || coordinator(ctx.threadId ?? ""), place);
+        const today = new Date().toISOString().slice(0, 10);
+        const cards = (chat: string | null) => listCases(root, chat, chat === null).filter(r => r.state !== "closed" || (r.date ?? "").includes(today)).flatMap(r => cardOfRow(root, r) ?? []);
+        const waits: WaitView = { act: overdueWaits, list: f.has("--waits"), zone: overdueWaits || f.has("--waits") ? await bridgeZone(bb.sdk, until) : undefined,
+          everywhere: () => cards(null), task: c => taskState(root, c.places, connected) };
+        if (waits.list) return { exitCode: 0, stdout: owned([...lostCards(root, scope), ...overdueReport(cards(scope), new Date(), waits)].join("\n") || "Просроченных ожиданий нет.") };
+        const received = await receivedHere(), saidOf = await outcomeHere();
         const problems = checkCases(root, scope, await liveSchedules(bb.sdk, ctx.projectId), new Date(),
           (places: string[]) => trackerHint(root, places, connected), id => Boolean(received(id)),
-          c => received(c.id) ? null : notSeenHere(c));
+          c => received(c.id) || fresh(c, saidOf(c)) ? null : notSeenHere(c),
+          waits);
+        // What the case waits for has come elsewhere: the result itself, until the agent takes the wait off or closes.
+        for (const r of listCases(root, scope)) {
+          const c = r.state === "closed" ? null : cardOfRow(root, r);
+          const awaits = c && (c.waiting || c.state === "done_unverified" || notSeenHere(c));
+          const said = awaits ? fresh(c, saidOf(c)) : undefined;
+          if (said && (c!.waiting || !said.taken)) problems.push(`${c!.id} «${c!.title}»: итог получен — ${mayName(said)}. Ответь там, где поручили, и ${c!.waiting ? "сними ожидание или закрой" : "закрой, если всё сделано"}`);
+        }
         return { exitCode: 0, stdout: owned(problems.join("\n") || "У каждого открытого дела есть следующий шаг.") };
       }
       default:
@@ -685,11 +760,12 @@ function personOf(c: Card, names: string[], chat: ChatContext): boolean {
     || [c.by, ...c.people, c.waiting?.who ?? ""].some(x => Boolean(n(x)) && names.some(m => n(x) === n(m)));
 }
 
-export const TRACE_USAGE = "bb personal-assistant trace add --what … [--case <id>] [--space <task link>] [--kind tracker [--tracker <service>]] [--topic …] [--by …] [--message N] [--done]\n"
+export const TRACE_USAGE = "bb personal-assistant trace add --what … [--outcome <subject: what was decided> [--with <person>] [--due <when>]] [--case <id>] [--space <task link>] [--kind tracker [--tracker <service>]] [--topic …] [--by …] [--message N] [--done]\n"
   + "  | find [words | <task key or link>] [--case <id>] [--space <task link>] [--from YYYY-MM-DD]\n"
   + "add links the result to its case by itself (the asking message's link, the task) or names the cases to choose from; "
   + "with no case it keeps the task key of its text as a note for the owner's search. find shows what this place may see; "
-  + "nothing found is not «no».";
+  + "nothing found is not «no». "
+  + "--outcome is the work result every work place may read, in your own words: no quotes, nothing private, not what the person asked to keep to themselves.";
 
 /**
  * `bb personal-assistant trace …` (mycelium step 1). `add` is the fallback for a result with no event of its own (case
@@ -714,7 +790,8 @@ export async function runTrace(
   // share it; what is late counts as «the bridge did not answer» — nothing is linked on it.
   const until = bridgeDeadline();
   const chatCtx: ChatContext = terminal ? { key: "terminal", defaultDeliver: null, kind: "other" } : await chatContextOf(bb.sdk, ctx.threadId!, until);
-  const viewer = viewerOf(installation, chatCtx, terminal || coordinator(ctx.threadId ?? ""));
+  // Writing needs no right to read results: only `find` asks the bridge who writes in this turn.
+  const viewer = await placeViewer(bb.sdk, installation, chatCtx, ctx, terminal || coordinator(ctx.threadId ?? ""), until, sub === "find" ? undefined : null);
   // The bridge did not answer in time in the configured coordinator thread: it reads as the owner, writes nothing.
   const ownerSilent = Boolean(chatCtx.silent && !terminal && coordinator(ctx.threadId!));
   try {
@@ -722,7 +799,9 @@ export async function runTrace(
       case "add": {
         // The coordinator thread with a silent bridge: a trace needs this conversation's place — nothing is written.
         if (ownerSilent) return { exitCode: 1, stderr: "Мост не ответил вовремя: место этого разговора не определено, след не записан. Повтори через минуту." };
-        const what = f.one("--what")?.trim();
+        const res = outcomeFlags(f);
+        if (res.error) return { exitCode: 2, stderr: res.error };
+        const what = f.one("--what")?.trim() || res.outcome?.decided;
         if (!what) return { exitCode: 2, stderr: `--what is required. Usage: ${TRACE_USAGE}` };
         const kind = f.one("--kind") === "tracker" ? "tracker" as const : "result" as const;
         const tracker = kind === "tracker" ? f.one("--tracker")?.trim() || undefined : undefined;
@@ -778,7 +857,7 @@ export async function runTrace(
         const ref = first || space || placeUnknown ? undefined : firstTaskKey(what, fmt);
         const t = appendTrace(root, { kind, state: done ? "done" : "open", what, place, space, tracker, ...(ref ? { ref } : {}),
           ...(first ? { case: first.id, topic: first.title } : f.one("--topic") ? { topic: f.one("--topic") } : {}),
-          ...(f.one("--by") ? { who: f.one("--by") } : {}), ...(message ? { message } : {}) });
+          ...(f.one("--by") ? { who: f.one("--by") } : {}), ...(message ? { message } : {}), ...(res.outcome ? { outcome: res.outcome } : {}) });
         if (placeUnknown) return { exitCode: 0, stdout: `ВНИМАНИЕ: рабочее место не определено (в этом BB несколько сотрудников, а у вызова нет проекта): `
           + `след ${t.id} записан локально и ни к какому делу не привязан. Вызови из разговора сотрудника.` };
         const lines = [`След записан: ${t.id}.${named && !linked.some(c => c.id === named) ? ` Дело ${named} не найдено или не связано с этим местом.` : ""}`];

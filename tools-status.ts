@@ -67,7 +67,7 @@ export function render(report: Report, guest: boolean, age?: string) {
 /** When this plugin version was loaded: a report older than that was made before the update. */
 const LOADED_AT = Date.now();
 /** The package root (dist/server.js → ..), where setup.py lives. */
-const PACKAGE = dirname(dirname(fileURLToPath(import.meta.url)));
+export const PACKAGE = dirname(dirname(fileURLToPath(import.meta.url)));
 
 /** The BB server runs plugins without the bb CLI on PATH (it gives BB_CLI_DIR / BB_CLI instead); the installer calls `bb`,
  * so its folder goes first on PATH — otherwise the check fails and the list stays as old as the last manual run. */

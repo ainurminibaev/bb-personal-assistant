@@ -11,6 +11,7 @@ An employee's workspace is a sparse git copy with the root files, shared/ and em
 other employees' folders are not on the server. The BB project folder is employees/<name>.
 """
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -62,8 +63,19 @@ def valid_name(name):
     return bool(name) and name not in (".", "..") and "/" not in name and not name.startswith(".")
 
 
-def checkout(url, clone, employee):
-    """Clone the organization repository with only this employee's folder, or update an existing copy."""
+def chosen_folders(clone):
+    """The folders this copy keeps on the disk; none: a whole copy, or chosen in another way."""
+    try:
+        if git("config", "--type=bool", "--get", "core.sparseCheckoutCone", cwd=clone) == "true":
+            return sorted(git("-c", "core.quotePath=false", "sparse-checkout", "list", cwd=clone).splitlines())
+    except subprocess.CalledProcessError:
+        pass
+    return []
+
+
+def checkout(url, clone, employee, state=None):
+    """Clone the organization repository with only this employee's folder, or update an existing copy — by the same update
+    the schedule makes (С146); state — the folder where the schedule keeps what it knows about its copies."""
     if not valid_name(employee):
         raise SystemExit("--employee must be a folder name inside employees/.")
     cone = ["shared", f"employees/{employee}"]
@@ -71,12 +83,20 @@ def checkout(url, clone, employee):
         origin = git("remote", "get-url", "origin", cwd=clone)
         if origin != url:
             raise SystemExit(f"{clone} is a copy of {origin}, not of {url}.")
-        git("sparse-checkout", "set", "--cone", *cone, cwd=clone)
+        import rules_update   # it reads this module itself
+        # Never changed here: a new choice makes git delete ignored files of the other folders without a word.
+        if chosen_folders(clone) != sorted(cone):
+            raise SystemExit(
+                f"{clone}: в этой копии другой выбор папок, не для сотрудника {employee}. Папку не трогаю. Сначала проверьте имя в --employee. "
+                "Если оно верное: смена папок стирает с диска файлы, которых нет в git, поэтому сохраните нужные за пределами копии "
+                "(и уберите ссылки, стоящие вместо чужих папок: git сотрёт и то, на что они указывают) "
+                f"и выполните: git -C {shlex.quote(str(clone))} sparse-checkout set --cone {shlex.quote(cone[0])} {shlex.quote(cone[1])}")
         try:
-            git("pull", "--ff-only", "--quiet", cwd=clone)
-        except subprocess.CalledProcessError:
-            raise SystemExit(f"Updating {clone} needs a fast-forward. Commit or push the employee's changes first.")
-        return "updated"
+            result = rules_update.update_once(clone, employee, state)
+        except rules_update.Stop as stop:   # "broken" ends with a command to copy
+            raise SystemExit(stop.text if stop.kind == "broken" else
+                             f"{clone}: {stop.text}. {rules_update.advice(stop.kind)}") from None
+        return result
     if clone.exists() and any(clone.iterdir()):
         raise SystemExit("--organization needs an empty or missing workspace folder for a new copy.")
     clone.parent.mkdir(parents=True, exist_ok=True)

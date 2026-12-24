@@ -75,7 +75,7 @@ export async function deliver(bb: BbPluginApi, text: string): Promise<string> {
     why = error instanceof Error ? error.message : String(error);
   }
   await bb.sdk.plugins.callRpc({ pluginId: "push-notifications", method: "notifications.send",
-    input: { title: "Расписания в гостевом разговоре", body: text }, outputSchema: z.unknown() });
+    input: { title: "Гостевой разговор", body: text }, outputSchema: z.unknown() });
   return `BB notification (bridge: ${why.slice(0, 80)})`;
 }
 

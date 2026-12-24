@@ -236,7 +236,7 @@ class TestD6GuestGuardPrinciple(unittest.TestCase):
             "bb tools call some/tool --args '{}'",
             "bb tools run --code 'return 1'",
             "bb tools machines",
-            "bb browser-automation open --backend local --headless --machine host_demo",
+            "vallis-browser open https://example.org/",
             "bb local-transcribe services",
             "vallis-commitments collect --chat -100100 --since 2026-04-01",
             "vallis-commitments remind --chat -100100",

@@ -8,11 +8,13 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMMITMENTS_USAGE, commitmentsScript, runCommitments } from "./commitments-command";
 import { refreshGuardCopies } from "./guard-refresh";
+import { checkWith, guestSettings } from "./guest-settings";
 import { conversationRefresh, REFRESH_USAGE } from "./conversation-refresh";
 import { conversationKind, kindLine, platformWorkingTools } from "./conversation-kind";
 import { deliver, deliverScheduleAlerts } from "./schedule-alerts";
 import { ownerContact } from "./owner-contact";
 import { toolsReport, accountsReport, acceptanceRun } from "./tools-status";
+import { RULES_USAGE, runRules } from "./rules-command";
 import { codeToOwner } from "./code-to-owner";
 import { CASE_USAGE, runCase, runTrace, TRACE_USAGE } from "./case-command";
 import { tracesStatus } from "./traces";
@@ -71,6 +73,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     threadId: { type: "string", label: "Personal coordinator thread ID", default: "" },
     ownerContact: { type: "boolean", label: "Tell every thread of this BB how to reach the owner through the assistant (assistant installation only)", default: true },
     teamLead: { type: "boolean", label: "Lead the team's tasks to the result (team-lead skill): an employee that walks the team's tasks on a schedule", default: false },
+    overdueWaits: { type: "boolean", label: "Work through waits whose date has passed: remind, raise or close; off — the check of cases only lists them", default: false },
   });
   let binding = await settings.get();
   settings.onChange(next => { binding = next; });
@@ -144,7 +147,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     "Расписания и напоминания — только `bb automation`; Диск, Таблицы, Календарь, почта, GitHub — только через свои подключения (какие есть — `bb personal-assistant tools`). Встроенные приложения ChatGPT в Codex и коннекторы claude.ai работают под чужим аккаунтом, мимо сервера, Telegram и защиты разговора, — ими не пользуешься. Своего подключения нет или оно не отвечает — скажи об этом и попроси владельца подключить (С77), не обходи (С139).",
     "Создал расписание — тем же ходом назови место итога: `bb telegram-projects bind-schedule --automation <ID> --here` (или `--chat`/`--topic`/`--person`). Отказ — удали расписание и скажи человеку причину. В задании — что проверить, а не куда отправить. Как итог уходит — навык telegram-projects и `bb telegram-projects send --help`.",
     "Поручение, которое ждёт (человека, файла, решения), имеет срок («итог завтра в 10:00») или передано другому, — сразу дело: `bb personal-assistant case open --title … --by … --place … [--message <id>] --next … [--promise …]` (адрес обещанного ответа сохраняется в карточке автоматически из текущего чата или явно `--deliver-chat`/`--deliver-topic`/`--deliver-person`, `--deliver-reply-to`), подтред по навыку ведения поручений, расписание шага с именем «<id дела>: <шаг>» и `case set <id> --schedule <номер>`. Готовый итог по делу доставляй через `bb personal-assistant case deliver <id> --text \"…\"` — команда сама отправит ответ по сохранённому адресу через штатный мост и запишет факт доставки в карточку (при отказе моста причина останется в деле — не обходи запрет моста; если `case deliver` отправил ответ в текущий чат, итог хода — `NO_REPLY`). Срок, названный участником с правом поручать, ставишь без отдельного разрешения владельца (С8, С65). Расписание дела одно — с повтором и сроком окончания, его ставит обычный ход. Ход из запуска по расписанию новое создать не может: переносит это расписание (`bb automation update <id> --at …`) или ставит паузу. Если у дела расписания нет — запиши в дело «следующая проверка не поставлена» и скажи одной строкой тому, кто поручил.",
-    "Ответ или итог по делу не в его разговоре, или дела нет — `trace add`: он сам отметит дело. Перед «нет / не сделано / не поступало», и по расписанию тоже, смотри следы (`case show`, `trace find`), историю и трекер; чего не видишь — так и скажи: «в личке не вижу».",
+    "Человек сообщил рабочее (ответ, итог, срок, решение) не в разговоре своего дела, или дела нет, — `trace add --outcome \"<предмет: что решили>\" --with … --due …`: отметит дело, рабочие места увидят только этот итог — своими словами, без личного; просил не передавать — `--what` вместо него. Перед «нет / не сделано / не поступало», и по расписанию тоже, смотри следы (`case show`, `trace find`), историю и трекер; чего не видишь — так и скажи: «в личке не вижу».",
     "Кто в организации за что отвечает, кто ставит задачи, кто куратор и владелец — `bb personal-assistant team` (в гостевом разговоре — `--guest`); по нему решаешь, кого звать (С94).",
     "В гостевом разговоре (группа, тема, личка не владельца) подтред запускаешь только своим и в проекте этого разговора: `bb thread spawn --parent-self --project <проект этого разговора> --prompt …`, без машины и окружения; его итог вернётся сюда.",
     "Картинку или файл, которые нужно отправить в Telegram (в том числе по расписанию), сохраняй в папку `outputs/` текущего разговора — только оттуда мост прикрепляет файл через `--file`.",
@@ -215,7 +218,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
   // С94: the owner pauses this employee; while paused every turn but the owner's private chat waits in BB's queue.
   const pause = pauseControl(bb);
   const refresh = conversationRefresh(bb, async () => { await pause.ready; return pause.isPaused(); });
-  bb.experimental_hooks?.on("message.dispatch", ctx => refresh.gate(ctx) ?? pause.decide(ctx));
+  const settingsGate = guestSettings({ check: checkWith(guardPath(), () => pluginFolder ? join(pluginFolder, "../..") : process.env.BB_DATA_DIR),
+    tell: text => deliver(bb, text), log: text => bb.log.info(text) });
+  bb.experimental_hooks?.on("message.dispatch", ctx => refresh.gate(ctx) ?? settingsGate(ctx.thread.id).then(held => held ?? pause.decide(ctx)));
   // A new session gets the organization's rules as they are now (a running session keeps what it started with:
   // the bridge brings later edits on every Telegram turn).
   bb.agents.contributeInstructions(({threadId, projectId}) =>
@@ -245,13 +250,16 @@ export default async function personalAssistant(bb: BbPluginApi) {
   });
 
   // С128: Vallis Telegram account integration tools (first provider in Integration Catalog).
-  const resolveCaller = async (threadId: string) =>
-    (await bb.sdk.plugins.callRpc({
+  // People of another channel (Bitrix24, MAX) have no Telegram numbers and no rights to a Telegram account, the owner too.
+  const resolveCaller = async (threadId: string) => {
+    const caller = (await bb.sdk.plugins.callRpc({
       pluginId: "telegram-projects",
       method: "resolveThreadCaller",
       input: { threadId },
       outputSchema: z.any(),
-    } as never).catch(() => null)) as TrustedCaller | null;
+    } as never).catch(() => null)) as (TrustedCaller & { channel?: string }) | null;
+    return caller?.channel ? null : caller;
+  };
   const integrations = registerTelegramIntegrationTools(platformTools, {
     publicOrigin: () => telegramClientConfig().publicOrigin,
     resolveCaller,
@@ -348,12 +356,14 @@ export default async function personalAssistant(bb: BbPluginApi) {
       { name: "code-to-owner", usage: "bb personal-assistant code-to-owner [--from TEXT] [--minutes N] [--whole]", summary: "A confirmation code from your own mailbox to the owner only, in his private chat (С85); you never see the code. --whole: the whole letter, after the owner's yes, when the code is not unambiguous." },
       { name: "team", usage: "bb personal-assistant team [--guest]", summary: "Who does what in the organization: position, duties, who gives tasks, curator, owner, state (from the passports)." },
       { name: "usage", usage: "bb personal-assistant usage [--today] [--json]", summary: "What this employee spent today and in 7 days: turns, tokens, the share of the model subscription window." },
+      { name: "rules-update", usage: RULES_USAGE, summary: "The organization's rules in the working folders: check now, state, stop, continue, return the previous version (the owner's conversation)." },
       { name: "pause", usage: "bb personal-assistant pause [--reason TEXT] | resume | pause-status", summary: "The owner stops this employee and starts it again; data and waiting messages are kept." },
       { name: "trace", usage: TRACE_USAGE, summary: "Traces of results across the agent's conversations: add (a result with no event of its own; links its case by itself), find (by words, task key or case — as this place may see them)." },
       { name: "watch", usage: WATCH_USAGE, summary: "Subscriptions to an answer in a Telegram chat (С29): add, list, cancel, read; one message to the thread per batch of answers." },
       { name: "case", usage: CASE_USAGE, summary: "Case cards of tracked tasks on disk: open, set, deliver, close, show, list, find, check (this chat's cases)." },
       { name: "commitments", usage: COMMITMENTS_USAGE, summary: "Commitments between people and the daily digests: the work of vallis-commitments on the server's side, in the installation's folder." },
       { name: "tools", usage: "bb personal-assistant tools [--guest]", summary: "What this agent can use: tools and accesses from the installer's last check, in words, without values." },
+      { name: "conversation", usage: "bb personal-assistant conversation", summary: "Whose conversation this is: owner or guest (for the platform's own programs)." },
       { name: "acceptance", usage: "bb personal-assistant acceptance", summary: "Acceptance by deed (С114): the installation's checks without a person — passed / failed and what to do." },
       { name: "accounts", usage: "bb personal-assistant accounts", summary: "What is connected and checked, what waits for the owner and which step (С110), without values." },
     ],
@@ -377,9 +387,19 @@ export default async function personalAssistant(bb: BbPluginApi) {
         const week = argv.includes("--today") ? null : await usage(bb, 7);
         return { exitCode: 0, stdout: argv.includes("--json") ? JSON.stringify({ day, week }) : formatUsage(day, week) };
       }
+      if (argv[0] === "rules-update")
+        return runRules(argv.slice(1), { threadId: ctx.threadId, owner: ownerOf(ctx.projectId, ctx.threadId) }, pluginFolder);
       if (argv[0] === "pause" || argv[0] === "resume" || argv[0] === "pause-status") {
         const i = argv.indexOf("--reason");
         return pause.command(argv[0] === "pause-status" ? "status" : argv[0], ctx.threadId, i > 0 ? argv[i + 1] : undefined);
+      }
+      if (argv[0] === "conversation" && argv.length === 1) {   // С152: the agent's own programs ask whose conversation this is
+        // the project as BB knows it for this conversation, not as the caller names it
+        const project = ctx.threadId ? await bb.sdk.threads.get({ threadId: ctx.threadId }).then(t => t.projectId, () => undefined) : undefined;
+        if (project && !folders.has(project)) await refreshFolders().catch(() => {});
+        const kind = !project ? null : ownerOf(project, ctx.threadId) ? "owner"
+          : conversationKind(guardPath(), folders.get(project), ctx.threadId);
+        return kind ? { exitCode: 0, stdout: `${kind}\n` } : { exitCode: 1, stderr: "Whose conversation this is cannot be told now." };
       }
       if (argv[0] === "team" && argv.slice(1).every(a => a === "--guest")) {
         if (ctx.projectId && !folders.has(ctx.projectId)) await refreshFolders().catch(() => {});
@@ -404,7 +424,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
         const project = ctx.projectId ?? own.projectId;
         if (!own.projectId && !folders.size) await refreshFolders().catch(() => {});
         return runCase(bb, argv.slice(1), { ...ctx, projectId: project }, casesRoot(project),
-          id => Boolean(own.threadId) && id === own.threadId, undefined, installationFor(ctx.projectId) ?? casesRoot(project));
+          id => Boolean(own.threadId) && id === own.threadId, undefined, installationFor(ctx.projectId) ?? casesRoot(project), Boolean(binding.overdueWaits));
       }
       if (argv[0] === "code-to-owner") {
         // С85: never in a guest conversation — the guest guard does not let it through; here only the owner's bridge.

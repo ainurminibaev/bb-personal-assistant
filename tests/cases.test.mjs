@@ -8,7 +8,7 @@ import plugin from "../dist/server.js";
 
 // An installation folder and a BB with: the owner's private chat (bound to topic 0), a group topic conversation, and
 // subthreads of both. Schedules: the case's own one is on until removed.
-async function setup({ conversations = null, binding = { projectId: "proj", threadId: "owner-chat" }, pluginDir = null, root: kept = null } = {}) {
+async function setup({ conversations = null, callers = null, binding = { projectId: "proj", threadId: "owner-chat" }, pluginDir = null, root: kept = null } = {}) {
   const root = kept ?? mkdtempSync(join(tmpdir(), "cases-"));
   const threads = {
     "owner-chat": { id: "owner-chat", title: "🟢 Действующий · Личный помощник", parentThreadId: null },
@@ -42,7 +42,7 @@ async function setup({ conversations = null, binding = { projectId: "proj", thre
         getSettings: async () => ({ values: { installKind: "assistant" } }),
         callRpc: async ({ pluginId, method, input, outputSchema }) => {
           if (pluginId === "telegram-projects" && method === "status")
-            return outputSchema.parse({ chatBindings: [{ topicId: 0, threadId: state.owner }] });
+            return outputSchema.parse({ chatBindings: [{ topicId: 0, threadId: state.owner }], ...(callers && { channels: [] }) });
           if (method === "turnPeople") { if (state.author instanceof Error) throw state.author;
             return outputSchema.parse(threads[input.threadId]?.parentThreadId ? { conversation: false, people: [], owner: false } : state.author); }
           if (method === "automations_delete") {
@@ -55,10 +55,15 @@ async function setup({ conversations = null, binding = { projectId: "proj", thre
             if (state.broken) throw Error(state.broken);
             return outputSchema.parse({ runs: state.runs?.[input.automationId] ?? [], nextCursor: null });
           }
+          if (pluginId === "automations" && state.unlisted) throw Error(state.unlisted);
           if (pluginId === "automations" && state.made.some(a => a.projectId)) return outputSchema.parse(state.made.filter(a => a.projectId === input.projectId));
           if (pluginId === "automations") return outputSchema.parse(state.made.length ? state.made : [...state.live].map(id => ({ id, enabled: true })));
           if (pluginId === "telegram-projects" && method === "conversationOf" && conversations)
             return outputSchema.parse(conversations[input.threadId] ?? null);
+          if (method === "resolveThreadCaller" && callers) {
+            if (callers[input.threadId] instanceof Error) throw callers[input.threadId];
+            return outputSchema.parse(callers[input.threadId] ?? null);
+          }
           throw Error("plugin_not_found");
         },
       },
@@ -132,6 +137,90 @@ test("closing a case cleans up after it in any turn: its schedules in every proj
   assert.equal(cardOf(t.root, id), card);
 });
 
+test("a schedule several cases share outlives the closed ones; the last case removes it, whichever is closed first", async () => {
+  for (const order of [[0, 1, 2], [1, 2, 0], [2, 0, 1]]) {
+    // The first is of the owner's private chat and gave the schedule its name; the other two are of a group.
+    const t = await setup(), ids = [], from = ["task-1", "group", "group"];
+    for (const n of [0, 1, 2]) ids.push((await t.run(from[n], "open", "--title", `Общее ${n}`)).stdout.split("\n")[0]);
+    t.state.made = [{ id: "auto_shared", projectId: "proj", enabled: true, name: `${ids[0]}: обход`, createdByThreadId: "owner-chat" }];
+    for (const n of [0, 1, 2]) await t.run(from[n], "set", ids[n], "--schedule", "auto_shared");
+    for (const n of order.slice(0, 2)) {
+      const got = await t.run(from[n], "close", ids[n], "--result", "готово"), closed = got.stdout ?? got.stderr;
+      assert.match(closed, /Расписание auto_shared не снято, только отвязано: нужно /); assert.doesNotMatch(closed, /Не убрано|сняты/);
+      assert.deepEqual(t.state.deleted, []);
+      assert.match(cardOf(t.root, ids[n]), /schedules: \[\]\n/); assert.match(cardOf(t.root, ids[n]), /отвязано и оставлено: auto_shared — нужно /);
+      // A chat does not learn the id of another chat's case, neither from the answer nor from the card.
+      for (const text of [closed, cardOf(t.root, ids[n])]) for (const m of [0, 1, 2]) if (from[m] !== from[n]) assert.ok(!text.includes(ids[m]), text);
+      // Closing again removes nothing and does not send the agent to delete it by its name.
+      assert.match((await t.run(from[n], "close", ids[n])).stdout, /имена, начинающиеся с «c-[^»]*», кроме auto_shared: нужно/);
+      assert.deepEqual(t.state.deleted, []);
+    }
+    assert.match((await t.run(from[order[2]], "close", ids[order[2]], "--result", "готово")).stdout, /Расписания дела сняты: auto_shared\./);
+    assert.deepEqual(t.state.deleted, ["proj:auto_shared"]);
+    const last = order[2], text = cardOf(t.root, ids[last]);
+    assert.match(text, /убрано при закрытии.*auto_shared/);
+    for (const m of [0, 1, 2]) if (from[m] !== from[last]) assert.ok(!text.includes(ids[m]), text);   // nor through the schedule's name
+  }
+  // BB does not list the schedules: the agent is not told to delete by hand the one another case needs.
+  {
+    const t = await setup(), [a, c] = [(await t.run("task-1", "open", "--title", "Первое")).stdout.split("\n")[0], (await t.run("task-1", "open", "--title", "Второе")).stdout.split("\n")[0]];
+    t.state.made = [{ id: "auto_plain", projectId: "proj", enabled: true, name: "Общий обход", createdByThreadId: "owner-chat" }];
+    for (const id of [a, c]) await t.run("task-1", "set", id, "--schedule", "auto_plain");
+    t.state.unlisted = "нет связи";
+    for (const _ of [1, 2]) {
+      const closed = (await t.run("task-1", "close", a)).stdout;
+      assert.match(closed, /auto_plain не снято, только отвязано/); assert.doesNotMatch(closed, /Не убрано|automation delete/);
+    }
+    assert.match((await t.run("task-1", "close", c)).stdout, /Не убрано: auto_plain — список расписаний не получен/);
+    // Left on purpose by both: the check does not come back to it.
+    t.state.unlisted = ""; t.state.live.add("auto_plain");
+    await t.run("task-1", "set", c, "--unschedule", "auto_plain");
+    assert.match((await t.run("owner-chat", "check", "--all")).stdout, new RegExp(`${a} «Первое»: закрыто, но не убрано — auto_plain`));
+    assert.equal((await t.run("task-1", "set", a, "--unschedule", "auto_plain")).exitCode, 0);
+    assert.doesNotMatch((await t.run("owner-chat", "check", "--all")).stdout, /auto_plain/);
+    assert.deepEqual(t.state.deleted, []);
+  }
+  // The other case's line is torn, its card is not readable, or it records the schedule while the first is closing.
+  for (const how of ["line", "card", "late"]) {
+    const t = await setup(), a = (await t.run("task-1", "open", "--title", "Первое")).stdout.split("\n")[0], c = (await t.run("task-1", "open", "--title", "Второе")).stdout.split("\n")[0];
+    t.state.made = [{ id: "auto_shared", projectId: "proj", enabled: true, name: `${a}: обход`, createdByThreadId: "owner-chat" }];
+    await t.run("task-1", "set", a, "--schedule", "auto_shared");
+    if (how !== "late") await t.run("task-1", "set", c, "--schedule", "auto_shared");
+    const file = join(t.root, "local", "cases", `${c}.md`), index = join(t.root, "local", "cases", "index.md");
+    if (how === "line") writeFileSync(index, readFileSync(index, "utf8").split("\n").map(l => l.startsWith(c) ? `${c} | open | ` : l).join("\n"));
+    if (how === "card") writeFileSync(file, readFileSync(file, "utf8").replace(/^by: .*$/m, "by: 5"));
+    const closing = t.run("task-1", "close", a);
+    if (how === "late") writeFileSync(file, readFileSync(file, "utf8").replace("schedules: []", 'schedules: ["auto_shared"]'));
+    assert.match((await closing).stdout, /auto_shared не снято, только отвязано/, how);
+    assert.deepEqual(t.state.deleted, [], how);
+    if (how !== "line") continue;
+    // The other case drops it by hand and closes: the check names the closed case, closing that again removes it.
+    await t.run("task-1", "set", c, "--unschedule", "auto_shared"); await t.run("task-1", "close", c);
+    t.state.live.add("auto_shared");
+    assert.match((await t.run("owner-chat", "check", "--all")).stdout, new RegExp(`${a} «Первое»: закрыто, но не убрано — auto_shared`));
+    await t.run("task-1", "close", a);
+    assert.deepEqual(t.state.deleted, ["proj:auto_shared"]);
+  }
+  // A schedule named after a case that never let it go is not removed by another one.
+  const t = await setup(), named = (await t.run("task-1", "open", "--title", "Хозяин")).stdout.split("\n")[0], other = (await t.run("group", "open", "--title", "Чужой")).stdout.split("\n")[0];
+  t.state.made = [{ id: "auto_named", projectId: "proj", enabled: true, name: `${named}: обход`, createdByThreadId: "owner-chat" }];
+  await t.run("group", "set", other, "--schedule", "auto_named");
+  assert.match((await t.run("group", "close", other)).stdout, /Не убрано: auto_named/);
+  assert.deepEqual(t.state.deleted, []);
+});
+
+test("the name of another chat's schedule or thread does not get into the card, wherever its id stands", async () => {
+  const t = await setup(), own = (await t.run("task-1", "open", "--title", "Зарплата директора")).stdout.split("\n")[0], id = (await t.run("group", "open", "--title", "Дело группы")).stdout.split("\n")[0];
+  const ran = (n, name) => ({ id: `auto_ran${n}`, projectId: "proj", enabled: false, name, createdByThreadId: "owner-chat", trigger: { triggerType: "once", runAt: 1 } });
+  t.state.made = [ran(1, `Напомнить ${own}: шаг`), ran(2, "Сверка зарплаты директора"), ran(3, `${own}: шаг`), ran(4, `${id}: шаг`)];
+  t.threads["status-9"] = { id: "status-9", title: "Зарплата директора: статус", parentThreadId: "owner-chat", archivedAt: 1 };
+  await t.run("group", "set", id, ...[1, 2, 3, 4].flatMap(n => ["--schedule", `auto_ran${n}`]), "--status-thread", "status-9");
+  const closed = await t.run("group", "close", id), card = cardOf(t.root, id);
+  assert.equal(closed.exitCode, 0, closed.stderr);
+  for (const text of [closed.stdout, card]) assert.ok(!/зарплат/i.test(text) && !text.includes(own), text);
+  assert.match(card, new RegExp(`убрано при закрытии.*: auto_ran1, auto_ran2, auto_ran3, auto_ran4 «${id}: шаг», status-9`));
+});
+
 test("closing finds a schedule of the personal project; one that is really gone is not called deleted", async () => {
   const t = await setup();
   const id = await longCase(t);
@@ -160,6 +249,70 @@ test("a one-off schedule that has run leaves the card quietly, a paused recurrin
   rmSync(join(t.root, "local", "cases", `${id}.md`));
   await t.run("task-1", "open", "--title", "Открытое");
   assert.match((await t.run("task-1", "check")).stdout, /Открытое.*нет ни расписания/);
+});
+
+test("a line of the list without its card is named and does not fail the check; the card is not made up; schedules after it still get their case", async () => {
+  const t = await setup();
+  const open = async title => (await t.run("task-1", "open", "--title", title)).stdout.split("\n")[0];
+  const [lost, torn, live] = [await open("Пропавшее"), await open("Порванное"), await open("Живое")];
+  const file = id => join(t.root, "local", "cases", `${id}.md`), index = join(t.root, "local", "cases", "index.md");
+  const back = readFileSync(file(lost), "utf8");
+  rmSync(file(lost)); writeFileSync(file(torn), "---\nid: \"c-");
+  writeFileSync(index, readFileSync(index, "utf8") + "c-20261201-oborvano\n");
+  const all = await t.run("owner-chat", "check", "--all");
+  assert.equal(all.exitCode, 0);
+  assert.match(all.stdout, new RegExp(`${lost} «Пропавшее»: в списке дел есть, а карточки нет — .*не восстанавливай.*скажи владельцу`));
+  assert.match(all.stdout, new RegExp(`${torn} «Порванное»: в списке дел есть, а карточка не читается`));
+  assert.match(all.stdout, /строка списка дел повреждена: «c-20261201-oborvano»/);
+  assert.match(all.stdout, new RegExp(`${live} «Живое»: нет ни расписания`));   // the others are checked as usual
+  assert.match((await t.run("owner-chat", "check", "--all", "--waits")).stdout, /Пропавшее.*карточки нет/);
+  // A schedule named after the lost case makes no new case; the one after it gets its own.
+  const auto = (id, name) => ({ id, projectId: "proj", enabled: true, name, createdByThreadId: "owner-chat", createdAt: Date.now() });
+  t.state.made = [auto("auto_lost", `${lost}: статус`), auto("auto_next", "Сводка по складу")];
+  await t.tick();
+  assert.ok(!existsSync(file(lost)));
+  const list = (await t.run("owner-chat", "list")).stdout;
+  assert.match(list, /Сводка по складу/); assert.equal(list.split("Пропавшее").length, 2);
+  assert.match(readFileSync(index, "utf8"), /^c-20261201-oborvano$/m);   // a later write does not hide the torn line
+  // The id of the lost case is not given to a new one; its card comes back and gets the schedule it missed.
+  assert.notEqual(await open("Пропавшее"), lost);
+  writeFileSync(file(lost), back);
+  await t.tick();
+  assert.match((await t.run("owner-chat", "show", lost)).stdout, /"auto_lost"/);
+});
+
+test("torn and glued lines of the list are named with the cards that are whole; a card with fields of a wrong kind does not fail the check", async () => {
+  const t = await setup();
+  const open = async title => (await t.run("task-1", "open", "--title", title)).stdout.split("\n")[0];
+  const [one, two, cut, odd] = [await open("Первое"), await open("Второе"), await open("Срезанное"), await open("Кривое")];
+  const index = join(t.root, "local", "cases", "index.md"), lines = readFileSync(index, "utf8").trim().split("\n");
+  const check = async () => (await t.run("owner-chat", "check", "--all")).stdout;
+  // Glued, cut and shortened lines: each is named, none is changed or lost by a write, the write puts a whole line beside it.
+  for (const bad of [lines[0] + lines[1], `${one} | open | `, one.slice(0, -3)]) {
+    writeFileSync(index, [bad, ...lines.slice(2)].join("\n") + "\n");
+    assert.ok((await check()).includes(`строка списка дел повреждена: «${bad.trim().slice(0, 200)}»`), bad);
+    assert.equal((await t.run("owner-chat", "set", one, "--note", "запись")).exitCode, 0);
+    const now = readFileSync(index, "utf8").split("\n");
+    assert.ok(now.includes(bad)); assert.equal(now.filter(l => l.startsWith(`${one} | open | `) && l.split(" | ").length === 8).length, 1);
+    assert.match(await check(), new RegExp(`${one} «Первое»: нет ни расписания`));
+  }
+  // A healthy list is written back as it was, an id with another case's id inside it too.
+  writeFileSync(index, lines.join("\n") + "\n");
+  const named = await open(`Проверить ${two}`), before = readFileSync(index, "utf8").trim().split("\n");
+  assert.ok(named.includes(`-${two.slice(0, 10)}`));
+  await t.run("owner-chat", "set", cut, "--note", "запись");
+  assert.deepEqual(readFileSync(index, "utf8").trim().split("\n").filter(l => !l.startsWith(cut)), before.filter(l => !l.startsWith(cut)));
+  assert.doesNotMatch(await check(), /повреждена/);
+  writeFileSync(index, lines.join("\n") + "\n");
+  const file = join(t.root, "local", "cases", `${odd}.md`), card = readFileSync(file, "utf8");
+  for (const [field, value] of [["waiting", { who: "Вера", back: 20261201 }], ["by", 5], ["raised", { message: "5" }]]) {
+    const other = card.split("\n").filter(l => !l.startsWith(`${field}: `)); other.splice(1, 0, `${field}: ${JSON.stringify(value)}`);
+    writeFileSync(file, other.join("\n"));
+    for (const how of [[], ["--waits"]]) {
+      const got = await t.run("owner-chat", "check", "--all", ...how);
+      assert.equal(got.exitCode, 0, field); assert.match(got.stdout, new RegExp(`${odd} .*карточка не читается`), field);
+    }
+  }
 });
 
 test("a participant can have closed only a case they gave, in their own chat; what was removed and at whose request is in the card", async () => {
@@ -377,6 +530,25 @@ test("with the bridge's conversationOf a chat is its numbers: a renamed topic ke
   assert.match((await run("moved-group", "list")).stdout, /Отчёт группы/);
 });
 
+test("a conversation of another channel keeps its own cases; its title never opens a Telegram chat's ones", async () => {
+  const channel = root => ({ channel: "demo", threadId: root, rootThreadId: root, chatId: 0, isOwner: true });
+  const callers = { "demo-group": channel("demo-group"), "demo-kid": channel("demo-group"), "demo-other": channel("demo-other"),
+    "demo-off": Error("channel_not_connected") };
+  const { run, threads } = await setup({ conversations: {}, callers });
+  await run("group-task", "open", "--title", "Дело группы Telegram");
+  const title = Object.values(threads).find(t => /^группа «| — группа «/.test(t.title ?? "")).title;
+  for (const id of ["demo-group", "demo-other", "demo-off"]) threads[id] = { id, title };
+  threads["demo-kid"] = { id: "demo-kid", title: "подтред", parentThreadId: "demo-group" };
+  await run("demo-group", "open", "--title", "Дело чата канала");
+  for (const id of ["demo-group", "demo-kid"]) {
+    assert.match((await run(id, "list")).stdout, /Дело чата канала/);
+    assert.doesNotMatch((await run(id, "list")).stdout, /Telegram/);
+  }
+  for (const id of ["demo-other", "demo-off"]) assert.doesNotMatch((await run(id, "list")).stdout, /Дело/);
+  assert.match((await run("group-task", "list")).stdout, /Дело группы Telegram/);
+  assert.doesNotMatch((await run("group-task", "list")).stdout, /Дело чата канала/);
+});
+
 test("a terminal of the server sees every chat's cases from the installation's folder; a case is opened only from its chat", async () => {
   const { run, terminal } = await setup();
   await run("task-1", "open", "--title", "Дело лички");
@@ -405,12 +577,12 @@ test("a store split between the coordinator folder and the plugin's folder is on
   const early = join(pluginDir, "local", "cases");
   mkdirSync(early, { recursive: true });
   writeFileSync(join(early, "c-20261220-svodka.md"), 'id: c-20261220-svodka\ntitle: "Сводка обещаний"\nstate: open\n');
-  writeFileSync(join(early, "index.md"), "c-20261220-svodka | open | личка владельца | Владелец | Сводка обещаний\n");
+  writeFileSync(join(early, "index.md"), "c-20261220-svodka | open | личка владельца | Владелец | Сводка обещаний |  | 2026-12-20 | tg:1:0\n");
   const { root, run, terminal } = await setup({ pluginDir });
   const later = join(root, "local", "cases");
   mkdirSync(later, { recursive: true });
   writeFileSync(join(later, "c-20261221-napomnit.md"), 'id: c-20261221-napomnit\ntitle: "Напомнить Борису"\nstate: open\n');
-  writeFileSync(join(later, "index.md"), "c-20261221-napomnit | open | группа | Борис | Напомнить Борису\n");
+  writeFileSync(join(later, "index.md"), "c-20261221-napomnit | open | группа | Борис | Напомнить Борису |  | 2026-12-21 | tg:-1:0\n");
   const id = (await run("task-1", "open", "--title", "Новое дело")).stdout.split("\n")[0];
   assert.ok(existsSync(join(early, `${id}.md`)), "a new case goes to the plugin's folder");
   assert.ok(existsSync(join(early, "c-20261221-napomnit.md")), "the later case was moved there");
@@ -784,4 +956,45 @@ else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
     process.env.PATH = prevPath;
     if (prevCli === undefined) delete process.env.BB_CLI; else process.env.BB_CLI = prevCli;
   }
+});
+
+test("С151 in the command: the card keeps the count and the journal, the refusal says what to do", async () => {
+  const binding = { projectId: "proj", threadId: "owner-chat", overdueWaits: true };
+  const { run, root } = await setup({ binding });
+  const id = (await run("task-1", "open", "--title", "Доступ", "--by", "Анна")).stdout.split("\n")[0];
+  assert.equal((await run("task-1", "set", id, "--waiting-who", "Вера", "--waiting-what", "доступ", "--waiting-back", "2026-01-12T10:00:00Z")).exitCode, 0);
+  const no = await run("task-1", "set", id, "--note", "нового нет");
+  assert.equal(no.exitCode, 1);
+  assert.match(no.stderr, /запись без действия не принята/);
+  // The bookkeeping of the same call is kept, only the words are not.
+  const part = await run("task-1", "set", id, "--promise", "итог в пятницу", "--note", "нового нет");
+  assert.equal(part.exitCode, 0);
+  assert.match(part.stdout, /слова — нет\. .*запись без действия не принята/s);
+  assert.match(readFileSync(join(root, "local", "cases", `${id}.md`), "utf8"), /итог в пятницу/);
+  assert.doesNotMatch(readFileSync(join(root, "local", "cases", `${id}.md`), "utf8"), /нового нет/);
+  assert.match((await run("task-1", "check")).stdout, /Поручил Анна — 1:\n- .*напоминали 0 из 3/);
+  assert.equal((await run("task-1", "set", id, "--reminded", "41", "--waiting-back", "2099-01-01T10:00:00Z", "--note", "спросил в личке")).exitCode, 0);
+  const card = readFileSync(join(root, "local", "cases", `${id}.md`), "utf8");
+  assert.match(card, /reminded: \{"count":1,"message":"41"/);
+  assert.match(card, /напоминание 1 из 3, сообщение 41, новый срок 2099-01-01T10:00:00Z\. спросил в личке/);
+  assert.doesNotMatch((await run("task-1", "check")).stdout, /Срок ожидания прошёл/);
+  assert.match((await run("task-1", "set", id, "--waiting-back", "завтра")).stderr, /--waiting-back — дата/);
+  binding.overdueWaits = false;   // an installation that has not been switched on: as before
+  assert.equal((await run("task-1", "set", id, "--waiting-back", "2026-01-12")).exitCode, 0);
+  assert.equal((await run("task-1", "set", id, "--note", "нового нет")).exitCode, 0);
+  assert.match((await run("task-1", "check")).stdout, /срок ожидания 2026-01-12 прошёл — напомни или реши/);
+  const list = (await run("task-1", "check", "--waits")).stdout;
+  assert.match(list, /список для координатора/);
+  assert.doesNotMatch(list, /напомни или реши/);
+});
+
+test("С151 in the command: the working subthread's progress note is taken, the conversation's «nothing new» is not", async () => {
+  const { run, root, state } = await setup({ binding: { projectId: "proj", threadId: "owner-chat", overdueWaits: true } });
+  const id = (await run("owner-chat", "open", "--title", "Отчёт", "--by", "Анна", "--thread", "task-1")).stdout.split("\n")[0];
+  assert.equal((await run("owner-chat", "set", id, "--thread", "task-1", "--waiting-who", "Вера", "--waiting-back", "2026-01-12")).exitCode, 0);
+  assert.equal((await run("owner-chat", "set", id, "--note", "нового нет")).exitCode, 1);
+  state.author = { conversation: false, people: [], owner: false };
+  const step = await run("task-1", "set", id, "--next", "раздел 2", "--note", "раздел 1 готов");
+  assert.equal(step.exitCode, 0, step.stderr);
+  assert.match(readFileSync(join(root, "local", "cases", `${id}.md`), "utf8"), /раздел 1 готов/);
 });
