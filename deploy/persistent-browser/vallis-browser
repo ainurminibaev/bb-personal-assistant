@@ -525,6 +525,9 @@ def launch():
                f"-u {unit()})")
 
 
+CHECK_TAB, CHECK_PAGE = "status-check", "https://example.com"   # no conversation's tab: those begin with its thread's ID
+
+
 def agent_env(proc="/proc", pid=None):
     """What the agent above this command was started with: the outermost one. None — no agent above."""
     pid, found = pid or os.getppid(), None
@@ -543,9 +546,20 @@ def agent_env(proc="/proc", pid=None):
     return found
 
 
+def own_processes(proc="/proc"):
+    """Whether this command runs in a sandbox with a process list of its own: nothing above it can be seen there."""
+    try:
+        return Path(f"{proc}/1/comm").read_text().strip() not in ("systemd", "init")
+    except OSError:
+        return False
+
+
 def conversation():
     """The BB conversation this command works for."""
     env = agent_env()
+    if not env and own_processes():
+        raise Fail("the command runs in the agent's sandbox, where the conversation above it is not visible: the browser works in a "
+                   "conversation with permission mode auto or full, not accept-edits")
     if not env:
         raise Fail("run this as an ordinary command of the agent's conversation: no conversation is seen above it")
     return env["BB_THREAD_ID"]
@@ -1013,6 +1027,7 @@ def client(argv):
     parser = argparse.ArgumentParser(prog="vallis-browser", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="check the installation without starting a browser")
+    parser.add_argument("--work-check", action="store_true", help="open one fixed public page in a service tab: the browser works")
     sub = parser.add_subparsers(dest="cmd")
 
     def p(name, **kw):
@@ -1067,6 +1082,9 @@ def client(argv):
         manager()
         if not shutil.which("systemd-run"):
             raise Fail("systemd-run is not found")
+        return 0
+    if a.work_check:   # run by the installer and the platform, outside any conversation: a fixed page, nothing of it is shown
+        call({"op": "open", "tab": CHECK_TAB, "url": CHECK_PAGE, "way": None})
         return 0
     if not a.cmd:
         parser.print_help()

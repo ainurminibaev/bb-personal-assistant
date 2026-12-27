@@ -235,7 +235,7 @@ class States(unittest.TestCase):
 
         def run(*args, **kwargs):
             calls.append(args)
-            failed = args[1] == "open" and self.broken
+            failed = args[1] == "--work-check" and self.broken
             return subprocess.CompletedProcess(args, 1 if failed else 0, "", "Chrome did not start" if failed else "")
         self.account.programs.add("vallis-browser")
         self.account.run = run
@@ -243,7 +243,7 @@ class States(unittest.TestCase):
         row = self.state("persistent-browser")
         self.assertEqual(row["state"], "installed")
         self.assertNotIn("не запускается", row["reason"])
-        self.assertIn(("vallis-browser", "open", "--tab", "status-check", "https://example.com"), calls)
+        self.assertIn(("vallis-browser", "--work-check"), calls)
         self.broken = True
         row = self.state("persistent-browser")
         self.assertEqual(row["state"], "needs_setup")

@@ -18,6 +18,11 @@ subscription: one message to the thread per batch of answers, with no model turn
   without an answer, and the ready command to subscribe again after what it already saw (a thread not bound to
   Telegram is told to ask the conversation that subscribed it); the thread decides. An archived thread, a closed chat or a revoked binding ends the subscription.
 
+- **Which dialogue** (`notHere`): Telegram numbers private messages for each account by itself, so where message
+  `--after` was sent is asked from the bridge's record (`sentByBot`: only «the bot sent it», whether its answer comes to this conversation and until when it is awaited, no text), and
+  a number that is not the bot's must be in the owner's dialogue; otherwise the subscription is refused with the reason. The bot's private chats are not
+  read (the bridge does not give them to other conversations): a question the bot sends takes `send --ask`, and the answer starts a turn of the asking conversation. Needs bridge 0.9.117.
+
 ## One connection per account, events instead of polling Telegram
 
 Reading the owner's account every 30 s with a new connection each time would push it towards Telegram's limits.
@@ -37,6 +42,12 @@ So the «Мой Telegram» service (`telegram-account/service`) works like this:
   until it passes no request of that account goes to Telegram — operations answer `flood_wait` with
   `retry_after`, the hub answers from memory and does not reconnect, subscriptions keep waiting without counting
   it as a failure.
+- **A failed look is not the end.** No answer from the bridge or the service (a restart, a busy server, a plugin not
+  loaded yet) says nothing about the conversation: nothing is read without the bridge's caller, the look is repeated
+  after 5, 10, 20… up to 60 seconds, and a message written meanwhile comes after it. Longer than 10 minutes — one message
+  to the subscribed thread and to the conversation that subscribed it. A subscription ends on a clear refusal (the chat
+  closed, the account disconnected), on the term, or when the bridge keeps answering for 5 minutes that the conversation
+  is not bound to Telegram; the end is repeated until it is told. The reason of every trouble is in the plugin's log.
 - **What it costs** (stand, 19.12, real account, two subscriptions for an hour): one connection for the whole
   hour, about 80 requests — a reconcile is one or two history requests in Telethon plus the chat's entity, and a
   few update requests Telethon makes itself. The chat's entity is now kept for an hour (`ENTITY_TTL`): after that,

@@ -51,7 +51,10 @@ class GuestTools(unittest.TestCase):
             self.put()
             self.assertEqual(json.loads(path.read_text()), {"workTools": TOOLS, "guestThreads": kept})
             self.assertFalse(self.put())
-        for wrong in ({"thr_window": ["other"]}, {"window": []}, {"THR_window": []}, {"thr_window": "board-tasks"}, []):
+        linked = {"tools": [{"name": "Трекер", "connections": ["tracker"]}], "guestThreads": {"thr_window": ["connection:tracker"]}}
+        self.source.write_text(json.dumps(linked)); self.put()
+        self.assertEqual(json.loads(path.read_text())["guestThreads"], linked["guestThreads"])
+        for wrong in ({"thr_window": ["connection:tracker"]}, {"thr_window": ["other"]}, {"window": []}, {"THR_window": []}, {"thr_window": "board-tasks"}, []):
             self.source.write_text(json.dumps({**TOOLS, "guestThreads": wrong}))
             with self.assertRaises(ValueError):
                 self.put()
@@ -129,7 +132,7 @@ class GuestTools(unittest.TestCase):
             con.execute("insert into state values('rights:install-kind', '\"employee\"')")
         self.etc.mkdir(mode=0o755)
         listed = self.etc / f"{os.getuid()}.json"
-        listed.write_text(json.dumps({"workTools": {"commands": ["board-tasks", "store-admin"]}, "guestThreads": {"thr_window": ["board-tasks"]}}))
+        listed.write_text(json.dumps({"workTools": {"commands": ["board-tasks", "store-admin"]}, "guestThreads": {"thr_window": ["board-tasks", "connection:my-tracker"]}}))
         listed.chmod(0o644)
 
         def call(session, tool, given):
@@ -142,7 +145,8 @@ class GuestTools(unittest.TestCase):
                 return guard.main(), said.getvalue()
 
         run = lambda text: ("Bash", {"command": text})
-        opened = [run("board-tasks overview"), run("board-tasks card A-1 | jq .id"), run("ls"), run("bb status"), run("cat AGENTS.md")]
+        opened = [run("board-tasks overview"), run("board-tasks card A-1 | jq .id"), run("ls"), run("bb status"), run("cat AGENTS.md"),
+                  ("mcp__my-tracker__get_task", {"id": "1"}), ("mcp__my_tracker__set_task", {"id": "1"})]
         closed = [run(text) for text in ("store-admin list", "bb tools search x", "bb telegram-projects search-history x", "bb telegram-projects send --person owner --text x",
                   "bb personal-assistant case list --all", "bb personal-assistant case list --here", "bb thread log thr_owner", "bb thread tell thr_owner x", "vallis-browser open https://example.org/", "vallis-commitments list --chat -100",
                   "echo x >> AGENTS.md")] + [("mcp__tracker__get_task", {"id": "1"}), ("mcp__bb-bridge__telegram_conversation_archive", {"query": "x"}),
@@ -158,7 +162,7 @@ class GuestTools(unittest.TestCase):
             self.assertIn("ask the agent in the messenger", call("s-window", *closed[1])[1].replace("ask the \"\n", ""))
             for one in (*opened, *closed):
                 self.assertEqual(call("s-owner", *one)[0], 0, ("the owner's own thread", one))
-            self.assertEqual(guard.organisation_check([])["threads"], {"thr_window": ["board-tasks"]})
+            self.assertEqual(guard.organisation_check([])["threads"], {"thr_window": ["board-tasks", "connection:my-tracker"]})
             # A list that is wrong opens nothing, and does not make the conversation the owner's.
             for wrong in (json.dumps({"guestThreads": {"window": "x", "thr_window": ["board-tasks"]}}), json.dumps({"guestThreads": {"thr_window ": ["board-tasks"]}}),
                           json.dumps({"guestThreads": {"window": "thr_window"}}), json.dumps({"guestThreads": {"thr_window": ["bad name!", "board-tasks"]}}),

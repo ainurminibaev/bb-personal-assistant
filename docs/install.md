@@ -310,7 +310,7 @@ sudo python3 setup.py server-modules --account <user> --guest-tools <file>
 ```
 
 A conversation people write to from another program may be named there too: `"guestThreads": {"thr_…": ["board-tasks"]}`. It is a guest
-conversation, and of the working tools it has the named commands only; each must be written at one of the tools. A file without
+conversation, and of the working tools it has the named ones only: commands, and direct connections as `"connection:tracker"`; each must be written at one of the tools. A file without
 `guestThreads` leaves the named conversations as they are, an empty `{}` takes them away. The acceptance fails when the server has other conversations than the organisation's file, or a field nobody reads.
 A new conversation of that program gets a new number: write it down here again.
 

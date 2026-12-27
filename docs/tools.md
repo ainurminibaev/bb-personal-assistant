@@ -51,7 +51,7 @@ A plugin in this repository's `plugins/<id>` folder (knowledge-base, thread-clea
   Sheets (`google-workspace`, off by default; skill `google-workspace` for the login) is such a line.
   A line with `check` is a plain command of the package: it is copied and must answer `<command> <check>`
   (`commitments`: `vallis-commitments guide`, see `docs/commitments.md`). `work_check` — one real action after the
-  check (`persistent-browser`: a page opens in its own tab `status-check`); it fails → `needs_setup`.
+  check (`persistent-browser`: `--work-check` opens a fixed page in a service tab, outside any conversation); it fails → `needs_setup`.
 - `setting` — what has to be configured after installation (`env` variable or `file` in the installation's closed
   folder); without it the line is `needs_setup`. `probe_url` — one harmless call of the service with the key
   (`Authorization: Bearer`): refused (401/403) → `needs_setup`, budget exhausted (429) or no answer → `error`.

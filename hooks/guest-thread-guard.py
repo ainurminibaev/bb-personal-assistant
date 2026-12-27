@@ -23,6 +23,7 @@ if __name__ == "__main__":   # modules come from Python itself, never from a fil
     sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.path.dirname(os.path.realpath(__file__))]
 import fnmatch
 import glob
+import hashlib
 import io
 import itertools
 import json
@@ -57,14 +58,23 @@ LATER_REASON = ("In this turn a message to a subthread goes at once, by one plai
                 "`bb thread spawn --parent-self …`, the text itself or `--message-file`/`--prompt-file`, without a time, a queue, the background or anything to wait for "
                 "in the same call. For later set a reminder here: `bb automation create --project \"$BB_PROJECT_ID\" --target-thread \"$BB_THREAD_ID\" "
                 "--name <what> --in <time> --prompt <what to do>`. Do it silently, without naming commands to the person.")
+OWN_QUEUE_REASON = ("In a group a conversation leaves itself a message for later as a reminder: `bb automation create --project \"$BB_PROJECT_ID\" --target-thread "
+                    "\"$BB_THREAD_ID\" --name <what> --in <time> --prompt <what to do>` (or `--at`). It keeps who asked, so the work goes on with their rights; a message "
+                    "in the queue would not. A turn a schedule started moves that schedule instead: `bb automation update <id> --at …`. One that waits there already is deleted and set anew this way. Do it silently, without naming commands to the person.")
 WATCH_REASON = ("In a guest conversation `bb personal-assistant watch` waits for an answer in this very chat only: "
                 "`watch add --chat {chat} --mode shared --until …` (for this conversation or its own subthread), `watch list`, "
                 "`watch read <id>`, `watch cancel <id>`. For an answer from another chat ask the owner in their own conversation.")
 SCHEDULE_REASON = ("This is a guest conversation: only its own schedules. List them: `bb automation list --target-thread {thread}` "
                    "(without --project); look at one: `bb automation show <id> --project <project>` with the ID written out. A schedule bound to another "
-                   "conversation is managed there.")
+                   "conversation is managed there. One that runs a program is not in the list: its ID may be in the messages where it was set "
+                   "(`bb telegram-projects search-history '<its name>'`), or ask the person for it. Whoever asked for it manages it here "
+                   "themselves — how often it runs, pause, deletion: run the command, do not ask the owner first.")
 SCHEDULE_CREATE_REASON = ("In a guest conversation a schedule is made for this conversation only: `bb automation create --project {project} "
                           "--target-thread {thread} --name … --in 1h --prompt …` (or --at, --cron with --timezone). Run it again in this form.")
+SCHEDULE_AGENT_REASON = ("This schedule runs a script. Its name, how often it runs, pause and deletion are open to whoever asked for it; to have the agent do the "
+                         "work instead, name this conversation: `--target-thread \"$BB_THREAD_ID\"`. The script itself is changed by the owner.")
+SCHEDULE_KEYS_REASON = ("This schedule's settings may hold keys, so in a guest conversation they are not shown. How it went: `bb automation runs <id> --project <project>`. "
+                        "How often it runs is set anew with `bb automation update <id> --cron … --timezone …`.")
 GUEST_SECRETS_DIR = "/etc/vallis-guest-guard"   # <uid>.json, written by the installation as root
 SECRET_PATHS = re.compile(r"(vallis/age\.key|vallis/secrets(?:[/\s'\"]|$)|vallis/admin\.key|\bSOPS_AGE_KEY(?:_FILE)?\b)")
 SERVER_REASON = "This is a guest conversation: BB answers here only to the `bb` command, not at its address."
@@ -263,10 +273,10 @@ NAMED = {}   # this call's thread: the commands named for it, or None
 
 def guest_threads():
     """{thread: commands}: conversations people write to from another program, which signs for them. Whoever writes there is
-    not known, so such a conversation is a guest one, and of the working tools it has the named commands only."""
+    not known, so such a conversation is a guest one, and of the working tools it has the named commands and connections only."""
     said = installation_list().get("guestThreads", {})
     if not isinstance(said, dict) or not all(re.fullmatch(r"thr_\w+", str(one)) and isinstance(names, list) and all(
-            isinstance(n, str) and re.fullmatch(COMMAND_NAME, n) for n in names) for one, names in said.items()):
+            isinstance(n, str) and re.fullmatch(NAMED_TOOL, n) for n in names) for one, names in said.items()):
         raise ValueError("guestThreads")
     return said
 
@@ -299,7 +309,7 @@ def threads_named():
     except (OSError, ValueError):
         said = None
     right = {one: names for one, names in said.items() if re.fullmatch(r"thr_\w+", one) and isinstance(names, list)
-             and all(isinstance(n, str) and re.fullmatch(COMMAND_NAME, n) for n in names)} if isinstance(said, dict) else {}
+             and all(isinstance(n, str) and re.fullmatch(NAMED_TOOL, n) for n in names)} if isinstance(said, dict) else {}
     return {**dict.fromkeys(seen, []), **right}, certain or bool(seen) and whole
 
 
@@ -321,6 +331,7 @@ def named_guest(thread, bb):
 
 
 COMMAND_NAME = r"[\w+-][\w.+-]*"
+NAMED_TOOL = COMMAND_NAME + r"|connection:[\w-]+"   # a direct connection (MCP) by its name in the agent's settings
 
 
 def organisation_tools(allowed=None):
@@ -350,7 +361,7 @@ def organisation_check(folders):
     wrong += [f"файл с ключом {key} лежит в рабочей папке агента" for key in found["keyFiles"]
               if any(_inside(os.path.realpath(key), os.path.realpath(folder)) for folder in folders)]
     wrong += [f"команда {name} открыта треду {one}, но её нет среди рабочих инструментов" for one, names in threads.items()
-              for name in names if name not in found["commands"]]
+              for name in names if name not in found["commands"] and not name.startswith("connection:")]
     return {"count": sum(map(len, found.values())), "tools": found, "threads": threads, "wrong": wrong}
 
 
@@ -410,6 +421,102 @@ def repository_of(folder):
             return folder
         folder = os.path.dirname(folder)
     return None
+
+
+def ref_name(full):
+    """The name a branch or a tag goes by: refs/heads/code~1 is code, refs/remotes/origin/code is origin/code."""
+    return re.split(r"[~^]|@\{", re.sub(r"^(?:refs/)?(?:(?:heads|tags|remotes)/)?", "", full.lstrip("+")))[0]
+
+
+def refs_written(words):
+    """[(the ref written, what it is set to)] of a git command that sets refs by themselves; what is set is None when it is not said."""
+    at = next((i for i, w in enumerate(words) if w in ("fetch", "pull", "push", "update-ref", "symbolic-ref", "remote")), None)
+    if at is None or "git" not in [os.path.basename(w) for w in words[:at]]:
+        return []
+
+    def whole(ref):   # git takes remotes/origin/code for refs/remotes/origin/code
+        return "refs/" + ref if ref.startswith(("heads/", "tags/", "remotes/")) else ref
+    rest = [w for w in words[at + 1:] if not w.startswith("\0")]
+    names = [w for a, w in zip(["", *rest], rest) if not w.startswith("-") and a not in ("-m", "-o", "--upload-pack", "--depth", "--deepen", "-j", "--jobs", "--server-option")]
+    if words[at] in ("update-ref", "symbolic-ref"):
+        return [] if {"-d", "--delete"} & set(rest) or words[at] == "symbolic-ref" and len(names) < 2 else [(whole(names[0]), names[1] if len(names) > 1 else None)] if names else []
+    if words[at] == "remote":
+        return [(f"refs/remotes/{names[1]}/HEAD", f"refs/remotes/{names[1]}/{names[2]}")] if names[:1] == ["set-head"] and len(names) > 2 else []
+    if words[at] == "push" and names[:1] != ["."]:
+        return []
+    return [(whole(to), source if words[at] == "push" else f"{names[0]}/{source.removeprefix('refs/heads/')}")
+            for source, _, to in (w.lstrip("+").partition(":") for w in names[1:]) if to and source]
+
+
+# What takes changes out of a checkout, or brings them into it from another branch.
+CARRIES = {"push", "merge", "pull", "rebase", "cherry-pick", "revert", "reset", "checkout", "restore", "switch", "stash"}
+
+
+def git_says(top, *args):
+    """The lines git answers about a checkout, or None. Only questions, and nothing the checkout itself names is started."""
+    try:
+        done = subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false", "-c", "log.showSignature=false", "-c", "safe.directory=*",
+                               "--no-pager", "-C", top, *args[:1], *(["--no-ext-diff", "--no-textconv", "--no-renames"] if args[0] in ("log", "diff") else []), *args[1:]],
+                              capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
+                              env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/"), "GIT_OPTIONAL_LOCKS": "0",
+                                   "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"})
+        return [line for line in done.stdout.split("\n") if line] if done.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+# The flags of GitHub's program that take a value: what stands there is not what the command is about.
+_CREATE = {"-a", "--assignee", "-B", "--base", "-b", "--body", "-F", "--body-file", "-H", "--head", "-l", "--label", "-m", "--milestone", "-p", "--project", "--recover",
+           "-r", "--reviewer", "-T", "--template", "-t", "--title"}
+GH_VALUES = {("pr", "create"): _CREATE, ("pr", "new"): _CREATE, ("pr", "merge"): {"-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-t", "--subject"},
+             ("pr", "checkout"): {"-b", "--branch"}, ("pr", "co"): {"-b", "--branch"},
+             "api": {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input", "-q", "--jq", "-t", "--template", "--cache", "--hostname", "-p", "--preview"}}
+# Merges, commits, branches; opening a pull request. A review or a comment changes no files.
+GH_WRITES = re.compile(r"/(?:merges?|merge-upstream|update-branch|contents/.*|git/.*|pulls)/?(?:\?.*)?$")
+
+
+def github_files(repository, number):
+    """The files of a pull request, by GitHub's own program, or None."""
+    try:
+        done = subprocess.run(["gh", "pr", "diff", number, "--name-only", "-R", repository], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL, cwd="/",
+                              env={**{k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "HTTPS_PROXY", "https_proxy")},
+                                   "GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat", "GH_NO_UPDATE_NOTIFIER": "1"})
+        return [line for line in done.stdout.split("\n") if line] if done.returncode == 0 and done.stdout.strip() else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def remotes(top):
+    """{the name of a remote repository: what it is addressed by}."""
+    found = {}
+    for line in git_says(top, "remote", "-v") or []:
+        name, _, url = line.partition("\t")
+        found.setdefault(name, set()).add(repository_name(re.sub(r" \((?:fetch|push)\)(?: \[.*\])?$", "", url), top))
+    return found
+
+
+def repository_name(url, top):
+    """One name for the ways the same repository is addressed: github.com/team/rules."""
+    url = url.strip()
+    if url.startswith(("/", ".", "~", "file://")):
+        return os.path.realpath(os.path.join(top, os.path.expanduser(url.removeprefix("file://"))))
+    return re.sub(r"^(?:\w+://)?(?:[^@/]*@)?([^:/]+)(?::\d+(?=/))?[:/]+", r"\1/", url).rstrip("/").removesuffix(".git").lower()
+
+
+def differs_from_head(top, one, kept):
+    """Is the file not what the last commit has? Compared by its contents, without the programs a checkout may name for that."""
+    full = os.path.join(top, one)
+    try:
+        if os.path.islink(full):
+            data = os.fsencode(os.readlink(full))   # git keeps where a link leads, not what lies there
+        elif os.path.isdir(full):
+            return False   # a repository of its own inside this one
+        else:
+            with open(full, "rb") as f:
+                data = f.read(4_000_000)
+        return kept.get(one) != hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    except OSError:
+        return True
 
 
 def checkout_source(folder):
@@ -547,7 +654,7 @@ NESTED_REASON = ("A guest conversation does not start another agent or an open s
 READ_ONLY_REASON = ("Skills, plugins and programs of the account are for reading in a guest conversation. Keep your own files in the "
                     "conversation's folder.")
 NAMED_GUEST_REASON = ("People write to this conversation from another program, and who writes is not known here. So its working tools are "
-                      "closed, except the commands named for it by the installation. Answer with those, or tell the person to ask the "
+                      "closed, except the ones named for it by the installation. Answer with those, or tell the person to ask the "
                       "agent in the messenger.")
 SHARED_REASON = ("This is how the agent works in every conversation of this folder. It changes when a person with access asks for it in a private chat or in a group "
                  "where the working tools are on, or when the owner asks. Here neither is so: tell the person, and pass the exact wording to the owner: "
@@ -574,7 +681,7 @@ AGENT_OPEN = (".codex/skills", ".codex/plugins", ".codex/prompts", ".claude/skil
 # Another channel's conversation reads of the account's folder only the tools; everything not named is closed.
 CHANNEL_OPEN = (*AGENT_OPEN, ".agents/skills", ".local/bin", "runtime", "bin")
 # What decides how the account's programs start, this guard among them: read, not changed.
-STARTUP = (".local/lib", ".bashrc", ".bash_profile", ".bash_login", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".gitconfig", ".config/git", ".config/systemd", ".config/environment.d")
+STARTUP = (".local/lib", ".ssh", ".bashrc", ".bash_profile", ".bash_login", ".bash_aliases", ".profile", ".zshrc", ".zshenv", ".zprofile", ".gitconfig", ".config/git", ".config/systemd", ".config/environment.d")
 WRITING = re.compile(r"""\bopen\w*\(\s*[rbf]?["']([^"'\n]+)["']\s*,\s*(?:mode\s*=\s*)?["'][rbt]*[wax+]"""
                      r"""|\b(?:writeFile\w*|appendFile\w*|createWriteStream|unlink\w*|rmSync|rmtree|remove|chmod\w*|mkdir\w*|makedirs)\(\s*[rbf]?["']([^"'\n]+)["']"""
                      r"""|\b(?:copy\w*|cp\w*|rename\w*|replace|move|symlink\w*|link\w*)\([^()\n]*,\s*[rbf]?["']([^"'\n]+)["']\s*\)"""
@@ -1035,6 +1142,8 @@ class Reach:
         at = os.path.normpath(os.path.join(cwd, os.path.expanduser(raw)))
         for full in sorted({*self.places(raw, cwd), os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at))}):
             kind = self.shared_kind(full, away)
+            if RULES_ONLY and kind != "rules":
+                return SHARED_REASON
             if kind and not self.may_change(kind, full):
                 return SHARED_REASON if kind == "rules" and self.own_work(full) else FOLDER_SETTINGS_REASON
         return None
@@ -1178,7 +1287,12 @@ class Reach:
                 found = [w for a, w in zip(["", *rest], rest) if not w.startswith("-") and a not in ("-s", "--source", "-b", "-B")]
             elif what:
                 found = self.in_patches(rest, here)
-            found = [os.path.join(base, w) for w in found]
+            found = [os.path.join(base, w) for w in found] + self.carried(args, os.path.join(here, os.path.expanduser(base)))
+        elif name == "gh":
+            found = self.carried_by_github(args, here)
+        elif name == "glab" and [w for w in args if not w.startswith("-")][:2] in (["mr", "merge"], ["mr", "accept"], ["mr", "create"], ["mr", "new"]):
+            both = self.common_checkout(here)
+            found = self.carried(["push"], here, True) if {"create", "new"} & set(args[:2]) else [os.path.join(both[1], "AGENTS.md")] if both else []
         elif name == "patch":
             found = self.in_patches(args, here)
         elif name in ("perl", "ruby") and any(re.match(r"-[a-zA-Z0-9]*i", w) for w in args):
@@ -1198,6 +1312,306 @@ class Reach:
         if "xargs" in [os.path.basename(w) for w in words] and (name in CHANGES | MOVES or name in ("sed", "perl") and any(re.match(r"-[a-zA-Z]*i", w) for w in args)):
             found = found + RULE_NAMED.findall(self.text)
         return found
+
+    def everyones(self):
+        """The checkouts everyone's work and rules lie in, each with the names its repository goes by."""
+        for shared in sorted({one for f in self.work_folders() if (one := repository_of(f))}):
+            yield shared, {shared}.union(*remotes(shared).values())
+
+    def common_checkout(self, at, also=()):
+        """(the top of the checkout `at` is in, the common folder's checkout of the same repository, its names), or None: a repository of its own."""
+        top = repository_of(os.path.realpath(at))
+        if not top:
+            return None
+        source, ours = checkout_source(top) or top, None
+        for shared, theirs in self.everyones():
+            if shared == source:
+                return top, shared, theirs
+            ours = set(also).union(*remotes(top).values()) if ours is None else ours
+            if ours & theirs:
+                return top, shared, theirs
+        return None
+
+    def waiting_rules(self, top, shared, paths=None):
+        """The rules in a checkout that are not as its last commit has them; `paths` — only what lies there."""
+        lie = [one for one in git_says(top, "ls-files", "-c", "-o", "--exclude-standard") or [] if self.shared_kind(os.path.join(shared, one))
+               and (paths is None or any(_inside(os.path.join(top, one), os.path.realpath(p)) for p in paths))]
+        kept = {name: said.split()[-1] for said, _, name in (row.partition("\t") for row in (git_says(top, "ls-tree", "-r", "HEAD") or [] if lie else []))}
+        return [one for one in lie if differs_from_head(top, one, kept)]
+
+    def named_here(self):
+        """The branches and tags this very line makes: {name: (where it starts from, is one that exists put to another place)}."""
+        made = {}
+        for words, _ in shell_segments(self.text):
+            for to, source in refs_written(words):
+                made[ref_name(to)] = (source or "", True)
+            at = next((i for i, w in enumerate(words) if w in ("checkout", "switch", "branch", "tag")), None)
+            if at is None or "git" not in [os.path.basename(w) for w in words[:at]]:
+                continue
+            rest = words[at + 1:]
+            new = next((i for i, w in enumerate(rest) if w in ("-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan")), None)
+            if words[at] in ("checkout", "switch"):
+                names = rest[new + 1:] if new is not None else []
+            else:
+                names = [w for a, w in zip(["", *rest], rest) if a not in ("-m", "--message", "-u", "-F") or words[at] == "branch" and a == "-m"] if not {
+                    "-d", "-D", "-l", "--list", "--delete", "-a", "-r", "--all", "--remotes", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+                    "--show-current", "--edit-description", "--unset-upstream", "-v", "--verify"} & {w.split("=")[0] for w in rest} else []
+            names = [w for w in names if not w.startswith(("-", "\0"))]
+            if words[at] == "branch" and len(names) > 1 and {"-m", "-M", "--move", "-c", "-C", "--copy"} & set(rest):
+                names = names[1::-1]
+            if names:
+                made[names[0]] = (names[1] if len(names) > 1 else "HEAD", bool({"-B", "-C", "-f", "-M", "--force", "--force-create"} & set(rest)))
+        return made
+
+    def goes_along(self, top, shared, here):
+        """The rules a commit made in the same line takes along: what is added there already, and what the line itself adds."""
+        every, paths = False, []
+        for words, _ in shell_segments(self.text):
+            at = next((i for i, w in enumerate(words) if w in ("add", "commit", "stage")), None)
+            if at is None or "git" not in [os.path.basename(w) for w in words[:at]]:
+                continue
+            rest = words[at + 1:]
+            named = [w for w in rest if not w.startswith("-")]
+            whole = any(w in ("--all", "--update") or re.match(r"-[a-zA-Z]*[aAu]", w) for w in rest)
+            every = every or whole and (words[at] == "commit" or not named) or any(re.search(r"[*?\[$`]|^:", w) for w in named)
+            base = next((b for a, b in zip(words, words[1:]) if a == "-C"), "")
+            paths += [os.path.join(here, os.path.expanduser(base), os.path.expanduser(w)) for w in named]
+        return (git_says(top, "diff", "--cached", "--name-only", "HEAD") or []) + self.waiting_rules(top, shared, None if every else paths) + [
+            os.path.basename(one) for one in RULE_NAMED.findall(self.text)]
+
+    def moved_before(self, here, top, to, sent):
+        """What the line does to a separate checkout before its push: branches it brings in or goes over to, patches it takes.
+        `to`, `sent` — the repositories and the branch the push goes to: what it takes from there is there already."""
+        last = max((i for i, (words, _) in enumerate(shell_segments(self.text)) if {"push", "gh", "glab"} & {os.path.basename(w) for w in words}), default=0)
+        for words, _ in shell_segments(self.text)[:last]:
+            github = next((i for i, w in enumerate(words) if os.path.basename(w) == "gh"), None)
+            if github is not None and {"checkout", "co"} & set(words[github + 1:]):
+                yield from self.carried_by_github(words[github + 1:], here, taken=True)
+                sent = None
+                continue
+            at = next((i for i, w in enumerate(words) if w in CARRIES or w in ("am", "apply")), None)
+            if at is None or words[at] == "push" or "git" not in [os.path.basename(w) for w in words[:at]]:
+                continue
+            base = next((b for a, b in zip(words, words[1:]) if a == "-C"), "")
+            place = os.path.join(here, os.path.expanduser(base))
+            if repository_of(os.path.realpath(place)) != top and base:
+                continue
+            if words[at] in ("am", "apply"):
+                yield from self.in_patches(words[at + 1:], place)
+            else:
+                names = [w for w in words[at + 1:] if not w.startswith(("-", "\0"))]
+                if words[at] in ("checkout", "switch") and "--" not in words and sent and sent[1]:   # the push without a name follows it
+                    sent = (names[0], True) if names and "-" not in words else None
+                if sent and f"{(to or [''])[0]}/{sent[0]}" not in self.named_here() and (words[at] in ("merge", "rebase") and names in [[f"{one}/{sent[0]}"] for one in to] or words[at] == "pull" and names in [[one, sent[0]] for one in to]):
+                    continue
+                yield from self.carried(words[at:], place, moved=True)
+
+    def carried(self, args, here, request=False, moved=False):
+        """The files a push takes to everyone's repository, or that git brings into the common folder from another branch, named as they
+        lie there: rules change the same way whether by hand or through git. What was accepted there already is not a change.
+        `request` — a pull request: it may come from a repository of its own; `moved` — a separate checkout, whose push comes later in the line."""
+        at = next((i for i, w in enumerate(args) if w in CARRIES or w in ("fetch", "update-ref", "symbolic-ref", "remote")), None)
+        if at is None or args[at] not in CARRIES and not refs_written(["git", *args]):
+            return []
+        what, rest = args[at], [w for w in args[at + 1:] if not w.startswith("\0")]
+        pairs = list(zip(["", *rest], rest))
+        paths = rest[rest.index("--") + 1:] if "--" in rest else None
+        names = [w for a, w in (pairs[:rest.index("--")] if "--" in rest else pairs) if (w == "-" or not w.startswith("-")) and a not in (
+            "-m", "-o", "--push-option", "-s", "-X", "--strategy", "-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan", "--source")]
+        direct = [w for w in names[:1] if what in ("push", "pull") and re.search(r"[/:]", w)]
+        both = self.common_checkout(here, [repository_name(w, here) for w in direct])
+        if not both:
+            return []
+        top, shared, theirs = both
+        unknown = [os.path.join(shared, "AGENTS.md")]   # what comes cannot be seen: it may be the rules
+        known = remotes(top)
+        common = [one for one, urls in known.items() if urls & theirs]
+
+        def is_ref(name):
+            return bool(git_says(top, "rev-parse", "-q", "--verify", name + "^{commit}"))
+
+        def differ(*how):
+            return git_says(top, "diff", "--name-only", *how)
+
+        def both_ways(first, second):   # None: it cannot be told
+            return None if first is None or second is None else [one for one in first if one in second]
+        accepted = next(([one] for remote in common for end in ("HEAD", "main", "master") if is_ref(one := f"refs/remotes/{remote}/{end}")), [])
+        if not accepted:   # the branch the common folder itself follows
+            follows = (git_says(shared, "rev-parse", "--symbolic-full-name", "@{upstream}") or [""])[0].split("/", 3)
+            accepted = [one for remote in common if len(follows) == 4 and is_ref(one := f"refs/remotes/{remote}/{follows[3]}")][:1]
+
+        # What is accepted is judged by the names a remote repository's branches go by here: they stay what that repository says.
+        for to, source in refs_written(["git", *args]):
+            remote, _, branch = to.removeprefix("refs/remotes/").partition("/")
+            if to.startswith("refs/remotes/") and remote in common and re.sub("^(?:refs/)?remotes/", "", source or "") != f"{remote}/{branch}" and not (
+                    branch == "HEAD" and (source or "").rpartition("/")[2] in ("main", "master") and (source or "").startswith(f"refs/remotes/{remote}/")):
+                return unknown
+
+        def adds_rules(ref):
+            said = differ(accepted[0] + "..." + ref) if accepted else None
+            return said is None or any(self.shared_kind(os.path.join(shared, one)) for one in said)
+        # A name that exists already is that branch, whatever the line says of making it.
+        if what not in CARRIES:
+            return []   # a branch by itself: judged where it is brought in
+        made = {name: start for name, (start, forced) in self.named_here().items()
+                if not (there := [one for end in ("heads", "tags") if is_ref(one := f"refs/{end}/{name}")]) or forced and not any(map(adds_rules, there))}
+
+        def brought(ref):
+            """What a branch adds to where it parted from here, but for what is accepted already."""
+            if moved and accepted:   # where the line is by then is not known
+                return differ(accepted[0] + "..." + ref)
+            return both_ways(differ("HEAD..." + ref), differ(accepted[0] + "..." + ref)) if accepted else differ("HEAD..." + ref)
+
+        def seen(name):
+            """The commit a name stands for, None if that is not known until the line runs."""
+            fetched = re.search(r"\bfetch\b|\bremote\s+update\b", self.text) or any(refs_written(words) for words, _ in shell_segments(self.text))
+            name = "@{-1}" if name == "-" else name
+            if name == "@{-1}" and moved and what not in ("checkout", "switch") and re.search(r"\b(?:checkout|switch)\b", self.text):
+                name = "HEAD"   # the branch the line has just left
+            if ref_name(name) in made:
+                start = made[ref_name(name)]
+                return seen(start) if start and ref_name(start) not in made else None
+            if not is_ref(name):
+                far = [f"refs/remotes/{remote}/{name}" for remote in known if is_ref(f"refs/remotes/{remote}/{name}")]
+                return far[0] if len(far) == 1 and not fetched else None
+            full = (git_says(top, "rev-parse", "--symbolic-full-name", name) or [""])[0]
+            return None if fetched and (name == "FETCH_HEAD" or full.startswith("refs/remotes/") and full not in [
+                *accepted, *(f"refs/remotes/{remote}/{end}" for remote in common for end in ("HEAD", "main", "master"))]) else name
+        if what == "push":
+            if {"-d", "--delete"} & set(rest):
+                return []
+            to = ({repository_name(names[0], top)} if direct and names[0] not in known else known.get(names[0], set())) if names else set()
+            if to and not to & theirs and not request:
+                return []   # to a repository of its own
+            if {"--all", "--mirror", "--tags", "--branches"} & set(rest):
+                found = git_says(top, "log", "-m", "--name-only", "--format=", "--all", "--not", *(accepted or [f"--remotes={one}" for one in common]))
+            else:
+                found, branch = [], (git_says(top, "rev-parse", "--abbrev-ref", "HEAD") or [""])[0]
+                mains = [ref.split("/", 3)[-1] for ref in [*accepted, *(git_says(top, "rev-parse", "--symbolic-full-name", *accepted) or [] if accepted else [])]]
+                for one in names[1:] or ["HEAD"]:
+                    source, _, target = one.lstrip("+").partition(":")
+                    if not source:
+                        continue
+                    target = (target or (branch if source == "HEAD" else source)).removeprefix("refs/heads/")
+                    source = branch if source == "HEAD" and branch in made and "HEAD" not in made else source
+                    source = seen(source) if ref_name(source) in made else (seen(source) if request else source) or source
+                    if source is None:
+                        found = None
+                        break
+                    there = [ref for remote in common if (not names or remote == names[0]) and is_ref(ref := f"refs/remotes/{remote}/{target}")]
+                    some = [differ(base + "..." + source) for base in [*accepted, *there]] or [git_says(top, "log", "-m", "--name-only", "--format=", source, "--not", *(f"--remotes={one}" for one in common))]
+                    forced = one.startswith("+") or any(w == "-f" or w.startswith("--force") for w in rest)
+                    if forced and accepted and None not in some and target in mains:
+                        back = differ(accepted[0], source)   # the main line is put to another place: what it had is gone
+                        some = [None if back is None else [*dict.fromkeys([*back, *some[0]])]]
+                    found = None if found is None or None in some else found + [f for f in some[0] if all(f in more for more in some)]
+            if top != shared:
+                one = names[1] if len(names) == 2 else "HEAD" if len(names) < 2 else ""
+                source, _, target = one.lstrip("+").partition(":")
+                here_now = (git_says(top, "rev-parse", "--abbrev-ref", "HEAD") or [""])[0]
+                sent = None if request or not one or not source else (target.removeprefix("refs/heads/"), False) if target else (here_now, True) if source == "HEAD" else (source, False)
+                before = [os.path.relpath(one, shared) for one in self.moved_before(here, top, [one for one in common if not names or one == names[0]], sent)]
+                found = None if found is None else found + before
+        else:
+            if top != shared and not moved or {"--abort", "--continue", "--quit", "--skip"} & set(rest):
+                return []
+            main = [*accepted, *(f"refs/remotes/{remote}/{end}" for remote in common for end in ("main", "master"))]
+            if what == "pull" and moved and len(names) < 2:
+                follows = (git_says(top, "rev-parse", "--symbolic-full-name", "@{upstream}") or [None])[0]
+                names = [follows] if follows and follows not in main else []
+                if not names:
+                    return []
+            elif what == "pull":
+                return [] if len(names) < 2 or len(names) == 2 and f"refs/remotes/{names[0]}/{names[1]}" in main else unknown
+            if what == "stash":
+                if not {"pop", "apply"} & set(rest):
+                    return [] if moved or {"list", "show", "drop", "clear", "create", "store", "branch"} & set(rest) else [
+                        os.path.join(shared, one) for one in self.waiting_rules(top, shared, paths and [os.path.join(here, p) for p in paths])]
+                if len(names) < 2 and re.search(r"\bgit\s+stash\s*(?:push\b|save\b|-|&&|;|\n|\d?>)", self.text):
+                    return []   # what this very line put aside, judged there
+                names = [next((w for w in names if "stash@" in w or re.fullmatch(r"[0-9a-f]{7,40}", w)), "stash@{0}")]
+                found = differ(names[0] + "^", names[0])
+            elif what == "restore" or what == "checkout" and (paths is not None or len(names) > 1 or names and not seen(names[0]) and (
+                    os.path.lexists(os.path.join(here, names[0])) or git_says(top, "ls-files", "--", os.path.join(os.path.realpath(here), names[0])))):
+                if what == "restore" and {"--staged", "-S"} & set(rest) and not {"--worktree", "-W"} & set(rest):
+                    return []   # the file itself stays
+                source = next((b for a, b in pairs if a in ("-s", "--source")), None) or next((w.split("=", 1)[1] for w in rest if w.startswith("--source=")), None)
+                if what == "checkout" and names and (paths is not None or is_ref(names[0])):
+                    source, names = names[0], names[1:]
+                files = [os.path.join(os.path.realpath(here), os.path.expanduser(w)) for w in [*names, *(paths or [])]]
+                if source is None:
+                    found = [] if moved else self.waiting_rules(top, shared, None if any(re.search(r"[*?\[$`]|^:", w) for w in files) else files)
+                elif not (ref := seen(source)):
+                    found = None
+                else:
+                    found = differ("HEAD", ref, "--", *files)
+                    found = both_ways(found, differ(accepted[0], ref, "--", *files)) if accepted else found
+                    found = None if found is None else found + ([] if moved else self.waiting_rules(top, shared, files))
+            elif what in ("checkout", "switch", "reset"):
+                if what == "reset" and not {"--hard", "--merge", "--keep"} & set(rest):
+                    return []
+                lost = self.waiting_rules(top, shared) if not moved and (what == "reset" or {"-f", "--force", "--discard-changes"} & set(rest)) else []
+                if not names and what != "reset":
+                    found = lost   # a new branch from where one stands
+                elif moved and what != "reset":
+                    found = brought(ref) if (ref := seen(names[0] if names else "HEAD")) else None
+                elif ref := seen(names[0] if names else "HEAD"):
+                    found = differ("HEAD", ref)
+                    found = both_ways(found, differ(accepted[0], ref)) if accepted else found   # as accepted: no change
+                    found = None if found is None else found + lost
+                else:
+                    found = None
+            elif what == "revert" or what == "cherry-pick":
+                each = [git_says(top, "log", "--diff-merges=combined", "--name-only", "--format=", w) if ".." in w else differ(w + "^", w) for w in names]
+                found = None if None in each else [one for some in each for one in some]
+            else:
+                each = [brought(ref) if (ref := seen(w)) else None for w in names or (["@{upstream}"] if is_ref("@{upstream}") else [])]
+                found = None if None in each else [one for some in each for one in some]
+        if found is None:
+            return unknown
+        if re.search(r"\bcommit\b", self.text):
+            found = found + self.goes_along(top, shared, here)
+        return [os.path.join(shared, one) for one in dict.fromkeys(found)]
+
+    def carried_by_github(self, args, here, taken=False):
+        """A pull request of everyone's repository, opened or merged through GitHub's own program; `taken` — into a separate checkout."""
+        words, named, head, rest = [], None, None, iter(args)
+        for w in rest:
+            flag, _, value = w.partition("=") if w.startswith("--") else (w[:2], "", w[2:].lstrip("=")) if re.match(r"-\w", w) else ("", "", "")
+            if not flag:
+                words.append(w)
+                continue
+            if flag in GH_VALUES.get(tuple(words[:2]), ()) or flag in ("-R", "--repo") or words[:1] == ["api"] and flag in GH_VALUES["api"]:
+                value = value or next(rest, "")
+            named, head = (value if flag in ("-R", "--repo") else named), (value if flag in ("-H", "--head") and words[:1] != ["api"] else head)
+        sent = " ".join(args)
+        path = words[1] if words[:1] == ["api"] and len(words) > 1 else ""
+        writes = path == "graphql" and re.search(r"(?i)merge|updateRef|createRef|createCommit|enqueue|createPullRequest\b", sent) or path and GH_WRITES.search(path) and re.search(
+            r"(?:^|\s)(?:-X|--method)[\s=]?(?!GET\b)\w|(?:^|\s)(?:-[fF]|--(?:raw-)?field|--input)\b", sent)
+        what = "api" if writes else words[1] if words[:1] == ["pr"] and len(words) > 1 else None
+        if what not in ("api", "create", "new", "merge", "checkout", "co"):
+            return []
+        about = path if what == "api" else words[2] if len(words) > 2 and what not in ("create", "new") else ""
+        given = re.search(r"\bGH_REPO=['\"]?([^\s'\";]+)", self.text)
+        address = re.search(r"(?:^|/)repos/([\w.-]+/[\w.-]+)|github\.com[/:]([\w.-]+/[\w.-]+)", about) or re.search(r"()([\w.-]+/[\w.-]+)$", named or (given.group(1) if given else ""))
+        both = self.common_checkout(here)
+        if address:
+            name = "/" + (address.group(1) or address.group(2)).lower().removesuffix(".git")
+            shared, theirs = next(((one, urls) for one, urls in self.everyones() if any(("/" + url).endswith(name) for url in urls)), (None, None))
+            theirs = [url for url in theirs or () if ("/" + url).endswith(name)]
+        else:
+            _, shared, theirs = both or (None, None, None)
+        if not shared:
+            return []
+        unknown = [os.path.join(shared, "AGENTS.md")]
+        if what in ("create", "new"):
+            return self.carried(["push", "", head.split(":")[-1]] if head else ["push"], here, True) if both and both[1] == shared else unknown
+        if what in ("checkout", "co") and not taken and (not both or both[0] != shared):
+            return []
+        own = [url.removeprefix("github.com/") for url in theirs if re.fullmatch(r"github\.com/[\w.-]+/[\w.-]+", url)]
+        number = re.search(r"(?:^|/pull/)(\d+)(?:/\w+)?$", about) if what != "api" else None
+        found = github_files(own[0], number.group(1)) if len(own) == 1 and number else None   # of which one it is asked is not known otherwise
+        return unknown if found is None else [os.path.join(shared, one) for one in found]
 
     def in_patches(self, args, here):
         """The files named in a patch: in the line itself or in the file it is read from."""
@@ -2284,7 +2698,7 @@ def nobody_entitled(thread):
             people = json.loads(check.stdout).get("people") if check.returncode == 0 and check.stdout.strip().startswith("{") else None
             ASKED_BY[thread] = [one for one in people if isinstance(one, dict)] if isinstance(people, list) else []
             ASKED[thread] = (None if check.returncode == 0 else SCHEDULE_RIGHTS_REASON if said.startswith("tools_schedule_not_allowed")
-                             else OUTSIDER_REASON if said.startswith(("tools_asked_by_outsider", "data_access_insiders_only")) else NO_ASKER_REASON)
+                             else OUTSIDER_REASON if said.startswith(("tools_asked_by_outsider", "data_access_insiders_only")) else NO_ASKER_REASON)   # the knowledge layer looks for this word: a guard that judges who asked
         except (OSError, ValueError, subprocess.SubprocessError):
             ASKED[thread] = NO_ASKER_REASON
     return ASKED[thread]
@@ -2329,7 +2743,7 @@ CONNECTION_RECORDS = re.compile(r"(?:list|read)_?mcp_?resources?(?:_?templates)?
 
 
 def connection_tool(event):
-    """A tool of an MCP server: the organisation's tracker, documents, mail and whatever is connected later."""
+    """The server of a working MCP tool: the organisation's tracker, documents, mail and whatever is connected later. None — not one."""
     tool = str(event.get("tool_name") or "").lower()
     given = event.get("tool_input")
     if CONNECTION_RECORDS.fullmatch(tool):
@@ -2337,15 +2751,15 @@ def connection_tool(event):
     elif tool.startswith("mcp__"):
         server, _, name = tool[len("mcp__"):].partition("__")
     else:
-        return False
+        return None
     server = server.lower().replace("-", "_")
-    return not (server in OPEN_SERVERS or server in {"bb", "bb_bridge"} and OPEN_BB_TOOLS.fullmatch(name))
+    return None if server in OPEN_SERVERS or server in {"bb", "bb_bridge"} and OPEN_BB_TOOLS.fullmatch(name) else server
 
 
 def tools_used(commands, event):
     """The working tools a call uses, by name; what each may do here is judged later."""
     tool = str(event.get("tool_name") or "")
-    used = {"catalog"} if catalog_tool(tool) else {"connection"} if connection_tool(event) and not knowledge_tool(tool) else set()
+    used = {"catalog"} if catalog_tool(tool) else {"connection"} if connection_tool(event) is not None and not knowledge_tool(tool) else set()
     for command in commands:
         if "vallis-browser" in re.sub(r"""['"\\]""", "", command):
             used.add("browser")
@@ -2585,6 +2999,21 @@ class Scope:
             row = None
         return bool(row and not row[0] and row[1] and self.owns(row[1]))
 
+    def spawns(self, automation):
+        """Has the schedule no conversation of its own: a script, or an agent started anew each time?"""
+        con = open_ro(os.path.join(self.data_dir, "plugins", "automations", "data.db")) if self.data_dir else None
+        row = con.execute("select target_thread_id from automations where id=?", (automation,)).fetchone() if con else None
+        return not (row and row[0])
+
+    def shows_no_keys(self, automation):
+        """A script's settings are printed with it, and a key may be among them."""
+        con = open_ro(os.path.join(self.data_dir, "plugins", "automations", "data.db")) if self.data_dir else None
+        try:
+            row = con.execute("select execution from automations where id=?", (automation,)).fetchone() if con else None
+            return bool(row) and not json.loads(row[0] or "{}").get("env")
+        except (sqlite3.OperationalError, ValueError, AttributeError):
+            return False
+
     def chat(self):
         """The chat this conversation is bound to in the bridge, or None."""
         con = open_ro(os.path.join(self.data_dir, "plugins", "telegram-projects", "data.db")) if self.data_dir else None
@@ -2694,6 +3123,7 @@ def answers_problem(command, scope):
 ELSEWHERE = ("--environment", "--new-environment", "--new-machine", "--machine", "--host", "--environment-provider")
 RUN_ELSEWHERE = ("--script", "--script-file", "--environment", "--new-environment", "--host", "--working-directory",
                  "--interpreter", "--env-json", "--base-branch")
+RUN_AGENT = ("--prompt", "--provider", "--model")   # what makes a script an agent's schedule
 
 
 def limit(name, default):
@@ -2773,6 +3203,17 @@ def without_output(args):
     return [a for a in args if not re.fullmatch(r"(?:[0-2]|&)?>{1,2}[^>&\s][^\s]*", a)]
 
 
+def schedules_named(args):
+    """What a command on schedules names. Output thrown away names nothing; any other word stays and is judged."""
+    out = []
+    for a in positionals(args[2:]):
+        if a == "/dev/null" and out and re.fullmatch(r"[12&]?>{1,2}", out[-1]):
+            out.pop()
+        elif not re.fullmatch(r"[12&]?>{1,2}/dev/null", a):
+            out.append(a)
+    return out
+
+
 def schedule_allowed(args, scope):
     head = args[:2]
     # A schedule that spawns a new thread on each run would start outside the guest conversation.
@@ -2790,15 +3231,90 @@ def schedule_allowed(args, scope):
     # No cap on schedules (owner, 23.11: "why limit?"); a burst only tells the owner once, see schedule_alert.
     if head[1] in ("create", "list"):
         return bool(target) and scope.owns(target)
-    ids = positionals(args[2:])
+    ids = schedules_named(args)
     # For a bound edit the author controls the schedule, not the existing target. Forcing a run
     # still acts in the target conversation, and choosing a new target still requires reach there.
     edits = scope.authorized_schedule_edits if head[1] in {"update", "delete", "pause", "resume"} else set()
     if head[1] == "pause":
         edits = edits | scope.authorized_schedule_stops
+    if head[1] == "update" and target is None and any(f in args or flag(args, f) for f in RUN_AGENT) and any(scope.spawns(a) for a in ids):
+        scope.reason = SCHEDULE_AGENT_REASON
+        return False   # an agent without a conversation would start outside this one, with other rights
     looks = head[1] in ("show", "runs")
+    if head[1] == "show" and any(a in scope.authorized_schedule_edits and not scope.owns_automation(a) and not scope.made_automation(a) and not scope.shows_no_keys(a) for a in ids):
+        scope.reason = SCHEDULE_KEYS_REASON
+        return False
+    if looks:
+        edits = scope.authorized_schedule_edits
     return (bool(ids) and all(a in edits or scope.owns_automation(a) or looks and scope.made_automation(a) for a in ids)
             and (target is None or scope.owns(target)))
+
+
+# «Мицелий»: a reading turn sees what its conversation may not, so all it does is look, and its answer goes back through the platform.
+READER_REASON = ("This is a reading turn: it only looks. Its commands, each as a separate call and without a pipe: "
+                 "`bb telegram-projects search-history …`, `vallis-knowledge search-all …`, `bb personal-assistant trace find …`, "
+                 "`bb personal-assistant case find …`, `bb personal-assistant team --guest`. Write the result as your answer.")
+READ_BY_READER_REASON = ("That thread is a reading turn: what it saw stays with it. Its result comes by itself, as the answer of "
+                         "`bb personal-assistant recall`.")
+RECALL_READS = {("bb", "telegram-projects", "search-history"): {"--author", "--from", "--to", "--tz", "--last", "--files", "--chat", "--topic", "--message", "--around", "--near"},
+         ("bb", "personal-assistant", "trace", "find"): None, ("bb", "personal-assistant", "case", "find"): None,
+         ("bb", "personal-assistant", "team", "--guest"): set(), ("bb", "telegram-projects", "reader"): set(), ("bb", "status"): set(),
+         ("vallis-knowledge", "search-all"): {"--from", "--to", "--newest"}}
+# `rule-change` writes for an agent whose sandbox would not let it: only what is a rule here, never another file.
+RULES_ONLY = os.environ.get("VALLIS_RULES_ONLY") == "1"
+RECALL_TOOLS = {"read", "grep", "glob", "ls", "skill", "toolsearch", "todowrite", "update_plan", "view_image"}
+QUOTED_TEXT = re.compile(r"""'[^']*'|"(?:[^"\\$`!]|\\["\\])*\"""")
+
+
+def runs_knowledge(text):
+    """The layer's own command, whatever it is asked to do: the ways it has for a guest are the catalog's."""
+    if "vallis-knowledge" not in re.sub(r"""['"\\]""", "", text):
+        return False
+    return any(command_name(words)[0] == "vallis-knowledge" for words, _ in shell_segments(without_heredocs(expand_known(text))[0]))
+
+
+def reading_turn(thread, data_dir, bb, for_guests=False):
+    """Is the thread, or one above it, a reading turn: the bridge keeps a record of each. `for_guests` — one that reads for a guest conversation."""
+    con = open_ro(os.path.join(data_dir, "plugins", "telegram-projects", "data.db"))
+    if not con:
+        return False
+    try:
+        if not con.execute("select 1 from state where key glob '*reader:thread:*' limit 1").fetchone():
+            return False
+        return any(not for_guests or not re.search(r'"owner"\s*:\s*true', str(row[0])) for one in line_of(thread, bb)[0]
+                   for row in con.execute("select value from state where key=? or key glob 'channel:*:reader:thread:' || ?", ("reader:thread:" + one, one)))
+    finally:
+        con.close()
+
+
+def has_readers():
+    """Has this BB ever had a reading turn? Until then a call that names nothing needs no look at whose it is."""
+    try:
+        con = open_ro(os.path.join(data_dir_setting(), "plugins", "telegram-projects", "data.db"))
+        if not con:
+            return False
+        try:
+            return bool(con.execute("select 1 from state where key glob '*reader:thread:*' limit 1").fetchone())
+        finally:
+            con.close()
+    except (OSError, sqlite3.Error, TypeError):
+        return False
+
+
+def reads_for_recall(command):
+    """One plain command of those a reading turn has: nothing that writes, sends or runs something else stands beside it."""
+    command = re.sub(r"\s+2>(?:&1|/dev/null)\s*$", "", command.strip())
+    if not re.fullmatch(r"[\w\s/.,:=@%+?-]*", QUOTED_TEXT.sub("q", command)) or "\n" in QUOTED_TEXT.sub("q", command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    words = [one for one in words if one != "--json"]
+    for head, flags in RECALL_READS.items():
+        if tuple(words[:len(head)]) == head:
+            return "--all" not in words if flags is None else all(one.split("=")[0] in flags for one in words[len(head):] if one.startswith("-") and not re.fullmatch(r"-\d+(?::\d+)?", one))
+    return False
 
 
 def guest_bb_allowed(args, scope):
@@ -2836,7 +3352,14 @@ def guest_bb_allowed(args, scope):
         return allowed
     if args[:1] == ["local-transcribe"]:
         return True
+    if head == ["personal-assistant", "rule-change"]:
+        return True   # the command asks this very check whether the file may be written
+    if head == ["personal-assistant", "recall"]:
+        return True   # the command starts its reading turn itself, for whom the bridge allows it
     if len(head) == 2 and head[0] == "thread":
+        if any(reading_turn(one, scope.data_dir, scope.bb) for one in set(re.findall(r"thr_\w+", " ".join(args[2:])))):
+            scope.reason = READ_BY_READER_REASON
+            return False
         if to_another(args, scope.thread) and set_for_later(args) and someone_elses_turn_later(scope):
             scope.reason = LATER_REASON
             return False
@@ -2858,9 +3381,13 @@ def guest_bb_allowed(args, scope):
                 all(scope.owns(t) for t in positionals(args[2:]) if t.startswith("thr_"))
         if head[1] == "list":   # its own subthreads
             return scope.owns(flag(args, "--parent-thread") or "") and "--thread" not in args
-        if head[1] == "queue" and args[2:3] == ["update"] and (closed := nobody_entitled(scope.thread)):
-            scope.reason = closed   # a message waiting there goes out as the word of whoever asked for it
-            return False
+        if head[1] == "queue" and args[2:3] and args[2] not in ("list", "create", "update", "delete", "help", "--help", "-h"):
+            return False   # what is sent at once or together loses whose request it was; an action given by a variable is not known
+        if head[1] == "tell" and scope.thread in args[2:] or head[1] == "queue" and args[2:3] in (["create"], ["update"]):
+            # BB signs it as it signs the owner's own words, and whose request it was is lost.
+            if group_data_access(scope.thread, scope.data_dir, scope.bb)[2] and (not to_another(args, scope.thread) or nobody_entitled(scope.thread)):
+                scope.reason = OWN_QUEUE_REASON
+                return False
         if head[1] in OWN_THREAD:
             targets = [a for a in positionals(args[2:]) if a.startswith("thr_")]
             named = flag(args, "--thread")
@@ -2905,6 +3432,8 @@ def guest_bb_allowed(args, scope):
         return False
     if len(head) == 2 and head[0] == "automation":
         fine = schedule_allowed(args, scope)
+        if not fine and getattr(scope, "reason", None) in (SCHEDULE_AGENT_REASON, SCHEDULE_KEYS_REASON):
+            return False
         if not fine and head[1] in ("list", "show", "runs"):
             scope.reason = SCHEDULE_REASON.format(thread=scope.thread or "<this thread>")
         elif not fine and head[1] == "create" and limit("guestSchedules", 1) == 1:
@@ -2915,6 +3444,9 @@ def guest_bb_allowed(args, scope):
 
 SCHEDULE_EDIT_REASON = ("Only the person who requested this bound schedule or the owner can change or delete it. "
                         "Their current Telegram request could not be verified.")
+SCHEDULE_ID_REASON = ("Run it as a command of its own with the schedule's ID written out: `bb automation update <id> --project <project> --cron …`, "
+                      "or pause, resume, delete; its output may go to /dev/null, not to a file. "
+                      "Whoever asked for the schedule manages it here themselves; no need to ask the owner first.")
 # The bridge's own words for a schedule whose place the owner named: they say whom to ask.
 OWNER_PLACE = "schedule_place_by_owner: "
 SCHEDULE_MUTATIONS = {"update", "delete", "pause", "resume", "run"}
@@ -2940,9 +3472,9 @@ def bound_schedule_problem(commands, mutations, scope):
             # be undone, so only it asks for the narrower right, and that right is remembered apart from the right to edit.
             stop = args[1] == "pause"
             granted = scope.authorized_schedule_stops if stop else scope.authorized_schedule_edits
-            ids = positionals(args[2:])
+            ids = schedules_named(args)
             if not ids or any(not SCHEDULE_ID.fullmatch(a) for a in ids):
-                return SCHEDULE_EDIT_REASON
+                return SCHEDULE_ID_REASON
             for automation in ids:
                 if automation in granted or automation in scope.authorized_schedule_edits:
                     continue
@@ -3044,7 +3576,13 @@ NO_ENVIRONMENT = re.compile(r"(?:\benv\s+(?:-u\s+\S+\s+|-\S+\s+|\w+=\S*\s+)*(?:-
 NO_VARIABLES = re.compile(r"\benviron\s*\.\s*clear\b|\benv\s*[=:]\s*(?:\{(?!\s*(?:\*\*|\.\.\.)\s*(?:os\.|process\.)?env)|dict\((?!\s*(?:\*\*)?\s*(?:os\.)?environ))")
 BB_PROGRAM = re.compile(r"(?<![\w.-])bb(?![\w-])|\bBB_CLI\b|\bvallis-\w")
 LOOKS = {"grep", "egrep", "fgrep", "rg", "printenv", "echo", "printf", "cat", "head", "tail", "sed", "wc", "ls", "sort", "uniq", "cut", "tr", "less", "[", "[[", "test", "#"}
-RUNS_CODE = {*SHELLS, "python", "python3", "node", "perl", "ruby", "source", "."}
+RUNS_CODE = {*SHELLS, "python", "python3", "node", "perl", "ruby", "source", ".", "awk", "gawk", "mawk", "nawk", "tmux", "screen", "deno", "bun", "php", "expect"}
+
+
+def runs_code(word):
+    """Is this the name of a program that runs the code it is given? python3.12 is python."""
+    return re.sub(r"(?<=[a-z])[\d.]+$", "", os.path.basename(word)) in RUNS_CODE if word != "." else True
+
 GIT_LOOKS = {"log", "grep", "diff", "show", "blame", "status"}
 
 
@@ -3098,7 +3636,7 @@ def names_own_id(command):
         return True
     written = any(OWN_ID.search(one.group(4)) for one in HEREDOC.finditer(left))
     left = bare(left)
-    if written and any(command_name(words)[0] in RUNS_CODE for words, _ in shell_segments(left)):
+    if written and any(runs_code(command_name(words)[0]) for words, _ in shell_segments(left)):
         return True   # what was written down may be run in the same line
     inner = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
     while found := inner.search(left):
@@ -3133,7 +3671,7 @@ TAKES_VALUE = {"--prompt", "--prompt-file", "--message-file", "--project", "--ti
 
 def to_another(args, own):
     """Is a bb call a new thread or a message to another one? What a conversation sends to itself names nobody anyway."""
-    if args[:1] != ["thread"] or args[1:2] not in (["tell"], ["message"], ["spawn"], ["create"], ["queue"]) or args[1:2] == ["queue"] and args[2:3] != ["create"]:
+    if args[:1] != ["thread"] or args[1:2] not in (["tell"], ["message"], ["spawn"], ["create"], ["queue"]) or args[1:2] == ["queue"] and args[2:3] not in (["create"], ["update"]):
         return False
     named = re.findall(r"\bthr_\w+", " ".join([*args[2:4], flag(args, "--thread") or ""]))
     return args[1] in ("spawn", "create") or (any(one != own for one in named) if named else args[1] != "queue")
@@ -3201,7 +3739,7 @@ def waits(command, own):
     line = shell_segments(plain)
     sends = [i for i, (words, _) in enumerate(line) if THREAD_WORK.search(" ".join(words))]
     if len(NAMED_WORK.findall(command)) > len(sends) and work_in_code(command) and any(
-            os.path.basename(word) in RUNS_CODE and (word != "." or not i) for text in (*texts, plain) for words, _ in shell_segments(text) for i, word in enumerate(words)):
+            runs_code(word) and (word != "." or not i) for text in (*texts, plain) for words, _ in shell_segments(text) for i, word in enumerate(words)):
         return True   # the code of another program sends it: when, is not seen here
     calls = [*bb_calls(command), *embedded_bb_calls(command)]
     if not any(to_another(args, own) for args in calls) and (any(THREAD_WORK.match(" ".join(args)) for args in calls) or not sends):
@@ -3487,13 +4025,29 @@ def main():
     knowledge = knowledge_tool(str(event.get("tool_name") or ""))
     code, places = code_of(tool_input), named_places(tool_input)
     records = records_problem(event, tool_input)
-    own_bb = re.match(r"mcp__bb(?:[-_]bridge)?__", str(event.get("tool_name") or "").lower()) and any_guest_threads()
-    if not commands and not paths and not links_of(event) and not used and not knowledge and not code and not places and not records and not own_bb:
+    own_bb = re.match(r"mcp__bb(?:[-_]bridge)?__", str(event.get("tool_name") or "").lower())
+    plain = not commands and not paths and not links_of(event) and not used and not knowledge and not code and not places and not records and not own_bb
+    if plain and not has_readers():
         return 0
     try:
         guest, data_dir, thread, bb = is_guest(event)
     except Exception:
         guest, data_dir, thread, bb = True, data_dir_setting(), None, None
+    if thread:
+        try:
+            reading = reading_turn(thread, data_dir, bb, not guest)
+        except (OSError, sqlite3.Error, AttributeError):
+            reading = guest   # whose turn it is cannot be told
+        if reading:
+            tool = str(event.get("tool_name") or "")
+            if isinstance(tool_input.get("command"), str) and tool.lower() in ("bash", "shell", "exec_command") and reads_for_recall(tool_input["command"]):
+                return 0
+            if tool.lower() not in RECALL_TOOLS:
+                print(READER_REASON, file=sys.stderr)
+                return 2
+            guest = True   # it reads for a guest conversation, wherever it was started
+    if plain:
+        return 0
     if not guest:
         KNOWN["owner"]()
     if guest and "input" not in KNOWN and thread and isinstance(event.get("turn_id"), str) and isinstance(tool_input.get("command"), str):
@@ -3538,7 +4092,7 @@ def main():
             print(NO_LIST_REASON, file=sys.stderr)
             return 2
         shells = [text for text in commands if text not in {text for text, shell in code if not shell}]
-        if guest and any(KNOWLEDGE_RUN.search(text) for text in [*(expand_known(bare(text)) for text in [*shells, *inner]), *(text for text, shell in code if not shell)]):
+        if guest and (any(runs_knowledge(text) for text in [*shells, *inner]) or any(KNOWLEDGE_RUN.search(text) for text in [*(expand_known(bare(text)) for text in [*shells, *inner]), *(text for text, shell in code if not shell)])):
             print(KNOWLEDGE_REASON, file=sys.stderr)
             return 2
         if any(organisation_command(text, own_names) for text in shells) or any(organisation_command(text, own_names, False) for text, shell in code if not shell):
@@ -3550,6 +4104,8 @@ def main():
         used.discard("catalog")
     if guest and named_guest(thread, bb) is not None and (own_bb or any("vallis-commitments" in text for text in commands)):
         used.add("connection")   # BB's tools ask the bridge too
+    elif "connection" in used and f"connection:{connection_tool(event)}" in {one.lower().replace("-", "_") for one in named_guest(thread, bb) or ()}:
+        used.discard("connection")   # named for this very conversation
     closed = tools_closed(used - {"keys"}, thread, data_dir, bb)
     if closed:
         print(closed, file=sys.stderr)
@@ -3593,6 +4149,13 @@ def main():
             return 2
     if not guest:
         return 0
+    try:
+        looked = {a for command in (*commands, *inner) for args in (*bb_calls(command), *embedded_bb_calls(command)) if args[:2] in (["automation", "show"], ["automation", "runs"])
+                  for a in positionals(args[2:]) if SCHEDULE_ID.fullmatch(a) and not scope.owns_automation(a) and not scope.made_automation(a)}
+        for automation in sorted(looked)[:3]:   # whoever may change a schedule may look at it; a refusal here only leaves it closed
+            bound_schedule_problem(commands, [["automation", "show", automation]], scope)
+    except (OSError, sqlite3.Error, ValueError, AttributeError, subprocess.TimeoutExpired):
+        pass
     if assistant_guest_closed(data_dir):
         cwd = os.path.realpath(event.get("cwd") or os.getcwd())
         outside = [p for p in paths_of(tool_input) if os.path.isabs(p) and not os.path.realpath(p).startswith(cwd + os.sep)]

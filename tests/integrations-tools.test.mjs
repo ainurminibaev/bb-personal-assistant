@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { registerTelegramIntegrationTools } from "../integrations/tools.ts";
 
 test("registerTelegramIntegrationTools registers 8 clean tools, enforces caller identity, and returns needs_setup for both cases", async () => {
+  let silent = false;
   const tools = new Map();
   const calls = [];
   const dmSent = [];
@@ -16,6 +17,7 @@ test("registerTelegramIntegrationTools registers 8 clean tools, enforces caller 
 
   const bridge = {
     resolveCaller: async (threadId) => {
+      if (silent) throw new Error("BB request timed out");
       if (threadId === "thr_alice") {
         return {
           threadId: "thr_alice",
@@ -138,6 +140,12 @@ test("registerTelegramIntegrationTools registers 8 clean tools, enforces caller 
   await assert.rejects(
     () => tools.get("tg_account_status").execute({}, { threadId: "thr_unbound" }),
     /caller_not_bound/,
+  );
+  // 5. The bridge gave no answer: not «unbound», and nothing is done
+  silent = true;
+  await assert.rejects(
+    () => tools.get("tg_account_status").execute({}, { threadId: "thr_alice" }),
+    /bridge_unavailable: .*Repeat in a minute/,
   );
 });
 

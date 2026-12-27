@@ -58,10 +58,11 @@ def read(path):
         raise ValueError(f"{path}: команда — имя без пути, сокет и файл с ключом — полный путь")
     threads = data.get("guestThreads", {})
     if not isinstance(threads, dict) or not all(re.fullmatch(r"thr_[a-z0-9]+", k) and _strings(v) for k, v in threads.items()):
-        raise ValueError(f"{path}: guestThreads — номер треда и список команд")
-    unknown = sorted({n for names in threads.values() for n in names} - set(flat_["commands"]))
+        raise ValueError(f"{path}: guestThreads — номер треда и список команд и подключений")
+    unknown = sorted({n for names in threads.values() for n in names} - set(flat_["commands"])
+                     - {f"connection:{n}" for tool in tools for n in tool.get("connections", [])})
     if unknown:
-        raise ValueError(f"{path}: команды из guestThreads не записаны у инструментов: {', '.join(unknown)}")
+        raise ValueError(f"{path}: команды и подключения из guestThreads не записаны у инструментов: {', '.join(unknown)}")
     return data
 
 

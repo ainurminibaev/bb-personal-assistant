@@ -45,7 +45,9 @@ function bridgeFailureReason(reason: unknown): keyof typeof dmFailureMessages {
 
 async function requireCaller(resolve: BridgeCallerResolver, threadId: string | undefined): Promise<TrustedCaller> {
   if (!threadId) throw new PlatformToolError("caller_context_missing: BB threadId is required.");
-  const caller = await resolve(threadId);
+  const caller = await resolve(threadId).catch(() => {
+    throw new PlatformToolError("bridge_unavailable: the Telegram bridge does not answer now, nothing was done. Repeat in a minute.");
+  });
   if (!caller) throw new PlatformToolError("caller_not_bound: this conversation is not bound to Telegram.");
   return caller;
 }

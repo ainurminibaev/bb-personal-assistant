@@ -317,7 +317,7 @@ tools:
     approval: auto
     path: deploy/persistent-browser/vallis-browser   # навык persistent-browser приходит с плагином платформы
     check: [--check]                                 # установка без запуска браузера
-    work_check: [open, --tab, status-check, https://example.com]   # С134: настоящий запуск в своей вкладке
+    work_check: [--work-check]                       # С134: настоящий запуск в служебной вкладке, вне разговора
     check_note: браузер открывает страницу; пароли — из vallis-secret
     requires: [vallis-web]                           # общая сборка Patchright и Chromium из web-reading-browsers
     installs: [assistant, employee]

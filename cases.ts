@@ -386,7 +386,7 @@ export function acquireDeliveryLease(
         : term?.next ? ` Итог следующего срока (${new Date(term.next).toISOString()}) уйдёт как обычно.` : "";
       if (c.delivered.uncertain) {
         const note = c.delivered.note ? ` (${c.delivered.note})` : "";
-        return { ok: false as const, code: "delivery_uncertain", message: `delivery_uncertain: предыдущая отправка по делу ${c.id} (${when}) не подтверждена или выполнена частично${note}. Посмотри в чате, дошло ли: дошло — ничего не отправляй; точно не дошло — повтори с --force.${next}` };
+        return { ok: false as const, code: "delivery_uncertain", message: `delivery_uncertain: предыдущая отправка по делу ${c.id} (${when}) не подтверждена или выполнена частично${note}. Посмотри в чате, дошло ли: дошло — ничего не отправляй; точно не дошло — скажи об этом тому, кто поручил: ещё раз (--force) отправляй, только если человек попросит.${next}` };
       }
       return { ok: false as const, code: "already_delivered", message: `already_delivered: итог по делу ${c.id} уже доставлен (${when}), второй раз не отправляй: человек его видит.${next}` };
     }

@@ -69,9 +69,9 @@ test("coordinator rules apply only to the configured thread in its own project",
   const { instructions } = await load(owner);
   const config = (projectId, threadId) => instructions({project: {id: projectId}, thread: {id: threadId}});
   assert.match(config(owner.projectId, owner.threadId).instructions, /projects\.md/);
-  assert.deepEqual(config(owner.projectId, owner.threadId).skills, ["dispatch", "integrations", "task-tracking", "tell-person", "people-messages", "agent-mail", "voice-breakdown"]);
+  assert.deepEqual(config(owner.projectId, owner.threadId).skills, ["dispatch", "integrations", "task-tracking", "tell-person", "recall-topic", "people-messages", "agent-mail", "voice-breakdown"]);
   for (const guest of [config(owner.projectId, "group"), config("other", owner.threadId)]) {
-    assert.deepEqual(guest.skills, ["task-tracking", "tell-person", "people-messages", "agent-mail", "voice-breakdown"]);
+    assert.deepEqual(guest.skills, ["task-tracking", "tell-person", "recall-topic", "people-messages", "agent-mail", "voice-breakdown"]);
     assert.equal(guest.instructions, undefined);
   }
 });
@@ -132,7 +132,7 @@ test("the credentials store skill comes only where vallis-secret is on the PATH"
     const { instructions, contact } = await load(owner);
     const config = (projectId, threadId) => instructions({project: {id: projectId}, thread: {id: threadId}});
     assert.ok(config(owner.projectId, owner.threadId).skills.includes("secrets-store"));
-    assert.deepEqual(config("other", "group").skills, ["task-tracking", "tell-person", "people-messages", "agent-mail", "voice-breakdown", "secrets-store"]);
+    assert.deepEqual(config("other", "group").skills, ["task-tracking", "tell-person", "recall-topic", "people-messages", "agent-mail", "voice-breakdown", "secrets-store"]);
     assert.match(contact("any-thread") ?? "", /vallis-secret list/);
   } finally {
     process.env.PATH = path;
@@ -211,6 +211,7 @@ test("an assistant installation tells every other thread the active assistant co
   assert.match(contact("assistant-main"), /На месте отвечаешь[^\n]*\(С49, С69\)/);          // on the spot / a subthread
   assert.match(contact("assistant-main"), /читается за пять секунд[^\n]*\(С64\)/);
   assert.match(contact("assistant-main"), /Расписания и напоминания — только `bb automation`[^\n]*Календарь[^\n]*GitHub — только через свои подключения[^\n]*приложения ChatGPT[^\n]*не обходи \(С139\)/);
+  assert.match(contact("assistant-main"), /общие правила[^\n]*rule-change[^\n]*\(С152\)/);
   assert.match(contact("assistant-main"), /code-to-owner[^\n]*только ему в личку[^\n]*\(С85\)/);
   assert.match(contact("assistant-main"), /Голосовое длиннее порога[^\n]*в том числе пересланное[^\n]*voice-breakdown[^\n]*\(С56\)/); // every conversation, also employees
   assert.match(contact("assistant-main"), /Не хватает права или настройки[^\n]*сам идёшь к владельцу с готовой просьбой[^\n]*точный путь, куда нажать[^\n]*сам проверь, что право появилось[^\n]*\(С77\)/); // ask the owner for a right yourself

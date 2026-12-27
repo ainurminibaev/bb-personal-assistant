@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -320,6 +321,32 @@ def check_idle(settings):
     return _row("idle", OK, "простаивающие сеансы закрываются за 10 мин")
 
 
+# A rule every agent must have (С61): its mark in the common rules, the skill with the details and that skill's section.
+COST_RULE = ("С61", "task-tracking", "## What a schedule costs")
+
+
+def check_cost_rule(bb, project_id):
+    """The rule about what a schedule costs, as this agent gets it: in the rules of its turns and in the installed skill."""
+    mark, skill, section = COST_RULE
+    missing = "агент не видит правило о расходе расписаний"
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump({"projectId": project_id}, f)
+            f.flush()
+            rules = bb("plugin", "rpc", "call", "personal-assistant", "turnRules", "--input-file", f.name) or {}
+        if mark not in rules.get("text", ""):
+            return _row("cost_rule", FAIL, f"{missing}: его нет в общих правилах", "обновить плагин personal-assistant до 0.4.63 или новее")
+        listed = bb("skill", "list", "--project", project_id)
+        listed = listed if isinstance(listed, list) else listed.get("skills", [])
+        ours = [one for one in listed if one.get("name") == skill and one.get("scope") == "plugin"]
+        if not any(section in json.dumps(bb("skill", "show", one["id"], "--project", project_id), ensure_ascii=False) for one in ours):
+            return _row("cost_rule", FAIL, f"{missing}: в навыке {skill} нет нужного раздела", "обновить плагин personal-assistant до 0.4.63 или новее")
+    except Exception as error:   # the other rows must be reported all the same
+        return _row("cost_rule", FAIL, f"правило о расходе расписаний проверить не удалось: {type(error).__name__}",
+                    "проверить, что плагин personal-assistant работает: bb plugin list")
+    return _row("cost_rule", OK, "правило о расходе расписаний агент видит")
+
+
 def _daily(cron):
     """Every day or at least every working day: «0 18 * * *», «30 9 * * 1-5»."""
     fields = str(cron or "").upper().split()
@@ -545,6 +572,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_resources(meminfo if meminfo is not None else Path("/proc/meminfo").read_text()),
         check_idle(bb("settings", "show")),
         daily_cases_row(bb, project.get("id"), status),
+        check_cost_rule(bb, project.get("id")),
         check_configured(listing),
         check_group_rights(run, rights),
         check_bot_privacy(rights),

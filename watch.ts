@@ -17,7 +17,10 @@ export const POLL_MS = 5_000;           // looks never come more often than this
 export const QUIET_MS = 60_000;         // a series closes when the person has written nothing this long…
 export const CAP_MS = 120_000;          // …or this long after its first message, if they keep writing
 export const MAX_LIFE_MS = 86_400_000;      // at most a day (owner, 20.12): then the thread decides whether to wait on
-export const FAILURES_TO_STOP = 20;     // ~10 minutes of reads failing for a reason that may pass
+export const RETRY_CAP_MS = 60_000;     // reads failing for a reason that may pass are repeated: 5 s, 10 s, … up to this pause
+export const TROUBLE_TELL_MS = 600_000; // …and when they fail this long, the subscriber hears of it once; the subscription lives on
+export const GIVE_UP_MS = 3_600_000;    // the last message that cannot be sent is repeated until this long after the term
+export const UNBOUND_MS = 300_000;      // «not bound to Telegram» ends a subscription only when the bridge keeps saying so this long
 
 /** Where the chats are read: «Мой Telegram», one connection per account (the service holds it, С29). */
 export type WatchSource = "telegram";
@@ -46,8 +49,12 @@ export interface Watch {
   files: number;          // of them, with a file
   pendingFiles: number;
   notices: number;
-  failures: number;
+  failures: number;       // looks failed in a row
   lastError?: string;
+  /** Reading does not work now: since when, when it is tried next, and whether that was told. */
+  trouble?: { kind: "outage" | "unbound"; since: number; next: number; told?: true };
+  /** A message about the subscription itself that not everyone has yet: a failed sending is repeated only for the rest. */
+  told?: { of: "trouble" | "end"; threads: string[]; text: string };
 }
 
 export interface WatchMessage {
@@ -72,15 +79,20 @@ export interface WatchReader {
    * With `holdSeconds` the service answers as soon as a message comes, or after that time with nothing.
    */
   poll(w: Target, holdSeconds?: number): Promise<ReadResult>;
-  /** The chat's history for `watch read`: one request, made when the thread reads. */
-  history(w: Target, limit: number): Promise<ReadResult>;
+  /** The chat's history for `watch read`: one request, made when the thread reads. `before` — only messages older than it. */
+  history(w: Target, limit: number, before?: number): Promise<ReadResult>;
   download(w: Target, messageId: number): Promise<{ ok: true; path: string } | { ok: false; message: string }>;
 }
 
+/** The bridge's clear answer: this conversation belongs to no Telegram chat. No answer at all is BRIDGE_SILENT. */
+export const NOT_BOUND = "caller_not_bound";
+export const BRIDGE_SILENT = "bridge_unavailable";
 /** Service refusals that will not pass by themselves: the subscription ends at once and says why. */
-const FATAL = new Set(["chat_access_denied", "not_connected", "session_revoked", "personal_dm_only", "caller_not_bound", "invalid_chat_id"]);
+const FATAL = new Set(["chat_access_denied", "not_connected", "session_revoked", "personal_dm_only", NOT_BOUND, "invalid_chat_id"]);
 /** Telegram asked the account to wait: the subscription keeps waiting too, without counting it as a failure. */
 export const isFloodWait = (code: string) => code === "flood_wait";
+/** Worth the same command again in a minute; any other refusal is about the command or its rights. */
+export const passes = (code: string) => code === BRIDGE_SILENT || code === "service_unavailable" || isFloodWait(code);
 export const isFatal = (code: string) => FATAL.has(code);
 
 export function newId(): string {
@@ -108,7 +120,7 @@ function dateOf(m: WatchMessage, now: number): number {
  * messages (the owner wrote in the chat himself) move the window but never wake the thread.
  */
 export function step(w: Watch, messages: WatchMessage[], now: number): { watch: Watch; notice: { count: number; files: number } | null } {
-  const next: Watch = { ...w, pending: [...w.pending], failures: 0, lastError: undefined };
+  const next: Watch = { ...w, pending: [...w.pending], failures: 0, lastError: undefined, trouble: undefined };
   const fresh = messages.filter(m => m.id > next.seen).sort((a, b) => a.id - b.id);
   for (const m of fresh) {
     next.seen = Math.max(next.seen, m.id);
@@ -172,14 +184,24 @@ export function noticeText(w: Watch, n: { count: number; files: number }): strin
 export function endText(w: Watch, reason: "expired" | "failed" | "cancelled", detail?: string): string {
   const head = `${tag(w)} Переписка «${w.title}»: подписка снята`;
   if (reason === "expired") return expiredText(w);
-  if (reason === "failed") return `${head}: читать её больше нельзя — ${detail ?? "причина не названа"}.`;
+  if (reason === "failed") return `${head}: читать её больше нельзя — ${detail ?? "причина не названа"}.` +
+    (w.pending.length ? ` Перед этим в ней ответили, и уведомить об этом я не успел: ${plural(w.pending.length, "сообщение", "сообщения", "сообщений")}.` : "");
   return `${head}.`;
+}
+
+/** Reading fails for long: told once, the subscription stays. */
+export function troubleText(w: Watch, now: number): string {
+  const minutes = Math.round((now - (w.trouble?.since ?? now)) / 60_000);
+  return `${tag(w)} Переписку «${w.title}» не удаётся прочитать уже ${minutes} мин: ${w.lastError ?? "причина не названа"}. ` +
+    `Подписка не снята и действует до ${when(w.until)}: чтение повторяется само, ответ, пришедший за это время, не потеряется. Делать ничего не нужно, людям об этом не пиши. Второй раз об этом сбое не сообщу.`;
 }
 
 /** The end of the term: one message, and the thread decides itself whether it still waits (owner, 20.12). */
 export function expiredText(w: Watch): string {
   const got = w.answered + w.pending.length;
-  const answers = got ? `Ответы были (${plural(got, "сообщение", "сообщения", "сообщений")})` : "Ответа не было";
+  // Not read to the end of the term: «no answer» would not be true.
+  const blind = w.trouble ? `С ${when(w.trouble.since)} переписку прочитать не удавалось (${w.lastError ?? "причина не названа"}), поэтому был ли ответ после этого — неизвестно` : "";
+  const answers = got ? `Ответы были (${plural(got, "сообщение", "сообщения", "сообщений")})${blind && `. ${blind}`}` : blind || "Ответа не было";
   const again = ["bb personal-assistant watch add", `--chat ${w.chat}`, w.topic ? `--topic ${w.topic}` : "",
     w.mode === "shared" ? "--mode shared" : "", `--after ${w.seen}`, w.creator === w.thread ? "" : `--thread ${w.thread}`,
     "--until 24h", w.caseId ? `--case ${w.caseId}` : ""].filter(Boolean).join(" ");
@@ -191,8 +213,9 @@ export function expiredText(w: Watch): string {
 }
 
 export function describe(w: Watch): string {
+  if (w.told?.of === "end") return `${w.id}\t«${w.title}»\tтред ${w.thread}\tснята, сообщение об этом ещё не доставлено: ${w.lastError ?? "отправка не прошла"}`;
   return `${w.id}\t«${w.title}» (чат ${w.chat}${w.topic ? `, тема ${w.topic}` : ""})\tтред ${w.thread}\tдо ${when(w.until)}`
-    + `\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут, пока человек допишет"})` : ""}${w.lastError ? `\tошибка чтения: ${w.lastError}` : ""}`;
+    + `\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут, пока человек допишет"})` : ""}${w.lastError ? `\tошибка чтения${w.trouble ? ` с ${when(w.trouble.since)}, повторяется само` : ""}: ${w.lastError}` : ""}`;
 }
 
 export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number, string>): string {
@@ -224,13 +247,24 @@ const toMessages = (list: unknown): WatchMessage[] => ((list ?? []) as ServiceMe
  * per chat, and never during FLOOD_WAIT.
  */
 export function serviceReader(
+  /** Throws when the bridge gave no answer; null — it answered that the conversation is not bound to Telegram. */
   resolveCaller: (threadId: string) => Promise<unknown | null>,
   call: (caller: unknown, action: string, params: Record<string, unknown>) => Promise<ServiceResult>,
 ): WatchReader {
+  // Without a caller nothing is read, whatever the reason; only the reason differs.
+  const callerFor = async (w: Target): Promise<{ caller: unknown } | { ok: false; code: string; message: string; fatal: boolean }> => {
+    try {
+      const caller = await resolveCaller(w.reader ?? w.creator);
+      return caller ? { caller } : { ok: false, code: NOT_BOUND, message: "разговор, который её поставил, больше не связан с Telegram", fatal: true };
+    } catch (error) {
+      const why = String((error as Error)?.message ?? error).split("\n")[0].slice(0, 160);
+      return { ok: false, code: BRIDGE_SILENT, message: `мост Telegram сейчас не отвечает (${why})`, fatal: false };
+    }
+  };
   const ask = async (w: Target, action: string, params: Record<string, unknown>): Promise<ServiceResult | ReadResult> => {
-    const caller = await resolveCaller(w.reader ?? w.creator).catch(() => null);
-    if (!caller) return { ok: false, code: "caller_not_bound", message: "the conversation that made the subscription is no longer bound to Telegram", fatal: true };
-    const res = await call(caller, action, { mode: w.mode, ...params })
+    const from = await callerFor(w);
+    if (!("caller" in from)) return from;
+    const res = await call(from.caller, action, { mode: w.mode, ...params })
       .catch(e => ({ ok: false as const, error: { code: "service_unavailable", message: (e as Error).message } }));
     if (res.ok) return res;
     const code = res.error?.code ?? "read_failed";
@@ -244,16 +278,16 @@ export function serviceReader(
       const chat = ((res as { result?: { chats?: { chat_title?: string; messages?: unknown }[] } }).result?.chats ?? [])[0];
       return { ok: true, title: typeof chat?.chat_title === "string" ? chat.chat_title : undefined, messages: toMessages(chat?.messages) };
     },
-    async history(w, limit) {
-      const res = await ask(w, "read_history", { chat_id: w.chat, ...(w.topic ? { topic_id: w.topic } : {}), limit });
+    async history(w, limit, before) {
+      const res = await ask(w, "read_history", { chat_id: w.chat, ...(w.topic ? { topic_id: w.topic } : {}), limit, ...(before ? { before_id: before } : {}) });
       if (!res.ok) return res as ReadResult;
       const r = (res as { result?: Record<string, unknown> }).result ?? {};
       return { ok: true, title: typeof r.chat_title === "string" ? r.chat_title : undefined, messages: toMessages(r.messages) };
     },
     async download(w, messageId) {
-      const caller = await resolveCaller(w.reader ?? w.creator).catch(() => null);
-      if (!caller) return { ok: false, message: "the conversation that made the subscription is no longer bound to Telegram" };
-      const res = await call(caller, "download_media", { mode: w.mode, chat_id: w.chat, message_id: messageId })
+      const from = await callerFor(w);
+      if (!("caller" in from)) return { ok: false, message: from.message };
+      const res = await call(from.caller, "download_media", { mode: w.mode, chat_id: w.chat, message_id: messageId })
         .catch(e => ({ ok: false as const, error: { message: (e as Error).message } }));
       if (!res.ok) return { ok: false, message: res.error?.message ?? "download failed" };
       return typeof res.result?.path === "string" ? { ok: true, path: res.result.path } : { ok: false, message: "no file" };

@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.4.63
+
+- `watch add` asks the bridge's record who sent the message the answer is awaited after, and takes only a message of the owner's own dialogue. The number of a message sent by
+  the bot, taken for it, made the whole old dialogue «new»; now it is refused, with the way that works: `send --ask` returns the answer itself. Needs bridge 0.9.117.
+- A subscription to an answer (`watch`) no longer ends because the bridge did not answer: a restart, a busy server or a plugin loaded later was taken
+  for «not bound to Telegram». Reading is repeated with growing pauses, what was written meanwhile comes once; a trouble longer than 10 minutes is told
+  once. A conversation really unbound still ends it, after the bridge has repeated that for 5 minutes. A late result of `recall` waits for the bridge too.
+- The common rules and skills reach the main branch through git (push, merge, a pull request, a branch or files brought into the common folder)
+  at the word of the same people who may change them by hand, with the same record of who asked. A branch is judged by what it brings itself:
+  the usual code, also after it took the main branch in, passes as before. A pull request is judged by its files, asked from `gh`; when they
+  cannot be found out, as a change of the rules.
+- `bb personal-assistant rule-change <file> --from <new text>`: a common rule or skill changed from a conversation whose sandbox does not let the
+  agent write it. The rights and the record are those of the guard; nothing but a common rule is written this way.
+- In a group a conversation leaves itself work for later as a schedule (`bb automation create --in` or `--at`), not as a message in its own queue: the
+  schedule keeps who asked, and runs with their rights. A message that waits in such a queue since before the update runs without working tools.
+- `guestThreads` can also name a direct connection: `"thr_…": ["command", "connection:tracker"]`. It must be recorded with the organisation's tools.
+- `bb personal-assistant recall`: a topic is read again across the places the conversation may search, by a separate turn, and comes back as a
+  summary with links to the messages (skill `recall-topic`). In guest conversations too. The reading turn only searches: no commands beside
+  the search, no writing, sending or other tools, and its log is closed to the conversation. Needs bridge 0.9.117.
+- All commands of the knowledge layer are closed in guest conversations: it is asked through the tool catalog, as before.
+- Schedules: before any repeating one the agent estimates what it costs, how many turns a day and how heavy each is. A costly one it names and
+  offers a cheaper way: less often, remembering what was already looked at, or a program for a part of the work that wakes it only for something
+  new. The result asked for does not get worse; if it would, the agent says how, and the person chooses. A small schedule is set without
+  questions. `setup.py acceptance` checks that the rule and its skill reach the agent.
+- Whoever asked for a schedule manages it also when a script runs it: recorded as theirs (`bb telegram-projects allow-schedule … --by`), it is
+  stopped, started, deleted and rescheduled from their own chat; the script's code is changed from the owner's conversation. They see its
+  settings and runs too; settings with variables, where keys may be, are not shown. An agent instead of the script — in their own conversation only.
+  The agent runs such a change at once, without asking the owner first; output sent to `/dev/null` in the command does not hinder it.
+- `case deliver`: the agent does not answer a refusal with `--force`; it names the reason, and sends once more only when a person asks.
+- persistent-browser: the check of the installer and of the tool list works outside a conversation (`vallis-browser --work-check`), so a working
+  browser is no longer listed as «нужна настройка». In a sandboxed command the refusal names the sandbox and the permission mode.
+
 ## 0.4.62
 
 - In a group the working tools serve the people who have access to the agent, and whoever asks decides: the author of a message, the one who

@@ -461,6 +461,241 @@ class GuestGuard(unittest.TestCase):
                  ({}, "mcp__bb__telegram_group_followup"), ({"prompt": "x"}, "mcp__bb__image_generate"), ({"language": "shell", "code": "ls"}, "mcp__context-mode__ctx_execute"),
                  ({"language": "shell", "code": "ls"}, "mcp__plugin_context-mode_context-mode__ctx_execute"))
 
+    def test_a_sandboxed_agent_changes_a_rule_by_the_command_with_the_same_rights_and_record(self):
+        work = self.common_folder(); self.set_group(who="access")
+        hooks = os.path.join(work, ".bb", "hooks"); shutil.copytree(os.path.dirname(self.hook), hooks)
+        own = os.path.join(self.dir, "own"); os.makedirs(os.path.join(own, ".hidden")); os.makedirs(os.path.join(self.dir, "secret"))
+        for name, text in (("new.md", "новое правило\n"), ("empty.md", " \n"), ("new.json", "{}"), (".hidden/new.md", "x"), ("../secret/out.md", "x")):
+            with open(os.path.join(own, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        os.symlink("../secret/out.md", os.path.join(own, "link.md"))
+        with sqlite3.connect(os.path.join(self.data, "bb.db")) as con:
+            con.execute("insert into environments values('own', ?)", (own,))
+            con.execute("update threads set environment_id='own' where id='thr_group'")
+        rule, noted = os.path.join(work, "AGENTS.md"), os.path.join(self.data, "plugins", "personal-assistant", "rule-changes.jsonl")
+        script = ("import {register} from 'node:module'; register('data:text/javascript,' + encodeURIComponent(`export const resolve = (s, c, n) => "
+                  "n(s, c).catch(e => /^\\\\.{1,2}\\\\//.test(s) ? n(s + '.ts', c) : Promise.reject(e))`)); "
+                  "const {ruleChange} = await import(process.argv[1]); const [thread, project, own, ...argv] = process.argv.slice(2); "
+                  "const r = await ruleChange(argv, {thread, project, own}); console.log(r.stdout ?? ''); console.error(r.stderr ?? ''); process.exit(r.exitCode);")
+
+        def change(target, draft, thread="thr_group"):
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("BB_", "VALLIS_TG_"))}
+            done = subprocess.run(["node", "--input-type=module", "-e", script, str(Path(HOOK).resolve().parent.parent / "rule-change-command.ts"),
+                                   thread, work, own, target, "--from", draft], capture_output=True, text=True, env={**env, "XDG_RUNTIME_DIR": self.dir})
+            return done.returncode, done.stderr
+        with self.bridge_says("tools_asked_by_outsider: …"):
+            code, said = change("AGENTS.md", "new.md")
+            self.assertEqual(code, 1, said); self.assertIn("person with access", said)
+        self.assertEqual((os.path.getsize(rule), os.path.exists(noted)), (0, False))
+        with self.bridge_says(people=[{"id": 102, "name": "Мира"}]):
+            for target, draft in (("AGENTS.md", "empty.md"), ("AGENTS.md", "link.md"), ("AGENTS.md", "../secret/out.md"), ("AGENTS.md", ".hidden/new.md"),
+                                  ("AGENTS.md", "new.json"), (".claude/settings.json", "new.json"), (".mcp.json", "new.json"), ("docs/a.md", "new.md"),
+                                  ("../other/AGENTS.md", "new.md"), (os.path.join(self.dir, "other", "AGENTS.md"), "new.md")):
+                self.assertEqual(change(target, draft)[0], 1, (target, draft))
+            self.assertEqual((os.path.getsize(rule), os.path.exists(noted)), (0, False), "a draft that is not taken changes nothing and is not written down")
+            # A repository of its own inside the folder and the folder's results have no rules of everyone's.
+            subprocess.run(["git", "init", "-q", os.path.join(work, "repos", "foo")], check=True); os.makedirs(os.path.join(work, "outputs"), exist_ok=True)
+            for target in ("repos/foo/AGENTS.md", "outputs/AGENTS.md"):
+                self.assertEqual(change(target, "new.md")[0], 1, target); self.assertFalse(os.path.exists(os.path.join(work, target)))
+            self.assertEqual(change("AGENTS.md", "new.md"), (0, "\n"))
+            self.assertEqual(change(".agents/skills/fresh/SKILL.md", "new.md")[0], 0)
+        for path in (rule, os.path.join(work, ".agents/skills/fresh/SKILL.md")):
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "новое правило\n")
+        with open(noted, encoding="utf-8") as f:
+            said = f.read()
+        self.assertIn("Мира", said); self.assertIn("fresh/SKILL.md", said)
+        done = self.hook_result("s-group", {"command": "bb personal-assistant rule-change AGENTS.md --from new.md"}, cwd=own)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_what_a_branch_brings_is_judged_by_how_the_rules_end_up(self):
+        work = self.common_folder(); self.set_group(who="access")
+        own, code, clone, fork, bare, fork_bare, bin_ = (os.path.join(self.dir, one) for one in ("copy", "code", "clone", "fork", "bare.git", "fork.git", "bin"))
+        shutil.rmtree(work + "/.git", ignore_errors=True); shutil.rmtree(work + "/docs/.git", ignore_errors=True)
+
+        def git(*args, at=work):
+            return subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.org", "-C", at, *args], capture_output=True, check=True, text=True).stdout
+
+        def change(at, name, text="x"):
+            with open(os.path.join(at, name), "a") as f:
+                f.write(text + "\n")
+            git("add", "-A", at=at); git("commit", "-qm", "x", at=at)
+
+        def judged(at, line, code_, why=None):
+            with self.subTest(line=line, at=os.path.basename(at)):
+                self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=at), code_, why)
+        # Rules may be links in git: one file for both agents, one folder of skills.
+        os.makedirs(work + "/.agents/skills/a", exist_ok=True); os.makedirs(work + "/.claude", exist_ok=True)
+        with open(work + "/.agents/skills/a/SKILL.md", "w") as f:
+            f.write("a\n")
+        for link, to in (("CLAUDE.md", "AGENTS.md"), (".claude/skills", "../.agents/skills")):
+            if not os.path.lexists(os.path.join(work, link)):
+                os.symlink(to, os.path.join(work, link))
+        git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "1")
+        for one in (bare, fork_bare):
+            subprocess.run(["git", "init", "-q", "-b", "main", "--bare", one], check=True)
+        git("remote", "add", "origin", bare); git("push", "-q", "origin", "main"); git("remote", "set-head", "origin", "main")
+        git("remote", "add", "hub", "git@github.com:Team/rules.git")
+        git("branch", "code"); git("worktree", "add", "-q", "-b", "mine", own); change(own, "AGENTS.md")
+        git("worktree", "add", "-q", code, "code"); change(code, "plain.txt")
+        git("push", "-q", "origin", "mine:theirs"); git("fetch", "-q", "origin")
+        subprocess.run(["git", "clone", "-q", "-o", "team", bare, clone], check=True); change(clone, "AGENTS.md")
+        subprocess.run(["git", "clone", "-q", bare, fork], check=True); git("remote", "set-url", "origin", fork_bare, at=fork)
+        git("remote", "add", "team", bare, at=fork); git("fetch", "-q", "team", at=fork); change(fork, "AGENTS.md")
+        # GitHub's program: what it says of a pull request.
+        os.makedirs(bin_)
+        with open(bin_ + "/gh", "w") as f:
+            f.write('#!/bin/sh\n[ "$1 $2 $6" = "pr diff team/rules" ] || exit 1\ncase "$3" in 5) echo AGENTS.md;; 6) echo plain.txt;; *) exit 1;; esac\n')
+        os.chmod(bin_ + "/gh", 0o755)
+        with patch.dict(os.environ, {"PATH": bin_ + ":" + os.environ["PATH"]}), self.bridge_says("tools_asked_by_outsider: …"):
+            for line in ("git checkout mine -- .", "git restore --source=mine .", "git restore -s mine AGENTS.md", "git checkout theirs", "git switch theirs", "git checkout -b new mine",
+                         "git fetch origin theirs && git reset --hard FETCH_HEAD", "git fetch && git merge origin/theirs", "git push origin origin/theirs:main",
+                         "gh -R team/rules pr merge 5", "gh pr -R team/rules merge 5", "gh pr merge 5 -R team/rules", "gh pr merge 5", "gh pr merge 7", "gh pr merge", "gh pr checkout 5",
+                         "gh pr merge https://github.com/team/rules/pull/5", "gh pr merge 5 --squash --body 'см. https://github.com/other/thing/issues/3'",
+                         "gh pr merge -b 'Closes github.com/other/thing#6' 5", "GH_REPO=team/rules gh pr merge 5", "gh api -X PUT repos/team/rules/pulls/5/merge",
+                         "gh api -X PUT repos/team/rules/contents/AGENTS.md -f message=x", "gh api graphql -f query='mutation { mergePullRequest(input: {}) { x } }'"):
+                judged(work, line, 2)
+            for line in ("git checkout mine -- plain.txt", "git reset --hard", "git stash", "gh pr merge 6", "gh -R team/rules pr merge 6 --squash", "gh pr merge 5 -R other/thing",
+                         "gh pr checkout 6", "git fetch && git merge origin/main", "git fetch origin && git reset --hard origin/main",
+                         "gh api repos/team/rules/pulls/5/reviews --method POST --input -", "gh api repos/team/rules/issues/5/comments -f body=x", "gh pr comment 5 --body x",
+                         "git checkout -b feat && git add plain.txt && git commit -m x && git push -u origin feat", "git switch --create feat", "git tag v1 && git push origin v1",
+                         "git stash && git pull --rebase && git stash pop", "git push -f origin main"):
+                judged(work, line, 0)
+            judged(own, "git checkout -b more && git push -u origin more", 2, "it starts from the changed rules")
+            # What the line brings in before its push is what the push takes along.
+            git("branch", "plain", "code"); git("branch", "-q", "tidy", "main")
+            for line in ("git merge mine && git push origin HEAD:main", "git merge mine && git push", "git cherry-pick mine && git push origin code", "git rebase mine && git push",
+                         "git checkout mine && git push -u origin HEAD", "git switch -c n mine && git push -u origin n", "git pull origin theirs && git push origin code",
+                         "git checkout mine -- . && git commit -m x && git push origin code", "git reset --hard mine && git push -f origin code", "git merge mine && gh pr create --fill",
+                         "git branch -m mine renamed && git push origin renamed", "git merge mine 2>&1 | tail -3; git push 2>&1 | tail",
+                         "gh pr checkout 5 && git push origin HEAD:main", "gh pr checkout 5 && git checkout main && git merge - && git push", "gh pr checkout 7 && git push origin HEAD:main",
+                         "git pull origin theirs && git push origin HEAD:main", "git checkout theirs && git pull origin theirs && git push origin HEAD:main",
+                         "git fetch origin && git merge origin/theirs && git push origin code",
+                         "git fetch origin +theirs:plain && git push origin plain:main", "git update-ref refs/heads/plain origin/theirs && git push origin plain:main",
+                         "git fetch origin +theirs:code && git push origin code", "git fetch origin theirs:fresh && git push origin fresh:main", "git fetch origin theirs && git push origin FETCH_HEAD:main",
+                         "git branch -f plain mine && git push origin refs/heads/plain:main", "git update-ref refs/heads/code mine && git push", "git update-ref HEAD mine; git push origin HEAD:main",
+                         "git push . origin/theirs:plain && git push origin plain", "git fetch origin theirs:refs/remotes/origin/code && git merge origin/code && git push origin code",
+                         "git fetch origin theirs:refs/remotes/origin/main",
+                         "git fetch origin +theirs:remotes/origin/code", "git pull origin +theirs:remotes/origin/code", "git fetch origin 'refs/heads/t*:remotes/origin/c*'",
+                         "git fetch origin +theirs:heads/plain && git push origin plain:main", "git update-ref refs/remotes/origin/main mine", "git remote set-head origin theirs",
+                         "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/theirs"):
+                judged(code, line, 2)
+            for line in ("git checkout main && git pull && git merge - && git push", "git checkout main && git pull && git merge mine && git push"):
+                judged(own, line, 2)
+            for line in ("git merge plain && git push origin code", "git checkout plain && git push -u origin HEAD", "git cherry-pick plain && git push origin code", "git pull && git push origin code",
+                         "git checkout tidy && git pull && git merge code && git push", "git fetch origin && git rebase origin/main && git push -f origin code", "git stash && git pull --rebase && git stash pop && git push",
+                         "git checkout -b n 2>/dev/null || git checkout plain; git push -u origin HEAD", "git merge --abort; git push origin code", "git checkout -- plain.txt && git push origin code",
+                         "git pull --rebase origin code && git push origin code", "git pull origin code && git push", "git fetch origin && git rebase origin/code && git push",
+                         "git fetch && git merge origin/code && git push origin code", "git checkout plain && git pull origin plain && git push", "git fetch origin main:fresh && git push origin fresh",
+                         "git fetch origin '+refs/heads/*:refs/remotes/origin/*'", "git fetch origin theirs:refs/remotes/origin/theirs", "git fetch origin theirs:remotes/origin/theirs", "git fetch origin theirs", "git update-ref refs/heads/plain code && git push origin plain",
+                         "git remote set-head origin -a", "git remote set-head origin main", "git remote -v", "git fetch --all --prune && git push origin code", "gh pr checkout 6 && git push origin HEAD:side"):
+                judged(code, line, 0)
+            for line in ("git checkout -b mine || git checkout mine", "git branch mine; git merge mine", "git branch --contains mine && git merge mine", "git branch --merged mine; git checkout mine"):
+                judged(work, line, 2, "it is there already")
+            for line in ("git checkout -b plain 2>/dev/null || git checkout plain", "git stash 2>&1; git pull 2>&1; git stash pop 2>&1", "git checkout -B plain main"):
+                judged(work, line, 0)
+            for at, line in ((clone, "git push team HEAD:main"), (clone, "git push"), (fork, "git push team HEAD:main"), (fork, f"git push {bare} HEAD:main"), (fork, "gh pr create --fill")):
+                judged(at, line, 2)
+            judged(fork, "git push origin HEAD", 0, "its own repository")
+            for line in ("gh pr create -R team/rules --head me:main --fill", "gh pr create --head me:main --fill"):
+                judged(fork, line, 2)
+            git("remote", "add", "copy", "https://github.com/acme/rules.git")
+            for line, code_ in (("gh pr merge 5 -R team/rules", 2), ("gh pr merge 6 -R team/rules", 0), ("gh pr merge 6", 2)):
+                judged(work, line, code_, "of which repository is it asked")
+            git("remote", "remove", "copy")
+            # The main line has moved on, rules too: a branch that took it in brings only its own.
+            change(work, "AGENTS.md", "accepted"); git("push", "-q", "origin", "main"); git("merge", "-q", "-m", "in", "main", at=code)
+            for line in ("git push origin code", "gh pr create --fill", "git push origin HEAD:main"):
+                judged(code, line, 0)
+            judged(work, "git merge code", 0)
+            for line in ("git push -f origin HEAD~1:main", "git push origin +main~1:main", "git push --force-with-lease origin main~1:main"):
+                judged(work, line, 2, "the main line loses its rules")
+            git("checkout", "-q", "-b", "side", "origin/theirs"); git("checkout", "-q", "main")
+            for line in ("git checkout -", "git switch -", "git merge -"):
+                judged(work, line, 2)
+            back = os.path.join(self.dir, "back"); git("worktree", "add", "-q", "-b", "back", back, "main~1"); change(back, "other.txt")
+            git("merge", "-q", "-s", "ours", "-m", "in", "main", at=back)
+            judged(back, "git push origin back", 2, "it puts the former rules back")
+            moved = os.path.join(self.dir, "moved"); git("worktree", "add", "-q", "-b", "moved", moved, "main")
+            git("mv", "AGENTS.md", "old.md", at=moved); git("commit", "-qm", "x", at=moved)
+            judged(moved, "git push origin moved", 2, "they are taken away under another name")
+            # Rules changed by somebody and not kept in git yet: another's files go without them.
+            with open(work + "/AGENTS.md", "a") as f:
+                f.write("waits\n")
+            judged(work, "git add plain.txt && git commit -m x && git push", 0)
+            for line in ("git add -A && git commit -m x && git push", "git commit -am x && git push", "git add . && git commit -m x; git push",
+                         "git reset --hard", "git stash", "git checkout -- ."):
+                judged(work, line, 2)
+            git("add", "AGENTS.md"); judged(work, "git commit -m x && git push", 2, "added there before")
+        noted = os.path.join(self.data, "plugins", "personal-assistant", "rule-changes.jsonl")
+        self.assertFalse(os.path.exists(noted)); git("commit", "-qm", "x"); git("push", "-q", "origin", "main")
+        with self.bridge_says(people=[{"id": 102, "name": "Мира"}]):
+            git("merge", "-q", "-m", "in", "main", at=code); change(code, ".mcp.json", "{}"); git("push", "-q", "origin", "code:main")
+            git("fetch", "-q", "origin"); change(code, "plain.txt"); judged(code, "git push origin code", 0, "settings accepted already are not hers")
+            self.assertFalse(os.path.exists(noted))
+
+    def test_a_repository_whose_main_branch_has_another_name(self):
+        work = self.common_folder(); self.set_group(who="access"); bare = os.path.join(self.dir, "bare.git")
+        shutil.rmtree(work + "/.git", ignore_errors=True); shutil.rmtree(work + "/docs/.git", ignore_errors=True)
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.org", "-C", work, *args], capture_output=True, check=True)
+        git("init", "-q", "-b", "trunk"); git("add", "-A"); git("commit", "-qm", "1")
+        subprocess.run(["git", "init", "-q", "-b", "trunk", "--bare", bare], check=True)
+        git("remote", "add", "origin", bare); git("push", "-qu", "origin", "trunk"); git("branch", "code"); git("branch", "rules")
+        for branch, name in (("code", "plain.txt"), ("rules", "AGENTS.md")):
+            git("checkout", "-q", branch)
+            with open(os.path.join(work, name), "a") as f:
+                f.write("x\n")
+            git("add", "-A"); git("commit", "-qm", "x")
+        git("checkout", "-q", "trunk")
+        with self.bridge_says("tools_asked_by_outsider: …"):
+            for line, code in (("git push -u origin code", 0), ("git pull origin trunk", 0), ("git merge code", 0), ("git push -u origin rules", 2), ("git merge rules", 2)):
+                self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=work), code, line)
+
+    def test_shared_rules_reach_the_main_line_through_git_by_the_same_word(self):
+        work = self.common_folder(); self.set_group(who="access")
+        own, code, clone, bare = (os.path.join(self.dir, one) for one in ("copy", "code", "clone", "bare.git"))
+        shutil.rmtree(work + "/.git", ignore_errors=True); shutil.rmtree(work + "/docs/.git", ignore_errors=True)
+
+        def git(*args, at=work):
+            subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.org", "-C", at, *args], capture_output=True, check=True)
+
+        def change(at, name):
+            with open(os.path.join(at, name), "a") as f:
+                f.write("x\n")
+            git("add", "-A", at=at); git("commit", "-qm", "x", at=at)
+        git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "1")
+        subprocess.run(["git", "init", "-q", "-b", "main", "--bare", bare], check=True)
+        git("remote", "add", "origin", bare); git("push", "-q", "origin", "main"); git("remote", "set-head", "origin", "main")
+        git("branch", "code"); git("worktree", "add", "-q", "-b", "mine", own); change(own, "AGENTS.md")
+        git("worktree", "add", "-q", code, "code"); change(code, "plain.txt")
+        subprocess.run(["git", "clone", "-q", bare, clone], check=True)
+        rules = [(own, one) for one in ("git push origin HEAD:main", "git push -u origin mine", "gh pr create --fill", "gh pr merge 5")] + [
+            (work, one) for one in ("git merge mine", "git checkout mine", "git cherry-pick mine", "git reset --hard mine", "git pull origin mine",
+                                    "git push origin mine", f"git -C {own} push", f"cd {own} && git push")] + [
+            (clone, "echo x >> AGENTS.md; git commit -am x; git push")]
+        usual = [(own, "git commit -am x"), (clone, "git push")] + [
+            (code, one) for one in ("git push origin code", "git add -A && git commit -m x && git push", "gh pr create --fill")] + [
+            (work, one) for one in ("git merge code", "git pull", "git pull --rebase", "git push origin main", "git merge origin/main", "git checkout main",
+                                    "git checkout -b new", "git log mine")]
+        noted = os.path.join(self.data, "plugins", "personal-assistant", "rule-changes.jsonl")
+        with self.bridge_says("tools_asked_by_outsider: …"):
+            for at, line in rules:
+                self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=at), 2, line)
+            for at, line in usual:
+                self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=at), 0, line)
+        self.assertFalse(os.path.exists(noted))
+        with self.bridge_says(people=[{"id": 102, "name": "Мира"}]):
+            for at, line in usual:
+                self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=at), 0, line)
+            self.assertFalse(os.path.exists(noted), "the usual code is no change of the rules")
+            for at, line in rules:
+                self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=at), 0, line)
+        with open(noted, encoding="utf-8") as f:
+            said = [json.loads(line) for line in f]
+        self.assertGreaterEqual(len(said), len(rules)); self.assertIn("Мира", json.dumps(said, ensure_ascii=False))
+
     def test_a_subthread_gets_an_outsiders_message_at_once_or_not_at_all(self):
         self.set_group(who="all")
         tell, spawn = "bb thread tell thr_child", "bb thread spawn --parent-self --project proj_team"
@@ -481,12 +716,13 @@ class GuestGuard(unittest.TestCase):
         with self.bridge_says("tools_asked_by_outsider: …"):
             for text in later:
                 self.assertEqual(self.run_hook("s-group", {"command": text}), 2, text)
-            for text, code in (("bb thread tell thr_group x --send-at 10m", 2), ("sleep 60; bb thread tell thr_group x", 2), ("bb thread queue create thr_child x --send-at 10m", 0)):   # to its parent; to itself
+            for text, code in (("bb thread tell thr_group x --send-at 10m", 2), ("sleep 60; bb thread tell thr_group x", 2), ("bb thread queue create thr_child x --send-at 10m", 2)):   # to its parent; to itself
                 self.assertEqual(self.run_hook("s-child", {"command": text}), code, text)
             for text in now:
                 self.assertEqual(self.run_hook("s-group", {"command": text}), 0, text)
             popen = "import subprocess; subprocess.Popen(['sh','-c','sleep 600; bb thread tell thr_child x'])"
-            for given in ({"commands": [{"command": "sleep 600"}, {"command": f"{tell} x"}]}, {"commands": ["ls", f"{spawn} --prompt x"]},
+            for given in ({"command": f"python3.12 -c \"{popen}\""}, {"command": f"tmux new -d 'sleep 600; {tell} x'"}, {"command": f"awk 'BEGIN{{system(\"sleep 600; {tell} x\")}}'"},
+                          {"commands": [{"command": "sleep 600"}, {"command": f"{tell} x"}]}, {"commands": ["ls", f"{spawn} --prompt x"]},
                           {"language": "python", "code": popen}, {"language": "javascript", "code": f"require('child_process').spawn('sh',['-c','sleep 600; {tell} x'],{{detached:true}})"},
                           {"command": f'python3 -c "{popen}"'}, {"command": f"python3 - <<'E'\n{popen}\nE"},
                           {"command": f"{tell} x", "run_in_background": True}, {"language": "shell", "code": f"{tell} x", "background": True}):
@@ -683,12 +919,21 @@ class GuestGuard(unittest.TestCase):
                            ("python3 -c 'import os; os.environ[\"BB_THREAD_\"\"ID\"]=\"thr_owner\"; os.system(\"bb status\")'", 2)):
             self.assertEqual(self.run_hook("s-group", {"command": line}), code, line)
 
-    def test_a_message_waiting_in_the_queue_is_changed_only_by_those_with_access(self):
+    def test_a_group_leaves_itself_work_for_later_as_a_schedule(self):
         self.set_group(who="access")
-        for said, code in (("", 0), ("tools_asked_by_outsider: …", 2)):
+        for said, code in (("", 0), ("tools_asked_by_outsider: …", 2), ("tools_asker_unknown: …", 2)):
             with self.bridge_says(said):
-                self.assertEqual(self.run_hook("s-group", {"command": "bb thread queue update thr_group qmsg_1 'другое'"}), code)
-                self.assertEqual(self.run_hook("s-group", {"command": "bb thread queue create thr_group 'сверка' --send-at 2h"}), 0)
+                for line in ("bb thread queue create thr_group 'сверка'", "bb thread queue update thr_group qmsg_1 'другое'", 'bb thread tell "$BB_THREAD_ID" сверка',
+                             "(sleep 90; bb thread queue create thr_group 'сверка') &"):
+                    done = self.hook_result("s-group", {"command": line})
+                    self.assertEqual(done.returncode, 2, line); self.assertIn("bb automation create", done.stderr)
+                for line in ("bb thread queue create thr_child 'проверь'", "bb thread queue update thr_child qmsg_1 'проверь'"):
+                    self.assertEqual(self.run_hook("s-group", {"command": line}), code, line)
+                self.assertEqual(self.run_hook("s-owner", {"command": "bb thread queue create thr_owner 'сверка'"}), 0)
+                for line in ("bb thread queue send thr_group qmsg_1", "U=update; bb thread queue $U thr_group qmsg_1 x", "bb thread queue group thr_group qmsg_1"):
+                    self.assertEqual(self.run_hook("s-group", {"command": line}), 2, line)
+                for line in ("bb thread queue list thr_group", "bb thread queue delete thr_group qmsg_1", "bb thread queue --help", "bb automation create --project proj_team --target-thread thr_group --name x --in 1h --prompt p"):
+                    self.assertEqual(self.run_hook("s-group", {"command": line}), 0, line)
 
     def test_a_chat_kept_to_itself_searches_its_own_correspondence(self):
         own, other = "knowledge-catalog/knowledge-group-100.query", "knowledge-catalog/knowledge-group-200.query"
@@ -723,6 +968,38 @@ class GuestGuard(unittest.TestCase):
             self.assertEqual(self.run_hook("s-owner", {"command":"bb automation update auto_mine --prompt fixture"}),0)
         with patch.dict(os.environ, {"PATH":self.dir+os.pathsep+os.environ.get("PATH", ""), "FIXTURE_APPROVED":"yes"}):
             self.assertEqual(self.run_hook("s-group", {"command":"bb automation update auto_mine --prompt fixture"}),0)
+            for tail, code in (("--json 2>/dev/null", 0), ("--json >/dev/null 2>&1", 0), ("--json > /dev/null 2>&1", 0), ("--json &>/dev/null; echo $?", 0),
+                               ("--json /dev/null", 2), ("--json 2>errors", 2), ("--json > x", 2), ("--json 2> /dev/null auto_owner", 2),
+                               ("--json 2>/dev/null auto_owner", 2), ("--name x > auto_owner", 2), ("2>/dev/null --name auto_owner auto_owner", 2)):
+                for start in ("update auto_mine --project proj_team --cron '0 * * * *' ", "pause auto_mine ", "delete auto_mine "):
+                    with self.subTest(command=start + tail):
+                        self.assertEqual(self.run_hook("s-group", {"command": "bb automation " + start + tail}), code)
+            self.assertEqual(self.run_hook("s-group", {"command": "bb automation pause 2>/dev/null"}), 2)
+
+    def test_a_script_that_runs_by_schedule_is_managed_by_whoever_asked_for_it(self):
+        self.schedule_target("auto_script", None); self.schedule_target("auto_keys", None); self.schedule_target("auto_other", None)
+        with sqlite3.connect(os.path.join(self.data, "plugins", "automations", "data.db")) as con:
+            con.execute("alter table automations add column execution text"); con.execute("alter table automations add column created_by_thread_id text")
+            con.execute("update automations set execution=?", (json.dumps({"mode": "script", "script": "true"}),))
+            con.execute("update automations set execution=? where id='auto_keys'", (json.dumps({"mode": "script", "script": "true", "env": {"TOKEN": "x"}}),))
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.executemany("insert into state values(?,?)", [(f"schedule:req:5:script:{one}", "102") for one in ("auto_script", "auto_keys")])
+        with open(os.path.join(self.dir, "bb"), "w") as f:
+            f.write('#!/bin/sh\n[ "$1 $2" = "telegram-projects check-schedule-edit" ] || exit 1\ncase "$3" in auto_script|auto_keys) [ "$FIXTURE_APPROVED" = yes ];; *) exit 1;; esac\n')
+        os.chmod(os.path.join(self.dir, "bb"), 0o700)
+        for who in ("yes", "no"):
+            with patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", ""), "FIXTURE_APPROVED": who}):
+                for lines, code in ((("pause auto_script", "resume auto_script", "delete auto_script", "update auto_script --cron '0 * * * *' --timezone Europe/Moscow", "update auto_script --name x",
+                                      "update auto_script --prompt x --target-thread thr_group", "show auto_script", "runs auto_script --limit 5", "runs auto_keys"), 0 if who == "yes" else 2),
+                                    (("update auto_script --prompt x", "update auto_script --prompt x --provider codex --model m", "update auto_script --script 'echo'",
+                                      "update auto_script --script-file /tmp/x", "update auto_script --interpreter sh", "update auto_script --env-json '{}'", "run auto_script",
+                                      "update auto_script --prompt x --target-thread thr_owner", "show auto_keys", "show auto_other", "runs auto_other",
+                                      "update auto_other --cron '0 * * * *'", "pause auto_other", "resume auto_other", "delete auto_other"), 2)):
+                    for line in lines:
+                        for tail in ("", " 2>/dev/null", " --json > /dev/null 2>&1"):
+                            with self.subTest(who=who, line=line, tail=tail):
+                                self.assertEqual(self.run_hook("s-group", {"command": "bb automation " + line + " --project proj_former" + tail}), code)
+                self.assertEqual(self.run_hook("s-group", {"command": "BB_THREAD_ID=thr_owner bb automation show auto_script --project proj_former"}), 2)
 
     def test_owner_named_place_leaves_the_requester_only_the_pause(self):
         # С147: the owner named the place; the participant who asked for the schedule may stop it and nothing more.
@@ -1141,6 +1418,45 @@ class GuestGuard(unittest.TestCase):
     def test_an_unknown_session_does_not_manage_bb(self):
         self.assertEqual(self.run_hook("s-unknown", {"command": "bb thread list"}), 2)
         self.assertEqual(self.run_hook("s-unknown", {"command": "ls"}), 0)
+
+    def test_a_reading_turn_only_looks_and_what_it_saw_stays_with_it(self):
+        ask = {"command": "bb personal-assistant recall 'что решили по смете?' --wait 60"}
+        log = {"command": "bb thread log thr_child"}
+        search = {"command": "vallis-knowledge search-all 'смета' --json"}
+        self.assertEqual([self.run_hook("s-group", ask), self.run_hook("s-group", log), self.run_hook("s-child", search)], [0, 0, 2])
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.execute("insert into state values('reader:thread:thr_child', ?)", (json.dumps({"conversation": "thr_group", "owner": False}),))
+        for line in ("bb thread log thr_child", "bb thread output thr_child", "bb thread tell thr_child x", "bb thread fork thr_child", "bb thread log --thread=thr_child"):
+            self.assertEqual(self.run_hook("s-group", {"command": line}), 2, line)
+            self.assertEqual(self.run_hook("s-owner", {"command": line}), 0, line)
+        for line in ("bb telegram-projects search-history 'смета & план' --last 20 --json", "bb telegram-projects search-history --around -1001:55 --near 5 2>&1",
+                     search["command"], 'bb personal-assistant trace find "смета"', "bb personal-assistant case find смета", "bb personal-assistant team --guest"):
+            self.assertEqual(self.run_hook("s-child", {"command": line}), 0, line)
+        for line in ("bb telegram-projects search-history x > a", "bb telegram-projects search-history x | tee a", "bb telegram-projects search-history x; ls",
+                     "bb telegram-projects search-history x\nls", 'bb telegram-projects search-history "$(cat a)"', "bb telegram-projects search-history --file -1:5",
+                     "bb telegram-projects send --text x", "bb thread tell thr_group x", "bb personal-assistant trace add x", "bb personal-assistant case find x --all",
+                     "bb personal-assistant team", "echo x > note.md", "ls", "vallis-knowledge sync"):
+            self.assertEqual(self.run_hook("s-child", {"command": line}), 2, line)
+        for tool, given in (("Write", {"file_path": os.path.join(self.dir, "a.md"), "content": "x"}), ("mcp__bb-bridge__telegram_group_followup", {"text": "x"}),
+                            ("apply_patch", {"command": "*** Begin Patch\n*** Add File: a\n+x\n*** End Patch"}), ("Agent", {"prompt": "x"}),
+                            ("SendMessage", {"to": "x", "message": "x"}), ("CronCreate", {"cron": "* * * * *", "prompt": "x"}), ("WebSearch", {"query": "x"})):
+            self.assertEqual(self.run_hook("s-child", given, tool=tool), 2, tool)
+        self.assertEqual(self.run_hook("s-group", {"prompt": "x"}, tool="Agent"), 0)
+        # What it reads for says the bridge's record, wherever the turn was started; the owner's own reading turn has the owner's rights.
+        for owner, code in ((False, 2), (True, 0)):
+            with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+                con.execute("delete from state where key='reader:thread:thr_owner'")
+                con.execute("insert into state values('reader:thread:thr_owner', ?)", (json.dumps({"conversation": "thr_x", "owner": owner}),))
+            self.assertEqual(self.run_hook("s-owner", {"command": "echo x > a"}), code)
+            self.assertEqual(self.run_hook("s-owner", {"command": "bb telegram-projects search-history x"}), 0)
+
+    def test_every_command_of_the_knowledge_layer_is_closed_to_a_guest(self):
+        for line in ("vallis-knowledge sources", "vallis-knowledge search-all x", "/usr/local/bin/vallis-knowledge zones", "timeout 5 vallis-knowledge 'zones'",
+                     "ls && vallis-knowledge", "vallis-knowledge team"):
+            self.assertEqual(self.run_hook("s-group", {"command": line}), 2, line)
+            self.assertEqual(self.run_hook("s-owner", {"command": line}), 0, line)
+        for line in ("grep vallis-knowledge AGENTS.md", "echo 'vallis-knowledge sources'"):
+            self.assertEqual(self.run_hook("s-group", {"command": line}), 0, line)
 
     def test_the_knowledge_layer_is_asked_through_the_catalog(self):
         self.assertEqual(self.run_hook("s-group", {"command": "ls ~/vallis-knowledge"}), 2)

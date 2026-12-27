@@ -77,6 +77,22 @@ class Checks(unittest.TestCase):
             raise RuntimeError("automations are off")
         self.assertIn("проверить не удалось", a.daily_cases_row(broken, "p", status)["text"])
 
+    def test_the_rule_about_what_a_schedule_costs_reaches_the_agent(self):
+        root = Path(a.__file__).parent
+        skill = (root / ".bb/skills/task-tracking/SKILL.md").read_text()
+        rules = (root / "server.ts").read_text()
+
+        def bb_of(text, body, scope="plugin"):
+            def bb(*args):
+                if args[:3] == ("plugin", "rpc", "call"):
+                    self.assertEqual(json.loads(Path(args[args.index("--input-file") + 1]).read_text()), {"projectId": "p"})
+                    return {"text": text}
+                return [{"id": "s1", "name": "task-tracking", "scope": scope}] if args[1] == "list" else {"content": body}
+            return bb
+        self.assertEqual(a.check_cost_rule(bb_of(rules, skill), "p")["state"], a.OK)
+        for bb in (bb_of("", skill), bb_of(rules, "old"), bb_of(rules, skill, "user"), lambda *args: None):
+            self.assertEqual(a.check_cost_rule(bb, "p")["state"], a.FAIL)
+
     def test_resources_idle_configured(self):
         self.assertEqual(a.check_resources(MEM_OK)["state"], a.OK)
         self.assertEqual(a.check_resources(MEM_OK.replace("SwapTotal: 8000000", "SwapTotal: 0"))["state"], a.FAIL)

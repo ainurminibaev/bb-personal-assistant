@@ -24,7 +24,8 @@ CLI = runpy.run_path(str(LAUNCHER))
 G = CLI["client"].__globals__
 
 
-REAL = {name: G[name] for name in ("conversation", "owner_turn")}
+REAL = {name: G[name] for name in ("conversation", "owner_turn", "own_processes")}
+G["own_processes"] = lambda proc="/proc": False   # the tests themselves may run in a sandbox
 
 
 class Home:
@@ -334,6 +335,22 @@ class PersistentBrowserTest(unittest.TestCase):
             for args in (["status"], ["open", "https://a.example/"], ["fill", "3", "--secret", "A", "--site", "a.example", "--bind"], ["mail"], ["close"]):
                 with self.subTest(args=args), self.assertRaisesRegex(CLI["Fail"], "no conversation is seen"):
                     CLI["client"](args)
+
+    def test_the_work_check_needs_no_conversation(self):
+        asked = []
+        with Home(), patch.dict(G, {"conversation": REAL["conversation"], "agent_env": lambda: None,
+                                    "call": lambda req, start=True: asked.append(req) or {}}):
+            self.assertEqual(CLI["client"](["--work-check"]), 0)
+        self.assertEqual([(r["op"], r["tab"], r["url"]) for r in asked], [("open", "status-check", "https://example.com")])
+
+    def test_in_a_sandbox_the_refusal_names_it(self):
+        with tempfile.TemporaryDirectory() as proc:
+            os.mkdir(f"{proc}/1")
+            for name, own in (("systemd", False), ("init", False), ("bwrap", True)):
+                Path(f"{proc}/1/comm").write_text(name + "\n")
+                self.assertEqual(REAL["own_processes"](proc), own)
+        with patch.dict(G, {"agent_env": lambda: None, "own_processes": lambda: True}), self.assertRaisesRegex(CLI["Fail"], "sandbox"):
+            REAL["conversation"]()
 
     def test_what_only_the_owner_may(self):
         def nothing(*a, **k):

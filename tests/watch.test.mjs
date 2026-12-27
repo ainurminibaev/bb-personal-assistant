@@ -12,7 +12,8 @@ import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, formatRead, serviceReader, ste
 const CHAT = -1001234, OTHER_CHAT = -1009999;
 const T0 = Date.parse("2026-12-19T10:00:00Z");
 
-function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { isOwner: false } }, title = "Пётр", canHold = true } = {}) {
+function world({ log = [], callers = { "owner-chat": { isOwner: true }, "person-chat": { isOwner: false } }, title = "Пётр", canHold = true, bridge = null } = {}) {
+  const refuses = new Set(), reads = [];
   const clock = { now: T0 };
   const chats = new Map([[CHAT, []], [OTHER_CHAT, []]]);
   const denied = new Set([OTHER_CHAT]);
@@ -53,17 +54,24 @@ function world({ callers = { "owner-chat": { isOwner: true }, "person-chat": { i
     kv: { get: async k => kv.get(k), set: async (k, v) => { kv.set(k, structuredClone(v)); } },
     alive: async id => !archived.has(id),
     ancestors: async id => parents[id] ?? [],
-    send: async (threadId, text) => { sent.push({ threadId, text }); },
-    reader,
+    send: async (threadId, text) => { if (refuses.has(threadId)) throw new Error("HTTP 503"); sent.push({ threadId, text }); },
+    // As the plugin puts them together: the bridge is asked first, and without its caller nothing is read.
+    reader: bridge ? serviceReader(async id => bridge.of(id), async (caller, action, params) => {
+      reads.push(action);
+      const chat = params.chats?.[0] ?? { chat_id: params.chat_id, after: 0 };
+      const r = action === "download_media" ? { ok: true, path: "/downloads/1.pdf" } : await reader.poll({ id: "service", chat: chat.chat_id, seen: chat.after });
+      return r.ok ? { ok: true, result: { chat_title: title, chats: [{ chat_title: title, messages: r.messages }], messages: r.messages } } : { ok: false, error: r };
+    }) : reader,
     ownerThread: () => "owner-chat",
-    callerOf: async id => callers[id] ?? null,
+    callerOf: async id => bridge ? bridge.of(id) : callers[id] ?? null,
+    log: text => { log.push(text); },
     now: () => clock.now,
     sleep: async ms => { slept.push(ms); },
   });
   const slept = [];
   const at = async seconds => { clock.now = T0 + seconds * 1000; await api.tick(); };
   const release = () => { for (const answer of [...held]) answer(); };
-  return { api, clock, chats, denied, sent, archived, say, at, polls, readers, holds, slept, held, release, failNext: r => { failOnce = r; } };
+  return { log, refuses, reads, api, clock, chats, denied, sent, archived, say, at, polls, readers, holds, slept, held, release, failNext: r => { failOnce = r; } };
 }
 
 const idOf = res => res.stdout.split("\n")[0];
@@ -270,8 +278,161 @@ test("an archived thread drops its subscription silently; a closed chat ends it 
   await w.api.run(["add", "--chat", String(CHAT), "--thread", "project-thread", "--until", "1d"], { threadId: "owner-chat" });
   w.failNext({ ok: false, code: "chat_access_denied", message: "Access to this chat is not enabled.", fatal: true });
   await w.at(60);
+  assert.deepEqual(w.sent.map(s => s.threadId), ["project-thread", "owner-chat"], "the subscriber and the one who subscribed it");
+  for (const s of w.sent) assert.match(s.text, /читать её больше нельзя — Access to this chat is not enabled/);
+  await w.at(90);
+  assert.equal(w.sent.length, 2, "once");
+});
+
+/** The bridge as the plugin sees it: answers whose conversation it is, answers «nobody's», or gives no answer at all. */
+const bridgeOf = () => ({ state: "up", asked: 0, of(id) {
+  this.asked++;
+  if (this.state === "silent") throw new Error("BB request timed out after 75 seconds.");
+  if (this.state === "loading") throw new Error('plugin "telegram-projects" is not running');
+  return this.state === "unbound" ? null : { isOwner: id === "owner-chat", threadId: id };
+} });
+const subscribe = async (w, until = "24h", thread = "project-thread") =>
+  idOf(await w.api.run(["add", "--chat", String(CHAT), "--thread", thread, "--until", until], { threadId: "owner-chat" }));
+const alive = async w => (await w.api.run(["list", "--all"], { threadId: "owner-chat" })).stdout !== "Подписок нет.";
+
+test("the bridge gives no answer (busy, restarting, not loaded yet): the subscription lives, the message written meanwhile comes once", async () => {
+  for (const state of ["silent", "loading"]) {
+    const bridge = bridgeOf(), w = world({ bridge });
+    const id = await subscribe(w);
+    bridge.state = state;
+    const before = w.reads.length;
+    for (let s = 5; s <= 400; s += 5) { if (s === 100) w.say(5); await w.at(s); }
+    assert.equal(w.reads.length, before, "no caller — nothing is read");
+    assert.ok(bridge.asked < 20, `asked with growing pauses: ${bridge.asked}`);
+    assert.deepEqual(w.sent, [], "a short trouble is not told");
+    assert.match((await w.api.run(["list", "--all"], { threadId: "owner-chat" })).stdout, /ошибка чтения с .*повторяется само.*мост Telegram сейчас не отвечает/);
+    assert.match((await w.api.run(["read", id], { threadId: "project-thread" })).stderr, /мост Telegram сейчас не отвечает/);
+    const add = await w.api.run(["add", "--chat", String(CHAT), "--until", "1h"], { threadId: "owner-chat" });
+    assert.match(add.stderr, /не отвечает.*Повтори ту же команду/);
+    bridge.state = "up";
+    for (let s = 405; s <= 700; s += 5) await w.at(s);
+    assert.equal(w.sent.length, 1, state);
+    assert.match(w.sent[0].text, /Ответили в переписке «Пётр»: 1 сообщение/);
+    assert.ok(await alive(w));
+    // Why it stopped and that it goes on is in the log.
+    assert.match(w.log.join("\n"), /bridge_unavailable.*(timed out|not running)[\s\S]*reads again after \d+ s/);
+  }
+});
+
+test("a restart: what was saved before it goes on when this plugin is up before the bridge", async () => {
+  const bridge = bridgeOf(), w = world({ bridge });
+  await subscribe(w);
+  bridge.state = "loading";
+  w.say(5, { at: T0 + 1000 });
+  await w.at(1);
+  bridge.state = "up";
+  for (let s = 5; s <= 130; s += 5) await w.at(s);
   assert.equal(w.sent.length, 1);
-  assert.match(w.sent[0].text, /читать её больше нельзя — Access to this chat is not enabled/);
+  assert.ok(await alive(w));
+});
+
+test("a long trouble is told once to the subscriber and to the one who subscribed it, and removes nothing; the next one is told again", async () => {
+  const bridge = bridgeOf(), w = world({ bridge });
+  await subscribe(w);
+  bridge.state = "silent";
+  for (let s = 5; s <= 3 * 3600; s += 15) await w.at(s);
+  assert.deepEqual(w.sent.map(s => s.threadId), ["project-thread", "owner-chat"]);
+  for (const s of w.sent) assert.match(s.text, /не удаётся прочитать уже 1\d мин: мост Telegram сейчас не отвечает .*Подписка не снята.*Делать ничего не нужно, людям об этом не пиши/);
+  assert.match(w.sent[1].text, /Подписан тред project-thread.*в чат не пересказывай/);
+  assert.ok(await alive(w));
+  bridge.state = "up"; w.say(6, { at: T0 + 3 * 3600_000 });
+  for (let s = 3 * 3600 + 5; s <= 3 * 3600 + 200; s += 5) await w.at(s);
+  assert.equal(w.sent.length, 3, "and the answer comes");
+  bridge.state = "silent";
+  for (let s = 3 * 3600 + 205; s <= 4 * 3600; s += 15) await w.at(s);
+  assert.equal(w.sent.length, 5);
+});
+
+test("a conversation really unbound from Telegram: removed after the bridge has repeated it, both are told why; one such answer removes nothing", async () => {
+  const bridge = bridgeOf(), w = world({ bridge });
+  await subscribe(w);
+  bridge.state = "unbound";
+  for (let s = 5; s <= 200; s += 5) await w.at(s);
+  assert.ok(await alive(w), "not at once");
+  bridge.state = "silent"; for (let s = 205; s <= 280; s += 5) await w.at(s);
+  bridge.state = "unbound"; for (let s = 285; s <= 540; s += 5) await w.at(s);
+  assert.ok(await alive(w), "silence between the answers confirms nothing");
+  const before = w.reads.length;
+  for (let s = 545; s <= 800; s += 5) await w.at(s);
+  assert.equal(await alive(w), false);
+  assert.equal(w.reads.length, before);
+  assert.deepEqual(w.sent.map(s => s.threadId), ["project-thread", "owner-chat"]);
+  for (const s of w.sent) assert.match(s.text, /подписка снята.*больше не связан с Telegram/);
+  const add = await w.api.run(["add", "--chat", String(CHAT), "--until", "1h"], { threadId: "owner-chat" });
+  assert.match(add.stderr, /не связан с Telegram/);
+});
+
+test("the end is told even when the sending fails at first: nobody is told twice, the subscription is not lost silently", async () => {
+  const bridge = bridgeOf(), w = world({ bridge });
+  await subscribe(w, "1h");
+  w.refuses.add("owner-chat"); bridge.state = "unbound";
+  for (let s = 5; s <= 600; s += 5) await w.at(s);
+  assert.deepEqual(w.sent.map(s => s.threadId), ["project-thread"]);
+  w.refuses.clear(); bridge.state = "up";   // said to be over: it does not come back to life
+  const before = w.reads.length;
+  for (let s = 605; s <= 700; s += 5) await w.at(s);
+  assert.equal(w.reads.length, before);
+  assert.deepEqual(w.sent.map(s => s.threadId), ["project-thread", "owner-chat"]);
+  assert.equal(await alive(w), false);
+});
+
+test("unbound after an answer was seen but not announced: the last message says so; one that can never be sent is not kept for good", async () => {
+  const bridge = bridgeOf(), w = world({ bridge });
+  await subscribe(w, "1h");
+  w.say(5, { at: T0 + 1000 }); w.say(6, { at: T0 + 1500 }); await w.at(2);
+  bridge.state = "unbound"; w.refuses.add("owner-chat");
+  for (let s = 5; s <= 700; s += 5) await w.at(s);
+  assert.equal(w.sent.length, 1);
+  assert.match(w.sent[0].text, /подписка снята.*уведомить об этом я не успел: 2 сообщения/);
+  assert.match((await w.api.run(["list", "--all"], { threadId: "owner-chat" })).stdout, /снята, сообщение об этом ещё не доставлено/);
+  await w.at(3700); assert.ok(await alive(w));
+  await w.at(7201); assert.equal(await alive(w), false);
+  assert.match(w.log.join("\n"), /dropped, its last message could not be sent/);
+});
+
+test("«repeat in a minute» is said only of what passes by itself", async () => {
+  for (const [code, again] of [["bridge_unavailable", true], ["service_unavailable", true], ["flood_wait", true], ["access_denied", false], ["chat_not_found", false]]) {
+    const w = world();
+    w.failNext({ ok: false, code, message: "нет", fatal: false });
+    const got = await w.api.run(["add", "--chat", String(CHAT), "--until", "1h"], { threadId: "owner-chat" });
+    assert.equal(got.exitCode, 1);
+    assert.equal(/через минуту/.test(got.stderr), again, `${code}: ${got.stderr}`);
+  }
+});
+
+test("the term ends while the bridge is silent: the words are true — whether there was an answer is not known", async () => {
+  const bridge = bridgeOf(), w = world({ bridge });
+  await subscribe(w, "1h");
+  for (let s = 5; s <= 3400; s += 60) await w.at(s);
+  bridge.state = "silent"; w.say(9, { at: T0 + 3500_000 });
+  w.refuses.add("project-thread");
+  for (let s = 3405; s <= 3620; s += 5) await w.at(s);
+  assert.deepEqual(w.sent, []);
+  w.refuses.clear();
+  await w.at(3625); await w.at(3700);
+  assert.equal(w.sent.length, 1);
+  assert.match(w.sent[0].text, /закончилась по сроку\. С 2026-12-19 10:5\d UTC переписку прочитать не удавалось \(мост Telegram.*был ли ответ после этого — неизвестно/);
+  assert.doesNotMatch(w.sent[0].text, /Ответа не было/);
+  assert.match(w.sent[0].text, /--after 0 /, "subscribing again starts from what was seen");
+});
+
+test("a series read before the trouble is still announced in time, and the waiting does not spin", async () => {
+  const bridge = bridgeOf(), w = world({ bridge });
+  await subscribe(w);
+  w.say(5, { at: T0 + 1000 }); await w.at(2);
+  bridge.state = "silent";
+  await w.at(5); await w.at(62);
+  assert.equal(w.sent.length, 1);
+  w.refuses.add("project-thread"); bridge.state = "up";
+  const u = world({ bridge }); await subscribe(u);
+  u.say(5, { at: T0 + 1000 }); u.refuses.add("project-thread"); await u.at(120);
+  await u.api.wait();
+  assert.ok(u.slept.some(ms => ms >= POLL_MS), "a notice that could not be sent is repeated after a pause");
 });
 
 test("step: quiet window and cap; nothing while a notice is unread", () => {
@@ -308,10 +469,12 @@ test("the plugin: the skill and the line for every thread; a look goes to the se
   await new Promise(r => server.listen(socketPath, r));
   process.env.VALLIS_TG_SOCKET = socketPath;
   const { default: plugin } = await import("../dist/server.js?watch");
-  let command, contributed, configure, service;
+  let command, contributed, configure, service, down = false;
+  const lines = [];
   const sent = [];
   const kv = new Map();
   await plugin({
+    log: { info: text => { lines.push(text); }, warn() {}, error() {}, debug() {} },
     settings: { define: () => ({ get: async () => ({ projectId: "proj", threadId: "owner-chat" }), onChange() {} }) },
     agents: { configure: c => { configure = c; }, registerTool() {}, contributeInstructions: p => { contributed = p; } },
     storage: { database: () => ({ exec() {}, prepare: () => ({ all: () => [], get() {}, run() {} }) }),
@@ -326,6 +489,7 @@ test("the plugin: the skill and the line for every thread; a look goes to the se
       plugins: { getSettings: async () => ({ values: { installKind: "assistant" } }),
         callRpc: async ({ pluginId, method, input, outputSchema }) => {
           if (pluginId === "telegram-projects" && method === "status") return outputSchema.parse({ chatBindings: [{ topicId: 0, threadId: "owner-chat" }] });
+          if (down) throw Error('plugin "telegram-projects" is not running');
           if (pluginId === "telegram-projects" && method === "resolveThreadCaller")
             return input.threadId === "owner-chat" ? { threadId: "owner-chat", rootThreadId: "owner-chat", chatKind: "owner", chatId: 70,
               topicId: 0, telegramUserId: 70, isOwner: true, isAdmin: true, hasBotAccess: true } : null;
@@ -363,6 +527,17 @@ test("the plugin: the skill and the line for every thread; a look goes to the se
     assert.deepEqual(look?.params.chats, [{ chat_id: CHAT, after: 7 }]);
     assert.equal(look.caller.threadId, "owner-chat", "read with the creator's rights");
     assert.ok(calls.some(c => c.params.wait_seconds === HOLD_SECONDS), "between passes the look is held by the service");
+    // The bridge does not answer the plugin: the subscription stays, nothing is read, the reason is in the log.
+    down = true;
+    const before = calls.length, again = new AbortController(), second = service.start(again.signal);
+    for (let i = 0; i < 50 && !lines.some(l => /bridge_unavailable/.test(l)); i++) await new Promise(r => setTimeout(r, 20));
+    again.abort();
+    await second;
+    assert.match(lines.join("\n"), /bridge_unavailable: .*is not running/);
+    assert.equal(calls.length, before);
+    assert.equal(sent.length, 1);
+    assert.match((await command.run(["watch", "list"], { threadId: "owner-chat", projectId: "proj" })).stdout, /повторяется само/);
+    assert.match((await command.run(["watch", "add", "--chat", String(CHAT), "--until", "1d"], { threadId: "owner-chat", projectId: "proj" })).stderr, /не отвечает/);
   } finally {
     server.close();
     delete process.env.VALLIS_TG_SOCKET;
@@ -407,4 +582,94 @@ test("С148: watch read shows the selected quote, signed as the original message
   assert.match(text, /№102 .* Пётр: Нет\n№103/, "no quote — the line is as before");
   assert.match(text, /№103 .*\n  \[ответ на выделенный фрагмент сообщения из другого чата; .*«Смета готова\?»\]/);
   assert.doesNotMatch(text, /№5\b/, "a number of another chat is not offered as one of this chat");
+});
+
+// ----- the number of the bot's own message is nothing in the owner's dialogue with the same person -----
+const PERSON = 5550001;
+
+function dialogueWorld({ rows, down = false, denied = false, sentByBot } = {}) {
+  const at = (id, own, text) => ({ id, date: "2026-12-01T09:00:00+00:00", sender_name: own ? "Владелец" : "Пётр", text, own });
+  const dialogue = rows ?? Array.from({ length: 300 }, (_, i) => at(8_000_100 + i, i % 2 === 0, `старое ${i}`));
+  const clock = { now: T0 }, sent = [], kv = new Map();
+  const reader = serviceReader(async id => ({ id }), async (_caller, action, params) => {
+    if (denied) return { ok: false, error: { code: "chat_access_denied", message: "Access to this chat is not enabled." } };
+    if (action === "watch_poll") return { ok: true, result: { chats: [{ chat_title: "Пётр", messages: dialogue.filter(m => m.id > params.chats[0].after) }] } };
+    if (down) return { ok: false, error: { code: "flood_wait", message: "wait" } };
+    return { ok: true, result: { chat_title: "Пётр", messages: dialogue.filter(m => !params.before_id || m.id < params.before_id).slice(-params.limit) } };
+  });
+  const api = watches({
+    kv: { get: async k => kv.get(k), set: async (k, v) => { kv.set(k, structuredClone(v)); } },
+    alive: async () => true, ancestors: async () => [], send: async (threadId, text) => { sent.push(text); }, reader, sentByBot,
+    ownerThread: () => "owner-chat", callerOf: async () => ({ isOwner: true, chatKind: "owner" }), now: () => clock.now, sleep: async () => {},
+  });
+  const ctx = { threadId: "owner-chat" };
+  return { sent, dialogue, at, run: (...a) => api.run(a, ctx),
+    add: (...a) => api.run(["add", "--chat", String(PERSON), "--until", "24h", ...a], ctx),
+    pass: async seconds => { clock.now = T0 + seconds * 1000; await api.tick(); } };
+}
+
+test("a number the bot's send returned is refused with the way that works; the old dialogue is never «new»", async () => {
+  const w = dialogueWorld();
+  for (const id of ["41", "8999999"]) {
+    const res = await w.add("--after", id);
+    assert.equal(res.exitCode, 1, id);
+    assert.match(res.stderr, /подписка не поставлена/);
+    assert.match(res.stderr, /--ask/);
+    assert.match(res.stderr, /[Чч]еловека о переписках не спрашивай/);
+  }
+  await w.pass(5); await w.pass(200);
+  assert.deepEqual(w.sent, []);
+  assert.equal((await w.run("list")).stdout, "Подписок нет.");
+});
+
+test("a message of this dialogue bounds the answer: only what came after it, also far back or deleted since", async () => {
+  const w = dialogueWorld();
+  w.dialogue.push(w.at(8_100_000, true, "вопрос"));
+  const res = await w.add("--after", "8100000");
+  assert.equal(res.exitCode, 0, res.stderr);
+  assert.match(res.stdout, /личная переписка владельца, не чат бота/);
+  await w.pass(5); await w.pass(200);
+  assert.deepEqual(w.sent, []);
+  w.dialogue.push(w.at(8_100_005, false, "ответ"));
+  await w.pass(300); await w.pass(365);
+  assert.equal(w.sent.length, 1);
+  const read = (await w.run("read", idOf(res))).stdout;
+  assert.match(read, /№8100005 .*ответ/);
+  assert.doesNotMatch(read, /старое/);
+  assert.equal((await w.add("--after", "8000101")).exitCode, 0, "older than the last 200");
+  assert.equal((await w.add("--after", "8099990")).exitCode, 0, "deleted since");
+  assert.match((await w.add()).stdout, /№8100005/, "without a number — from the last message now, as before");
+  assert.equal((await dialogueWorld({ rows: [] }).add("--after", "0")).exitCode, 0);
+  assert.equal((await w.add("--after", "0")).exitCode, 1, "an old dialogue is not «new» from its start");
+});
+
+test("where the question was asked is the bridge's record, also for a number inside the owner's dialogue", async () => {
+  const records = { 8_000_150: { sent: true, until: T0 + 3_600_000 }, 8_000_151: { sent: true },
+    8_000_153: { sent: true, late: true }, 8_000_154: { sent: true, elsewhere: true } };
+  const w = dialogueWorld({ sentByBot: async (_thread, _chat, message) => records[message] ?? { sent: false } });
+  const returns = await w.add("--after", "8000150");
+  assert.equal(returns.exitCode, 1);
+  assert.match(returns.stderr, /Подписка не нужна.*придёт сюда сам.*2026-12-19 11:00 UTC/);
+  const plain = await w.add("--after", "8000151");
+  assert.match(plain.stderr, /сообщение №8000151 отправил бот/);
+  assert.match(plain.stderr, /--ask --until 24h/);
+  const late = (await w.add("--after", "8000153")).stderr;
+  assert.match(late, /придёт сюда сам.*Срок ожидания уже прошёл/);
+  assert.doesNotMatch(late, /Не ответит до/);
+  const other = (await w.add("--after", "8000154")).stderr;
+  assert.match(other, /из другого разговора, ответ придёт туда, а не сюда/);
+  assert.doesNotMatch(other, /придёт сюда сам/);
+  for (const said of [returns.stderr, plain.stderr, late, other]) assert.match(said, /подпишись без `--after`/, "the way out when the numbers coincide");
+  assert.equal((await w.run("list")).stdout, "Подписок нет.");
+  assert.equal((await w.add("--after", "8000152")).exitCode, 0, "the owner's own message is subscribed to as before");
+  // The bridge did not answer: only a message that is there exactly.
+  const silent = dialogueWorld({ sentByBot: async () => { throw Error("no bridge"); } });
+  silent.dialogue.push(silent.at(8_100_000, true, "вопрос"));
+  assert.equal((await silent.add("--after", "8100000")).exitCode, 0);
+  assert.equal((await silent.add("--after", "8099990")).exitCode, 1);
+});
+
+test("the check that could not be made is a refusal to repeat, a closed chat is told as before", async () => {
+  assert.match((await dialogueWorld({ down: true }).add("--after", "41")).stderr, /Повтори команду через минуту/);
+  assert.match((await dialogueWorld({ denied: true }).add("--after", "41")).stderr, /Читать этот чат нельзя/);
 });
