@@ -22,6 +22,9 @@ function organization() {
   return clone;
 }
 
+// Guest settings are looked up in the installation's data folder: an own empty one, not that of the BB the tests run beside.
+process.env.BB_DATA_DIR = mkdtempSync(join(tmpdir(), "bb-data-"));
+
 async function load() {
   const clone = organization();
   const kv = new Map();
@@ -29,6 +32,7 @@ async function load() {
   const sent = [], automations = [], notices = [], minute = [];
   const owner = { thread: "owner-dm" };
   await plugin({
+    log: { info() {}, warn() {}, error() {} },
     settings: { define: () => ({ get: async () => ({}), onChange() {} }) },
     agents: { configure() {}, registerTool() {}, contributeInstructions() {} },
     storage: { database: () => ({ exec() {}, prepare: () => ({ all: () => [], get() {}, run() {} }) }),
@@ -56,8 +60,14 @@ async function load() {
   });
   await new Promise(r => setTimeout(r, 20));
   const run = (threadId, ...argv) => command.run(argv, { threadId, projectId: "proj" });
-  const dispatch = (threadId, parentThreadId = null, originPluginId = null) =>
-    hook({ thread: { id: threadId }, parentThreadId, originPluginId, project: { id: "proj" } });
+  // As BB does it: on a busy machine the look at the folder's settings may take longer than its 1.2 s, the message is asked about again.
+  const dispatch = async (threadId, parentThreadId = null, originPluginId = null) => {
+    for (let i = 0; ; i++) {
+      const said = await hook({ thread: { id: threadId }, parentThreadId, originPluginId, project: { id: "proj" } });
+      if (i === 5 || said?.reason !== "Проверяются настройки папки разговора.") return said;
+      await new Promise(r => setTimeout(r, said.sendAt - Date.now()));
+    }
+  };
   return { run, dispatch, kv, owner, sent, automations, notices, minute };
 }
 

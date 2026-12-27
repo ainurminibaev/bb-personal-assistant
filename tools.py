@@ -558,6 +558,12 @@ def _service_state(name, tool, level, account):
     return _row(name, tool, level, "installed", f"service of the server: {found[0]}")
 
 
+def _at_least(current, wanted):
+    """The version that stands is the wanted one or newer (numbers only; anything else is not)."""
+    parts = [re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(v or "").strip()) for v in (current, wanted)]
+    return all(parts) and tuple(map(int, parts[0].groups())) >= tuple(map(int, parts[1].groups()))
+
+
 def _npm_state(name, tool, level, account):
     binary = account.which(name if tool.get("package") is None else tool["package"])
     if not binary:
@@ -1094,7 +1100,7 @@ def install_tool(name, tool, account, plugins, bb, cache, source=None, admins=()
         package = f"{tool['package']}@{tool['version']}"
         binary = account.which(tool["package"])
         current = account.run(binary, "--version").stdout.strip() if binary else ""
-        if current != str(tool["version"]):
+        if not _at_least(current, tool["version"]):   # the update executor may have brought a newer one from the channel
             npm = shutil.which("npm")
             if not npm:
                 return "npm is not found next to node"

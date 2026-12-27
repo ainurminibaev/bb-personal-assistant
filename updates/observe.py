@@ -9,6 +9,7 @@ one more report for the server. Reports wait in a local queue and go to the orga
     /etc/vallis/updates/<name>.json        one installation profile (written by the installer)
     /var/lib/vallis-updates/               state: seen generation, cached releases, outbox, last reports
 """
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -22,7 +23,7 @@ import time
 from pathlib import Path
 
 from . import channel as ch
-from . import components
+from . import components, installation_lock
 
 FORMAT = 1
 CONFIG_DIR = Path("/etc/vallis/updates")
@@ -31,7 +32,7 @@ MODES = ("off", "observe", "ask", "auto")
 ROLES = ("assistant", "employee", "agents", "stand")
 VERSION = re.compile(r"\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?")
 PROFILE_FIELDS = {"format", "id", "name", "organization", "role", "kind", "ring", "timezone", "window", "mode", "account",
-                  "workspace", "dataDir", "runtimeDir", "bbCommand", "bbEnv", "backupStamp", "mailboxKeyFile", "local"}
+                  "workspace", "dataDir", "runtimeDir", "bbCommand", "bbEnv", "backupStamp", "mailboxKeyFile", "local", "alert"}
 # Row states against the release of the ring (update-architecture §6.2) and readiness codes (§6.3): closed lists.
 ROW_STATES = ("match", "behind", "ahead", "diverged", "absent", "unpinned", "not-in-release", "unknown", "excluded")
 READY_CODES = ("channel-unreachable", "channel-signature", "channel-schema", "channel-generation", "channel-expired",
@@ -722,6 +723,7 @@ def _pass(server, state_dir, config_dir, now, send, registry):
             codes.append("low-memory")
         report["ready"]["codes"] = sorted(set(codes), key=READY_CODES.index)
         report["ready"]["ok"] = not report["ready"]["codes"]
+        _context_mode(profile, report, rings[profile["ring"]], now, state, state_dir, server.get("busyLocks") or [])
         enqueue(state_dir, report)
         reports.append(report)
     srv = server_report(server, registry, now, server_local)
@@ -740,6 +742,88 @@ def _pass(server, state_dir, config_dir, now, send, registry):
     if send:
         flush(state_dir, send, now)
     return reports
+
+
+@contextlib.contextmanager
+def _installer_waits(paths, uid):
+    """The lock `setup.py` of this installation takes and the server's busyLocks, held by us while something is being changed.
+    Yields whether we have them all; a lock that cannot be opened is one we do not have."""
+    with contextlib.ExitStack() as taken:
+        try:
+            taken.enter_context(installation_lock.hold(uid))
+            for path in paths:
+                handle = open(path, "a")
+                taken.callback(handle.close)
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ours = True
+        except (OSError, installation_lock.Busy):
+            ours = False
+        yield ours
+
+
+def _context_mode(profile, report, ring_state, now, state, state_dir, busy=()):
+    """The line the executor also watches closely and, in the mode `auto`, updates itself (updates/apply.py)."""
+    from . import apply
+    row = next((r for r in report["components"] if r["id"] == apply.NAME), None)
+    if row is None:
+        return
+    runner = Runner(profile)
+    release = ring_state[1]
+    wanted = ((release or {}).get("components", {}).get(apply.NAME) or {})
+    own = state.setdefault("context-mode", {}).setdefault(profile["id"], {})
+
+    def send(text):
+        command = profile.get("alert")
+        return bool(command) and runner.run(*command, f"{profile['name']}: {text}").returncode == 0
+    changes = profile["mode"] == "auto" or journal_of(profile, state_dir).read()
+    with _installer_waits(busy, runner.uid) if changes else contextlib.nullcontext(True) as ours:
+        if not ours:   # an installation has just begun: this line is left to the next pass
+            report["attempt"] = {"component": apply.NAME, "outcome": "deferred", "note": "an installation is going on"}
+            return
+        seen, attempt = apply.step(apply.Installation(profile, runner), row, wanted, report["ready"]["ok"], now, own,
+                                   journal_of(profile, state_dir), send)
+    row["watch"] = seen
+    report["attempt"] = attempt
+    _save_json(state_dir / "state.json", state)   # a version that failed is not tried again, even after a break
+
+
+def journal_of(profile, state_dir):
+    from . import apply
+    return apply.Journal(Path(state_dir) / f"context-mode-{profile['id']}.json")
+
+
+def recover(config_dir=CONFIG_DIR, wait=300):
+    """What a break left half-done is brought to a whole state: after the pass (ExecStopPost) and after the start of the
+    server. Without a journal does nothing. The lock of the pass is waited for; BB is waited for up to five minutes."""
+    from . import apply
+    server = json.loads((Path(config_dir) / "server.json").read_text(encoding="utf-8"))
+    state_dir = Path(server.get("state", STATE_DIR))
+    left = [p for p in profiles(config_dir)[0] if (journal_of(p, state_dir).read() or {}).get("phase", "watching") != "watching"]
+    if not left:
+        return {}
+    done = {}
+    with open(state_dir / "lock", "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        state = _load_json(state_dir / "state.json", {})
+        until = time.monotonic() + wait
+        for profile in left:
+            own = state.setdefault("context-mode", {}).setdefault(profile["id"], {})
+            while True:
+                try:
+                    runner = Runner(profile)
+                    with _installer_waits(server.get("busyLocks") or [], runner.uid) as ours:
+                        if not ours:
+                            raise RuntimeError("an installation is going on")
+                        done[profile["name"]] = apply.recover(apply.Installation(profile, runner),
+                                                              journal_of(profile, state_dir), own)
+                    break
+                except Exception as error:   # the others are still brought to order
+                    if time.monotonic() > until:
+                        done[profile["name"]] = f"not yet: {error}"
+                        break
+                    time.sleep(5)
+        _save_json(state_dir / "state.json", state)
+    return done
 
 
 def settings_check(profile):

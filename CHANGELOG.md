@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.4.64
+
+Needs bridge 0.9.119 — install it first. With an older one a turn begun by a schedule's failure has no rights, and a turn carried on after the limit is not delivered.
+
+- An agent answers for the programs it put on a schedule (С162). BB writes a failed run into its journal and tells nobody; now a minute's look without a
+  model turn sends the thread that made the schedule one message per cause: after BB's two quick repeats, a reminder in an hour, then once a day, and one line
+  when it works again. At most three messages about one schedule a day and three an hour in all. The error line is cleaned, what looks like a key is masked, and
+  only the conversation that made the schedule gets it; with that conversation gone the message goes to the one that answers in the same chat and topic, then to
+  the owner. The model's limit is used up: nothing is sent, after half an hour the person hears a line no model wrote. The daily check of cases names a schedule
+  whose last run failed. Setting `ownRuns` (on). The rights of such a turn need bridge 0.9.119; with an older one it has no working tools.
+- «The run succeeded» is no longer taken for «the work is done» (С162). A case keeps what its program must bring and where it is seen (`case open|set --expect`).
+  Runs that had work are counted without a model turn, and `case check --all` names them with the expected result, so the agent opens the results themselves.
+- One daily check for an installation, set by the installer (`setup.py daily-cases`) as a program, `case check --daily`: it wakes the owner's conversation only when a case
+  needs a step or a program had work; on another day there is no turn. An agent's schedule that did it with a turn every day is named by the installation's check, to be paused.
+- The first line of the updates summary names counts as counts: «совпадают с выпуском: 1», not «на выпуске 1», which read as the number of a release.
+- Skill task-tracking: a new program is a file from the start, and «Is the result there». «A program that failed»; the installation's check makes sure that the agent sees the rule.
+- A run moves its own one-off schedule within the limit a person recorded (С143, bridge 0.9.119): the skill and the rules name the two commands, `update --at` and
+  `resume` — BB switches a one-off schedule off when it starts — and ask for consent before going past the term. The check of cases names a cron for one day of the
+  year, which comes again in a year, and a one-off schedule left switched off with its time ahead.
+- What the model's limit broke goes on when it opens (С158): a person's message, begun work, a subthread, a schedule. BB's own Provider retry keeps the repeats; for an
+  employee the installer takes its six-hour limit off (`setup.py limit-wait`, `maximumWait` = No limit; only with bridge 0.9.119, an older one would not deliver the answer; `limit-wait --off` before the bridge goes back) and the installation's check names the bridge first. The plugin lets the repeats
+  go one by one, people before schedules, also when the account was changed before the reset; stops when the limit closes again; at night (21:00–09:00) answers only the owner
+  and who wrote within the last hour; takes off a schedule's repeat that lost its meaning, with a line in the case. The carried-on turn first looks at what has gone out and
+  what is written. A schedule's run whose repeat another turn dropped is told to its conversation once, so that the result still comes. Setting `limitReturn` (on); it acts only with «No limit», so an assistant's BB works as before.
+- The update executor can update one line by itself, context-mode, where the profile of the installation says `"mode": "auto"` (off by default):
+  only to the version and the exact files of the signed release, when no turn runs, with new turns held meanwhile, a snapshot, a check, and the
+  previous version back with its records if anything is wrong. A restart in the middle ends with one whole version. See `docs/updates.md`.
+- The report shows the hooks of context-mode, their last record and turns that go on without records; `--alert` of the profile names the command
+  that tells the owner, once per reason.
+- A repeated run of the installer no longer returns a newer context-mode to the version of the list, nor the mode of the executor to `observe`.
+- `setup.py` takes a lock of its account while it changes an installation (`/run/lock/vallis-installation-<uid>.lock`): the executor waits for it, and it
+  for the executor. The commands that only look do not take it.
+- In a group of another messenger the agent may read what was said there before it was called: `bb telegram-projects earlier` (bridge 0.9.118),
+  that chat only.
+- Programs that schedules run, and the files named as programs beside them, are changed only when everyone who asked in the turn has access to the
+  agent; other files are open as before.
+- When a program of a schedule fails, the conversation it belongs to may look after that schedule itself: read its runs, pause it, resume it, run it
+  again, and mend the file the schedule names, with the file editing tool. The new text is held to the rules of the conversation, the previous version
+  is kept (`program-versions` and `program-changes.jsonl` in the plugin's data). Its modules and other programs are changed by the owner's
+  conversation. The command, the term and the addressee stay as they are. Needs bridge 0.9.119.
+- Whoever set a schedule and has access to the agent may also run it now, in a turn where nobody else asked: the same right as pausing and resuming it.
+  The result comes the usual way, to the schedule's own place.
+- A run of a schedule may move that schedule itself to another time, when the person who set it allowed that until a date: `bb automation update <its id>
+  --project … --at <time with its offset>`, nothing else in the command, then `bb automation resume` by a separate call. The bridge is asked about that very time; a refusal says what to do. Needs bridge 0.9.119.
+- An update of a working installation neither opens nor closes access: the installer approves the organization's people only for a new employee, before its
+  private chat is bound; later it names in one line whom organization.yml describes without access and who has access without being described. Acceptance shows
+  that as the owner's decision, and no longer asks for rights in groups the bot has left or that became a supergroup.
+
 ## 0.4.63
 
 - `watch add` asks the bridge's record who sent the message the answer is awaited after, and takes only a message of the owner's own dialogue. The number of a message sent by

@@ -52,7 +52,7 @@ class Everyday(unittest.TestCase):
 
     def test_where_the_output_goes_is_no_argument(self):
         for line in ("bb personal-assistant tools --guest >/dev/null", "bb personal-assistant tools --guest 2>/dev/null | grep -i google;",
-                     "bb personal-assistant tools --guest >/dev/null\nls", "bb personal-assistant team --guest >/dev/null; date"):
+                     "bb personal-assistant tools --guest >/dev/null\nls", "bb personal-assistant team --guest >/dev/null; date", "bb personal-assistant tools --guest > /dev/null 2>&1"):
             self.yes(line)
 
     def test_a_list_of_schedules_is_the_list_of_its_own(self):

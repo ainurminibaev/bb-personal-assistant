@@ -15,7 +15,7 @@ VANISHED_HOURS = 1
 GROUP_LIMIT = 10
 # Installation states in the order the summary lists them, with words and who acts (§6.3).
 STATES = {
-    "on-release": ("на выпуске", ""),
+    "on-release": ("совпадают с выпуском", ""),
     "waits": ("ждут своей доли", "никто"),
     "deferred": ("отложено", "сама; затем администратор"),
     "differs": ("отличаются от выпуска", "координатор"),
@@ -36,6 +36,8 @@ REASONS = {
 ROW_WORDS = {"behind": "отстаёт", "ahead": "опережает", "diverged": "расходится", "absent": "нет на установке",
              "unknown": "не прочитано", "match": "совпадает", "unpinned": "не закреплено",
              "not-in-release": "не в выпуске", "excluded": "не для этой установки"}
+HOOK_WORDS = {"trusted": "приняты", "waiting": "ждут разрешения", "altered": "подправлены", "off": "выключены человеком", "absent": "не стоят",
+              "unknown": "не прочитаны"}
 DIFFERENT = ("behind", "ahead", "diverged", "absent")
 
 
@@ -56,9 +58,14 @@ def state_of(install, reports, now):
     if age > NO_REPORT_HOURS * 3600:
         return "no-report", f"{_hours(age)} без отчёта"
     attempt = report.get("attempt") or {}
+    alerts = [a for r in report.get("components", []) for a in (r.get("watch") or {}).get("alerts") or []]
+    if alerts:
+        return ("failed" if attempt.get("outcome") == "failed" else "not-ready"), "; ".join(alerts)
     if attempt.get("outcome") in ("failed", "manual", "deferred", "paused", "waits"):
         state = attempt["outcome"]
-        return state, REASONS.get(attempt.get("code"), attempt.get("code") or "")
+        return state, REASONS.get(attempt.get("code"), attempt.get("code") or attempt.get("note") or "")
+    if attempt.get("outcome") == "unseen":
+        return "not-ready", f"{attempt.get('component')}: {attempt.get('note')}"
     codes = (report.get("ready") or {}).get("codes") or []
     if codes:
         return "not-ready", ", ".join(REASONS.get(c, c) for c in codes)
@@ -144,18 +151,18 @@ def line(data):
     counts = data["counts"]
     total = data["total"]
     on = counts.get("on-release", 0)
-    parts = [f"{STATES[s][0]} {counts[s]}" for s in STATES if s != "on-release" and counts.get(s)]
+    parts = [f"{STATES[s][0]}: {counts[s]}" for s in STATES if s != "on-release" and counts.get(s)]
     rings = ", ".join(f"{ring}: выпуск {info['release'] if info['release'] is not None else '—'}"
                       for ring, info in data["rings"].items())
-    head = f"Обновления: {total} {word_installations(total)}, на выпуске {on}"
+    head = f"Обновления: {total} {word_installations(total)}, {STATES['on-release'][0]}: {on}"   # a count, not the number of a release
     tail = []
     if parts:
         tail.append("; ".join(parts))
     if data["outside"]:
-        tail.append(f"вне списка {len(data['outside'])}")
+        tail.append(f"вне списка: {len(data['outside'])}")
     servers = [s for s in data["servers"] if s["issues"] or s["outside"] or s["stale"]]
     if servers:
-        tail.append(f"серверы с расхождениями {len(servers)}")
+        tail.append(f"серверы с расхождениями: {len(servers)}")
     return head + (" — " + "; ".join(tail) if tail else " — всё сходится") + (f" ({rings})" if rings else "")
 
 
@@ -198,6 +205,17 @@ def text(data, limit=GROUP_LIMIT):
     return "\n".join(out)
 
 
+def _watched(watch, at):
+    """The hooks of a watched line and how long ago they last wrote."""
+    if not watch or "hooks" not in watch:
+        return ""
+    record = watch.get("record")
+    ago = f"{max(0, int((at or 0) - record / 1000) // 60)} мин назад" if record else "ни разу"
+    return f"; хуки {HOOK_WORDS.get(watch['hooks'], watch['hooks'])}, запись {ago}" + (", ходы идут без записей" if watch.get("silent") else "") \
+        + (f", ждут разрешения чужие: {', '.join(watch['others'])}" if watch.get("others") else "") \
+        + "".join(f", {version} не встал: {why}" for version, why in (watch.get("failed") or {}).items())
+
+
 def detail(report, server=False):
     """Level 3: one installation (or server): every component, what stands, what the release says."""
     title = report.get("server") if server else f"{report.get('organization')} / {report.get('name')}"
@@ -211,7 +229,7 @@ def detail(report, server=False):
     for row in rows:
         mark = "" if row["state"] in ("match", "unpinned", "not-in-release", "excluded") else "  ←"
         out.append(f"  {row['id']:<{width}}  {str(row.get('fact') or '—'):<22} {str(row.get('release') or '—'):<22} "
-                   f"{ROW_WORDS.get(row['state'], row['state'])}{mark}")
+                   f"{ROW_WORDS.get(row['state'], row['state'])}{mark}{_watched(row.get('watch'), report.get('at'))}")
     for found in report.get("outside", []):
         what = "вне списка" if found["state"] == "unlisted" else f"личное: {found.get('why') or 'местный файл'}"
         out.append(f"  {found['category']}: {found['name']} — {what}")

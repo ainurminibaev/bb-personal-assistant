@@ -8,6 +8,7 @@
     vallis-updates channel publish --showcase DIR --center-key FILE --ring R --release N --generation G [--share P] [--stop]
     vallis-updates channel verify --showcase URL --root-public FILE --ring R [--seen G] [--now T]
     vallis-updates observe [--config-dir DIR] [--no-send]  one pass of the executor (systemd timer)
+    vallis-updates recover                                 a broken-off change is brought to a whole state (units)
     vallis-updates mailbox serve --db FILE [--listen HOST:PORT]
     vallis-updates mailbox key --db FILE --party P [--organization O] [--installation ID]
     vallis-updates mailbox register --url URL --key-file FILE --id ID --name N --ring R [--server S] [--out FILE]
@@ -17,7 +18,8 @@
                                                            write /etc/vallis/updates/<name>.json (the installer; root)
     vallis-updates server --server ID --organization O --showcase URL --root-key FILE [--mailbox URL --key-file F]
 
-Nothing here installs or updates a component. Format and meaning: docs/updates.md.
+One line, context-mode, is updated by `observe` where the profile says `"mode": "auto"`; nothing else here installs or
+updates a component. Format and meaning: docs/updates.md.
 """
 import argparse
 import json
@@ -41,7 +43,11 @@ def zero_release(report, number=0, now=None):
             continue
         if not ch.TOKEN.match(str(fact)):
             continue
-        parts[row["id"]] = {"version": str(fact)}
+        watch = row.get("watch") or {}
+        if watch.get("files") == "altered":
+            raise ValueError(f"{row['id']}: the files on the stand are not the ones of the package")
+        artifact = watch.get("artifact")
+        parts[row["id"]] = {"version": str(fact), **({"artifact": artifact} if artifact else {})}
     order = [k for k in ("bb-app", "codex-cli", "claude-code") if k in parts]
     order += sorted(k for k in parts if k not in order)
     return ch.check_release({"format": ch.FORMAT, "number": number, "created": int(time.time() if now is None else now),
@@ -59,12 +65,14 @@ def write_config(args):
                 **({"mailbox": {"url": args.mailbox, "keyFile": args.key_file}} if args.mailbox else {})}
         target = args.config_dir / "server.json"
     else:
+        written = args.config_dir / f"{args.name}.json"
+        before = json.loads(written.read_text(encoding="utf-8")) if written.is_file() else {}
         data = {"format": observe.FORMAT, "id": args.id, "name": args.name, "organization": args.organization,
-                "role": args.role, "ring": args.ring, "mode": args.mode, "account": args.account,
+                "role": args.role, "ring": args.ring, "mode": args.mode or before.get("mode", "observe"), "account": args.account,
                 "timezone": args.timezone, "window": args.window}
         optional = {"kind": args.kind, "workspace": args.workspace, "dataDir": args.data_dir,
                     "runtimeDir": args.runtime_dir, "bbCommand": args.bb_command, "backupStamp": args.backup_stamp,
-                    "mailboxKeyFile": args.mailbox_key_file,
+                    "mailboxKeyFile": args.mailbox_key_file, "alert": args.alert or before.get("alert"),
                     "bbEnv": dict(e.split("=", 1) for e in args.bb_env) or None}
         data.update({k: v for k, v in optional.items() if v})
         if not ch.ID.match(args.name) or args.name == "server":
@@ -139,6 +147,8 @@ def main(argv=None):
     cver.add_argument("--seen", type=int, default=0)
     cver.add_argument("--now", type=float)
 
+    rec = sub.add_parser("recover")
+    rec.add_argument("--config-dir", type=Path, default=observe.CONFIG_DIR)
     obs = sub.add_parser("observe")
     obs.add_argument("--config-dir", type=Path, default=observe.CONFIG_DIR)
     obs.add_argument("--no-send", action="store_true")
@@ -172,7 +182,8 @@ def main(argv=None):
     prof.add_argument("--config-dir", type=Path, default=observe.CONFIG_DIR)
     for field in ("name", "id", "organization", "role", "ring", "account"):
         prof.add_argument(f"--{field}", required=True)
-    prof.add_argument("--mode", default="observe", choices=observe.MODES)
+    prof.add_argument("--mode", choices=observe.MODES, help="kept as it was; observe for a new profile")
+    prof.add_argument("--alert", nargs="+", help="the command that tells the owner; the text is its last argument")
     prof.add_argument("--kind")
     prof.add_argument("--timezone", default="UTC")
     prof.add_argument("--window", default="03:00-05:00")
@@ -254,6 +265,11 @@ def main(argv=None):
             return 1
         print(f"accepted: ring {channel['ring']}, release {channel['release']}, generation {channel['generation']}")
         return 0
+    if args.command == "recover":
+        done = observe.recover(args.config_dir)
+        for name, what in done.items():
+            print(f"{name}: {what}")
+        return 1 if any(str(w).startswith("not yet") for w in done.values()) else 0
     if args.command == "observe":
         reports = observe.run(args.config_dir, now=args.now, send=(lambda r: None) if args.no_send else None)
         if args.print:

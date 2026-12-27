@@ -515,7 +515,7 @@ test("the plugin: the skill and the line for every thread; a look goes to the se
     messages = [...messages, { id: 8, text: "ответ", own: false, date: "2026-01-01T00:00:00Z" }];
     const ctrl = new AbortController();
     const running = service.start(ctrl.signal);
-    for (let i = 0; i < 50 && !sent.length; i++) await new Promise(r => setTimeout(r, 20));
+    for (let i = 0; i < 500 && !(sent.length && calls.some(c => c.params.wait_seconds)); i++) await new Promise(r => setTimeout(r, 20));
     ctrl.abort();
     await running;
     assert.equal(sent.length, 1);

@@ -95,9 +95,10 @@ export const words = (e: unknown) => (e instanceof Error ? e.message : String(e)
 const absent = (e: unknown) => /not[ _-]?found|\b404\b/i.test(words(e));
 const named = (name: string | null | undefined, id: string) => String(name ?? "").replace(/^\P{L}+/u, "").startsWith(`${id}:`);
 
+export class LateAnswer extends Error {}
 export async function timed<T>(call: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("BB не ответил вовремя")), CALL_MS); });
+  const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new LateAnswer("BB не ответил вовремя")), CALL_MS); });
   return Promise.race([call, late]).finally(() => clearTimeout(timer));
 }
 

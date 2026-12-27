@@ -12,6 +12,43 @@ MEM_OK = "MemTotal: 32000000 kB\nMemAvailable: 20000000 kB\nSwapTotal: 8000000 k
 
 
 class Checks(unittest.TestCase):
+    def test_limit_wait(self):
+        """С158: an employee's BB keeps the repeats for as long as the limit is closed."""
+        import setup
+        def world(wait, own=None, bridge="0.9.119", status="running"):
+            store, calls = {"provider-retry": {} if wait is None else {"maximumWait": wait}, "personal-assistant": own or {}}, []
+            def bb(*args):
+                calls.append(args)
+                if args == ("plugin", "list"):
+                    return {"plugins": [{"id": "telegram-projects", "version": bridge, "status": status}] if bridge else []}
+                if "set" in args:
+                    store[args[2]][args[4]] = args[5]
+                return {"values": store[args[2]]}
+            return bb, calls
+        bb, calls = world("6 hours")
+        self.assertEqual(a.check_limit_wait(bb)["state"], a.FAIL)
+        self.assertIn("6 hours", setup.configure_limit_wait(bb))
+        self.assertEqual(a.check_limit_wait(bb)["state"], a.OK)
+        done = len(calls); setup.configure_limit_wait(bb)
+        self.assertFalse([c for c in calls[done:] if "set" in c], "set already: only read")
+        for old, status in (("0.9.118", "running"), ("0.9.111", "running"), ("", "running"), ("0.9.119", "error")):
+            bb, calls = world("6 hours", bridge=old, status=status)
+            self.assertEqual(a.check_bridge_pair(bb)["state"], a.FAIL)
+            self.assertIn("not carried on", setup.configure_limit_wait(bb))
+            self.assertFalse([c for c in calls if "set" in c], "an older bridge would lose the answer")
+            self.assertIn("поставить мост", a.check_limit_wait(bb)["action"])
+        self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.10.0")[0])["state"], a.OK)
+        # The bridge goes back: first BB's own wait.
+        bb, calls = world("No limit", bridge="0.9.118")
+        self.assertIn("limit-wait --off", a.check_limit_wait(bb)["action"])
+        setup.limit_wait_off(bb); setup.limit_wait_off(bb)
+        self.assertEqual([c[-1] for c in calls if "set" in c], ["6 hours"])
+        self.assertEqual(a.check_limit_wait(world("No limit", {"limitReturn": False})[0])["state"], a.OWNER)
+        self.assertIn("no automatic retry", setup.configure_limit_wait(world(None)[0]))
+        def broken(*_):
+            raise OSError
+        self.assertEqual(a.check_limit_wait(broken)["state"], a.FAIL)
+
     def test_owner_chat(self):
         self.assertEqual(a.check_owner_chat({}, "p")["state"], a.FAIL)
         self.assertEqual(a.check_owner_chat({"owner": 1, "chatBindings": [{"topicId": 0, "projectId": "x"}]}, "p")["state"], a.FAIL)
@@ -26,8 +63,9 @@ class Checks(unittest.TestCase):
     def test_access_curator_missing(self):
         org = {"people": {"Владелец": {"telegram": 1}, "Куратор": {"telegram": 2}}}
         r = a.check_access(org, 1, {3})
-        self.assertEqual(r["state"], a.FAIL)
+        self.assertEqual(r["state"], a.OWNER)   # an update does not open access: the owner decides
         self.assertIn("Куратор", r["text"])
+        self.assertNotIn("установщик", r["action"])
         self.assertEqual(a.check_access(org, 1, {2})["state"], a.OK)
         self.assertEqual(a.check_access({}, 1, set())["state"], a.FAIL)
 
@@ -53,23 +91,47 @@ class Checks(unittest.TestCase):
         self.assertIsNone(a.exchange_prints("x", "y", Path("/nonexistent/prints")))
 
     def test_daily_check_of_all_cases(self):
-        daily = {"enabled": True, "trigger": {"triggerType": "schedule", "cron": "0 10 * * *"},
-                 "execution": {"targetThreadId": "thr_owner", "prompt": "Ежедневная сверка: bb personal-assistant case check --all"}}
-        on = {"overdueWaits": True}
-        self.assertEqual(a.check_daily_cases([daily], on, "thr_owner")["state"], a.OK)
-        self.assertEqual(a.check_daily_cases([daily], {}, "thr_owner")["state"], a.OWNER)
-        for cron in ("30 9 * * 1-5", "0 10 * * 1-6", "0 10 * * 0-6", "0 10 * * MON-FRI", "0 10 * * 1,2,3,4,5"):
-            self.assertEqual(a.check_daily_cases([{**daily, "trigger": {"cron": cron}}], on, "thr_owner")["state"], a.OK)
-        for other in ([], [{**daily, "enabled": False}], [{**daily, "trigger": {"cron": "0 10 * * 1"}}], [{**daily, "trigger": {"cron": "0 10 1 * *"}}],
-                      [{**daily, "execution": {**daily["execution"], "targetThreadId": "thr_other"}}], [{**daily, "trigger": {"triggerType": "once", "runAt": 1}}],
-                      [{**daily, "execution": {"prompt": "case check --here"}}]):
-            self.assertEqual(a.check_daily_cases(other, on, "thr_owner")["state"], a.FAIL)
+        with tempfile.TemporaryDirectory() as folder:
+            stored = Path(folder) / "script.sh"
+            stored.write_text("bb personal-assistant case check --daily")
+            daily = {"id": "auto_1", "enabled": True, "trigger": {"triggerType": "schedule", "cron": "0 10 * * *"},
+                     "execution": {"mode": "script", "storedScriptPath": str(stored)}}
+            on = {"overdueWaits": True}
+            self.assertEqual(a.check_daily_cases([daily], on, "thr_owner")["state"], a.OK)
+            self.assertEqual(a.check_daily_cases([daily], {}, "thr_owner")["state"], a.OWNER)
+            for cron in ("30 9 * * 1-5", "0 10 * * 1-6", "0 10 * * 0-6", "0 10 * * MON-FRI", "0 10 * * 1,2,3,4,5"):
+                self.assertEqual(a.check_daily_cases([{**daily, "trigger": {"cron": cron}}], on, "thr_owner")["state"], a.OK)
+            for other in ([], [{**daily, "enabled": False}], [{**daily, "trigger": {"cron": "0 10 * * 1"}}], [{**daily, "trigger": {"cron": "0 10 1 * *"}}],
+                          [{**daily, "execution": {"mode": "script", "storedScriptPath": folder + "/gone"}}], [{**daily, "trigger": {"triggerType": "once", "runAt": 1}}]):
+                self.assertEqual(a.check_daily_cases(other, on, "thr_owner")["state"], a.FAIL)
+            # The former way: a turn of the agent every day. It works, the owner is told what to do about it.
+            turn = {**daily, "id": "auto_2", "execution": {"mode": "agent", "targetThreadId": "thr_owner", "prompt": "bb personal-assistant case check --all"}}
+            for both in ([turn], [turn, daily]):
+                row = a.check_daily_cases(both, on, "thr_owner")
+                self.assertEqual(row["state"], a.OWNER); self.assertIn("auto_2", row["text"])
+            self.assertEqual("setup.py" in a.check_daily_cases([turn, daily], on, "thr_owner")["text"], False)
+            daily = turn
+
+            import setup
+            calls = []
+            def bb(*args):
+                calls.append(args)
+                return listed if args[:2] == ("automation", "list") else {"values": {"timeZone": "Asia/Omsk"}}
+            listed = []
+            self.assertIn("every day at 10:00", setup.configure_daily_cases("proj_1", bb))
+            made = calls[-1]
+            self.assertEqual(made[:4], ("automation", "create", "--project", "proj_1"))
+            self.assertIn("Asia/Omsk", made); self.assertIn("bb personal-assistant case check --daily", made); self.assertNotIn("--prompt", made)
+            quiet = {"id": "auto_1", "enabled": False, "execution": {"mode": "script", "storedScriptPath": str(stored)}}
+            for listed, said in (([{**quiet, "enabled": True}], "set."), ([quiet], "paused"), ([turn], "replace it")):
+                del calls[:]
+                self.assertIn(said, setup.configure_daily_cases("proj_1", bb)); self.assertEqual(len(calls), 1, "nothing is created")
 
         # `/new` moved the owner's conversation; the plugin's setting still names the old one.
         def bb(*args):
             return [daily] if args[0] == "automation" else {"values": {"overdueWaits": True, "threadId": "thr_old"}}
         status = {"chatBindings": [{"topicId": 7, "threadId": "thr_topic"}, {"topicId": 0, "threadId": "thr_owner"}]}
-        self.assertEqual(a.daily_cases_row(bb, "p", status)["state"], a.OK)
+        self.assertIn("auto_2", a.daily_cases_row(bb, "p", status)["text"])
         self.assertEqual(a.daily_cases_row(bb, "p", {"chatBindings": [{"topicId": 0, "threadId": "thr_new"}]})["state"], a.FAIL)
         self.assertEqual(a.owner_thread_of({}, {"threadId": "thr_old"}), "thr_old")
 
@@ -77,7 +139,7 @@ class Checks(unittest.TestCase):
             raise RuntimeError("automations are off")
         self.assertIn("проверить не удалось", a.daily_cases_row(broken, "p", status)["text"])
 
-    def test_the_rule_about_what_a_schedule_costs_reaches_the_agent(self):
+    def test_the_rules_about_schedules_reach_the_agent(self):
         root = Path(a.__file__).parent
         skill = (root / ".bb/skills/task-tracking/SKILL.md").read_text()
         rules = (root / "server.ts").read_text()
@@ -89,9 +151,10 @@ class Checks(unittest.TestCase):
                     return {"text": text}
                 return [{"id": "s1", "name": "task-tracking", "scope": scope}] if args[1] == "list" else {"content": body}
             return bb
-        self.assertEqual(a.check_cost_rule(bb_of(rules, skill), "p")["state"], a.OK)
-        for bb in (bb_of("", skill), bb_of(rules, "old"), bb_of(rules, skill, "user"), lambda *args: None):
-            self.assertEqual(a.check_cost_rule(bb, "p")["state"], a.FAIL)
+        for check in (a.check_cost_rule, a.check_own_runs_rule):
+            self.assertEqual(check(bb_of(rules, skill), "p")["state"], a.OK)
+            for bb in (bb_of("", skill), bb_of(rules, "old"), bb_of(rules, skill, "user"), lambda *args: None):
+                self.assertEqual(check(bb, "p")["state"], a.FAIL)
 
     def test_resources_idle_configured(self):
         self.assertEqual(a.check_resources(MEM_OK)["state"], a.OK)
@@ -161,6 +224,17 @@ class Checks(unittest.TestCase):
         self.assertIn("Разработка", r["text"])
         self.assertIn("Откройте группу → название группы сверху", r["action"])
         self.assertIn(hint, a.render([r]))
+
+    def test_groups_the_bot_is_no_longer_in_need_no_rights(self):
+        left = {"title": "Прежняя", "chatId": -1, "status": "left", "ok": False, "missing": ["administrator"], "hint": "h1"}
+        moved = {"title": "группа", "chatId": -2, "status": "unknown", "error": "telegram_400", "ok": False, "hint": "h2"}
+        live = {"title": "Рабочая", "chatId": -3, "status": "member", "ok": False, "missing": ["administrator"], "hint": "h3"}
+        silent = {"title": "Молчит", "chatId": -4, "status": "unknown", "error": "timeout", "ok": False, "hint": "h4"}
+        row = lambda *g: a.check_group_rights(answer=({"ok": False, "groups": list(g)}, None))
+        self.assertEqual(row(left, moved)["state"], a.OK)
+        r = row(left, moved, live, silent)
+        self.assertEqual((r["state"], r["action"]), (a.FAIL, "h3 h4"))
+        self.assertNotIn("Прежняя", r["text"])
 
     def test_group_rights_errors_and_old_bridge(self):
         class R:

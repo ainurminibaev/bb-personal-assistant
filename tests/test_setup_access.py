@@ -7,11 +7,11 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import setup  # noqa: E402
 
-ORG = {"people": {"Айнур": {"telegram": 1001}, "Евгений Малков": {"telegram": 2002}, "Без ID": {"note": "x"}}}
+ORG = {"people": {"Владелец": {"telegram": 1001}, "Куратор": {"telegram": 2002}, "Без ID": {"note": "x"}}}
 
 
 class Access(unittest.TestCase):
-    def run_with(self, current, description=ORG, owner=1001):
+    def run_with(self, current, description=ORG, owner=1001, working=False):
         sent = []
         def bb(*args):
             if args[-1] == "rightsAccess":
@@ -21,17 +21,28 @@ class Access(unittest.TestCase):
                 return sent[-1]
             return {}
         with patch.object(setup, "bb", bb):
-            line = setup.configure_access(description, owner)
+            line = setup.configure_access(description, owner, working)
         return line, sent
 
     def test_curator_added_existing_kept_owner_skipped(self):
         line, sent = self.run_with([{"id": 3003, "name": "Тестер"}])
-        self.assertEqual(sent, [[{"id": 3003, "name": "Тестер"}, {"id": 2002, "name": "Евгений Малков"}]])
-        self.assertIn("Евгений Малков", line)
-        self.assertNotIn("Айнур", line)
+        self.assertEqual(sent, [[{"id": 3003, "name": "Тестер"}, {"id": 2002, "name": "Куратор"}]])
+        self.assertIn("Куратор", line)
+        self.assertNotIn("Владелец", line)
+
+    def test_working_installation_keeps_its_list(self):
+        line, sent = self.run_with([{"id": 3003, "name": "Тестер"}], working=True)
+        self.assertEqual(sent, [])
+        self.assertIn("described, without access — Куратор", line)
+        self.assertIn("with access, not described — Тестер", line)
+        self.assertNotIn("Владелец", line)
+        line, sent = self.run_with([{"id": 2002, "name": "Куратор"}], working=True)
+        self.assertEqual((line, sent), ("Access: unchanged by the update.", []))
+        line, sent = self.run_with([], working=True)   # an empty list may be the owner's decision too
+        self.assertEqual(sent, [])
 
     def test_nothing_to_add(self):
-        line, sent = self.run_with([{"id": 2002, "name": "Евгений Малков"}])
+        line, sent = self.run_with([{"id": 2002, "name": "Куратор"}])
         self.assertEqual(sent, [])
         self.assertIn("approved", line)
 

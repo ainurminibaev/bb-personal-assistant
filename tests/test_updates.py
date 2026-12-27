@@ -500,7 +500,9 @@ class Fleet(unittest.TestCase):
         self.assertEqual(data["total"], 300)
         self.assertEqual(sum(data["counts"].values()), 300)
         self.assertLess(len(lines), 60)
-        self.assertTrue(lines[0].startswith("Обновления: 300 установок, на выпуске"))
+        self.assertTrue(lines[0].startswith("Обновления: 300 установок, совпадают с выпуском: "))
+        two = {"counts": {"on-release": 1, "differs": 1}, "total": 2, "rings": {"canary": {"release": 5}}, "outside": [], "servers": []}
+        self.assertEqual(summary.line(two), "Обновления: 2 установки, совпадают с выпуском: 1 — отличаются от выпуска: 1 (canary: выпуск 5)")
         self.assertIn("нет отчёта (14) — действует: администратор организации", text)
         self.assertIn("ни разу не отчиталась", text)
         self.assertIn("… и ещё", text)

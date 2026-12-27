@@ -67,6 +67,7 @@ export interface Card {
   deliver: DeliveryTarget | null;    // promised answer destination (step 1 mycelium)
   delivered: DeliveryRecord | null;  // confirmed or uncertain delivery receipt from the bridge
   delivering?: DeliveryLease | null; // short-lived atomic lease while `case deliver` is in flight
+  expect?: string | null;   // С162: what the work started outside a turn has to bring and where it is seen
   result: string;
   journal: string[];       // last movements, newest last
 }
@@ -75,7 +76,7 @@ const JOURNAL_KEEP = 10;
 const ARCHIVE_DAYS = 90;
 const DELIVERY_LEASE_MS = 120_000;
 const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "chatKind", "place", "by", "byId", "message", "thread", "threadBy",
-  "next", "waiting", "reminded", "raised", "schedules", "handed", "statusThread", "promises", "places", "people", "deliver", "delivered", "delivering", "result"];
+  "next", "waiting", "reminded", "raised", "schedules", "handed", "statusThread", "promises", "places", "people", "deliver", "delivered", "delivering", "expect", "result"];
 
 const optStr = (v: unknown): string | undefined => {
   if (v === null || v === undefined) return undefined;
@@ -237,7 +238,7 @@ function save(root: string, card: Card, now: Date) {
 }
 
 export interface OpenArgs { title: string; chat: string; chatKind?: PlaceKind; place?: string; by?: string; byId?: string; message?: string; thread?: string;
-  next?: string; promise?: string; schedule?: string; space?: string; deliver?: DeliveryTarget | null;
+  next?: string; promise?: string; expect?: string; schedule?: string; space?: string; deliver?: DeliveryTarget | null;
   refs?: string[] }   // the tasks the title and the text of the assignment name (taskRefs): the case knows its task
 
 export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
@@ -249,7 +250,7 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
     for (let n = 2; existsSync(join(casesDir(root), `${id}.md`)) || taken.includes(id); n++) id = `${base}-${n}`;
     const card: Card = { id, title: a.title.trim(), state: "open", opened: now.toISOString(), since: now.toISOString(),
       chat: a.chat, ...(a.chatKind ? { chatKind: a.chatKind } : {}), place: a.place ?? "", by: a.by ?? "", ...(a.byId ? { byId: a.byId } : {}), message: a.message ?? "", thread: a.thread ?? "",
-      next: a.next ?? "", waiting: null, schedules: a.schedule ? [a.schedule] : [], promises: a.promise ? [a.promise] : [],
+      next: a.next ?? "", waiting: null, schedules: a.schedule ? [a.schedule] : [], promises: a.promise ? [a.promise] : [], ...(a.expect && { expect: a.expect }),
       places: [a.space ?? "", ...(a.refs ?? [])].map(p => p.trim()).filter((p, i, all) => Boolean(p)
         && all.findIndex(q => q.toLowerCase() === p.toLowerCase()) === i), people: a.by ? [a.by] : [], deliver: normalizeDeliveryTarget(a.deliver),
       delivered: null, delivering: null, result: "", journal: [`${stamp(now)} принято`] };
@@ -260,7 +261,7 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
 }
 
 export interface SetArgs { state?: string; next?: string; thread?: string; threadBy?: "other"; waitingWho?: string; waitingWhat?: string;
-  statusThread?: string; waitingBack?: string; noWaiting?: boolean; promise?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
+  statusThread?: string; waitingBack?: string; noWaiting?: boolean; promise?: string; expect?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
   space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string;
   reminded?: string; raised?: string; later?: string; act?: boolean;   // an overdue wait: case-waits.ts
   progress?: boolean;   // the caller is the working subthread of the case
@@ -274,7 +275,7 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     const { words: step, refused } = waitStep(c, a, now);
     if (refused) {
       const kept: SetArgs = { ...a, note: undefined, next: undefined };
-      const rest = a.scheduleAdd?.length || a.scheduleRemove?.length || a.thread || a.statusThread !== undefined || a.space || a.person || a.promise
+      const rest = a.scheduleAdd?.length || a.scheduleRemove?.length || a.thread || a.statusThread !== undefined || a.space || a.person || a.promise || a.expect
         || a.deliver || a.clearDeliver || a.result !== undefined;
       if (!rest || !a.onRefused || a.state || a.waitingWho || a.waitingWhat || a.waitingBack) throw new Error(refused);
       a.onRefused(refused);
@@ -299,6 +300,7 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     }
     applyWait(c, a, hadWaiting, now);
     if (a.promise) c.promises.push(a.promise);
+    if (a.expect) c.expect = a.expect;
     for (const s of a.scheduleAdd ?? []) if (!c.schedules.includes(s)) c.schedules.push(s);
     if (a.scheduleRemove?.length) for (const k of ["schedules", "handed"] as const) c[k] = (c[k] ?? []).filter(s => !a.scheduleRemove!.includes(s));
     if (a.space && !c.places.includes(a.space)) c.places.push(a.space);
@@ -352,6 +354,7 @@ function describe(a: SetArgs): string {
   if (a.waitingWho) parts.push(`ждём ${a.waitingWho}`);
   if (a.scheduleAdd?.length) parts.push(`расписание ${a.scheduleAdd.join(", ")}`);
   if (a.promise) parts.push(`обещано: ${a.promise}`);
+  if (a.expect) parts.push(`должно получиться: ${a.expect}`);
   if (a.deliver) parts.push(`адрес ответа: ${formatDeliveryTarget(a.deliver) || "обновлён"}`);
   if (a.clearDeliver) parts.push("адрес ответа очищен");
   if (a.next) parts.push(`дальше: ${a.next}`);
@@ -604,7 +607,11 @@ export function checkCases(root: string, chat: string | null, liveSchedules: Rea
   trackerHint?: (places: string[]) => string | null, received?: (id: string) => boolean,
   notSeen?: (c: Card) => string | null, waits: WaitView = { act: false },
   /** Some project did not answer: a schedule not seen may well be there. */
-  partial = false): string[] {
+  partial = false,
+  /** С162: the last run failed. Named here too, so that a failure is seen with the watch off. */
+  failing: ReadonlySet<string> = new Set(),
+  /** С143: `yearly` — a cron for one day of the year; `asleep` — a one-off one switched off with its time ahead. */
+  odd: { yearly: ReadonlySet<string>; asleep: ReadonlySet<string> } = { yearly: new Set(), asleep: new Set() }): string[] {
   const out: string[] = lostCards(root, chat), open: Card[] = [];
   for (const r of listCases(root, chat)) {
     const c = cardOfRow(root, r);
@@ -627,9 +634,16 @@ export function checkCases(root: string, chat: string | null, liveSchedules: Rea
     }
     const unseen = notSeen?.(c);
     if (unseen) out.push(`${c.id} «${c.title}»: ${unseen}`);
-    const gone = c.schedules.filter(s => !liveSchedules.has(s));
+    const asleep = c.schedules.filter(s => odd.asleep.has(s));
+    if (asleep.length) out.push(`${c.id} «${c.title}»: разовое расписание выключено, а его время впереди — ${asleep.join(", ")}; остановили нарочно — оставь, `
+      + "забыли включить после переноса — bb automation resume; не знаешь — спроси поставившего");
+    const yearly = c.schedules.filter(s => odd.yearly.has(s));
+    if (yearly.length) out.push(`${c.id} «${c.title}»: расписание повторится через год — ${yearly.join(", ")}; нужно было один раз — замени на разовое (--at) или убери после запуска`);
+    const gone = c.schedules.filter(s => !liveSchedules.has(s) && !odd.asleep.has(s));
     if (gone.length && partial) out.push(`${c.id} «${c.title}»: расписание не удалось проверить — ${gone.join(", ")}; заново не ставь, повтори case check позже`);
     else if (gone.length) out.push(`${c.id} «${c.title}»: расписания нет или выключено — ${gone.join(", ")}; поставь следующий шаг заново`);
+    const broken = c.schedules.filter(s => failing.has(s));
+    if (broken.length) out.push(`${c.id} «${c.title}»: последний запуск не удался — ${broken.join(", ")}; прочитай вывод (bb automation runs <номер>) и почини`);
     const alive = c.schedules.length > (partial ? 0 : gone.length);
     if (!alive && !c.waiting?.back && !raised(c)) out.push(`${c.id} «${c.title}»: нет ни расписания следующего шага, ни ожидания с датой`);
     if (c.waiting?.back && Number.isNaN(backTime(c.waiting.back)))

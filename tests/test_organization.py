@@ -190,8 +190,17 @@ class Organization(unittest.TestCase):
         settings = {"installKind": "employee", "telegramInboxRoot": "/inbox", "timeZone": "Europe/Moscow"}
         created = []
         general = []
+        coordinator = {"projectId": ""}   # written once the owner's private chat is bound
+        working = []
+        configure_access = setup.configure_access
+
+        def access(description, owner, **flags):
+            working.append(flags["working"])
+            return configure_access(description, owner, **flags)
 
         def cli(*args):
+            if args == ("plugin", "config", "personal-assistant"):
+                return {"values": dict(coordinator)}
             if args == ("machine", "list"):
                 return [{"id": "host", "name": "server-1", "status": "connected"}]
             if args == ("plugin", "list"):
@@ -214,6 +223,8 @@ class Organization(unittest.TestCase):
                 return [{"id": "t1", "provider": "codex", "model": "m2", "createdAt": 1}]
             if args[-1] == "status":
                 return {"bot": "alpha_bot", "chatBindings": []}
+            if args[0] == "automation":   # the one daily check of the cases
+                return []
             if args[-1] == "preferences":
                 return {"tokenPresent": True}
             self.fail(args)
@@ -223,7 +234,8 @@ class Organization(unittest.TestCase):
         out = io.StringIO()
         core = {n: t for n, t in setup.REGISTRY.items() if t.get("core")}
         with patch.object(sys, "argv", argv), patch.object(setup, "bb", cli), contextlib.redirect_stdout(out), \
-                patch.object(setup, "REGISTRY", core), patch.object(setup.completeness, "full_list", dict):
+                patch.object(setup, "REGISTRY", core), patch.object(setup.completeness, "full_list", dict), \
+                patch.object(setup, "configure_access", access):
             setup.main()
         root = work / "org" / "employees" / "alpha"
         self.assertIn(str(root), created[0])
@@ -236,6 +248,12 @@ class Organization(unittest.TestCase):
                                 stdout=subprocess.PIPE).stdout
         self.assertEqual(status, "")   # the generated files (capabilities.json, the PDF) stay out of git
         self.assertIn("chat-history", (root / "presentation" / "capabilities.json").read_text(encoding="utf-8"))
+        coordinator["projectId"] = "proj_a"
+        with patch.object(sys, "argv", argv), patch.object(setup, "bb", cli), patch.object(setup, "REGISTRY", core), \
+                patch.object(setup.completeness, "full_list", dict), patch.object(setup, "configure_access", access), \
+                contextlib.redirect_stdout(io.StringIO()):
+            setup.main()
+        self.assertEqual(working, [False, True])   # a working installation's list of people stays as it is
         with patch.object(sys, "argv", argv[:-1]), patch.object(setup, "bb", cli), patch.object(setup, "REGISTRY", core), \
                 patch.object(setup.completeness, "full_list", dict), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):

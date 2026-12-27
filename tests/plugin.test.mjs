@@ -313,6 +313,7 @@ test("the bridge asks for the rules in force by project; a project outside an or
   // A project outside an organization still gets the platform's common rules (they are for every conversation).
   assert.match((await rpc().turnRules({ projectId: "unknown" })).text, /^### Общие правила платформы/);
   assert.deepEqual(await rpc().pauseStatus({}), { paused: false, since: null });
+  assert.deepEqual(await rpc().limitReturnAt({ threadId: "thr_x" }), { at: null });
 });
 
 test("commitments run on the server's side: the installation's folder and the calling thread, not the agent's", async () => {

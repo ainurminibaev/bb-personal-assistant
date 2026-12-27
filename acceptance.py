@@ -224,7 +224,9 @@ def check_access(description, owner, approved_ids):
         return _row("access", FAIL, "в описании организации нет людей с Telegram ID — куратор не сможет поручать",
                     "добавить people в organization.yml")
     if missing:
-        return _row("access", FAIL, "не одобрены у сотрудника: " + ", ".join(missing), "повторить установщик")
+        # Whom a working installation answers is the owner's decision: an update does not open access.
+        return _row("access", OWNER, "в описании организации есть, доступа нет: " + ", ".join(missing),
+                    "нужен доступ — открывает владелец в списке доступа моста")
     return _row("access", OK, "люди организации и кураторы одобрены")
 
 
@@ -321,30 +323,40 @@ def check_idle(settings):
     return _row("idle", OK, "простаивающие сеансы закрываются за 10 мин")
 
 
-# A rule every agent must have (С61): its mark in the common rules, the skill with the details and that skill's section.
+# Rules every agent must have: the mark in the common rules, the skill with the details and that skill's section.
 COST_RULE = ("С61", "task-tracking", "## What a schedule costs")
+OWN_RUNS_RULE = ("С162", "task-tracking", "## A program that failed")
 
 
 def check_cost_rule(bb, project_id):
     """The rule about what a schedule costs, as this agent gets it: in the rules of its turns and in the installed skill."""
-    mark, skill, section = COST_RULE
-    missing = "агент не видит правило о расходе расписаний"
+    return _check_rule(bb, project_id, "cost_rule", COST_RULE, "о расходе расписаний", "0.4.63")
+
+
+def check_own_runs_rule(bb, project_id):
+    """The rule about answering for what the agent started itself (С162)."""
+    return _check_rule(bb, project_id, "own_runs_rule", OWN_RUNS_RULE, "о сбоях своих программ", "0.4.64")
+
+
+def _check_rule(bb, project_id, key, rule, about, version):
+    mark, skill, section = rule
+    missing, repair = f"агент не видит правило {about}", f"обновить плагин personal-assistant до {version} или новее"
     try:
         with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
             json.dump({"projectId": project_id}, f)
             f.flush()
             rules = bb("plugin", "rpc", "call", "personal-assistant", "turnRules", "--input-file", f.name) or {}
         if mark not in rules.get("text", ""):
-            return _row("cost_rule", FAIL, f"{missing}: его нет в общих правилах", "обновить плагин personal-assistant до 0.4.63 или новее")
+            return _row(key, FAIL, f"{missing}: его нет в общих правилах", repair)
         listed = bb("skill", "list", "--project", project_id)
         listed = listed if isinstance(listed, list) else listed.get("skills", [])
         ours = [one for one in listed if one.get("name") == skill and one.get("scope") == "plugin"]
         if not any(section in json.dumps(bb("skill", "show", one["id"], "--project", project_id), ensure_ascii=False) for one in ours):
-            return _row("cost_rule", FAIL, f"{missing}: в навыке {skill} нет нужного раздела", "обновить плагин personal-assistant до 0.4.63 или новее")
+            return _row(key, FAIL, f"{missing}: в навыке {skill} нет нужного раздела", repair)
     except Exception as error:   # the other rows must be reported all the same
-        return _row("cost_rule", FAIL, f"правило о расходе расписаний проверить не удалось: {type(error).__name__}",
+        return _row(key, FAIL, f"правило {about} проверить не удалось: {type(error).__name__}",
                     "проверить, что плагин personal-assistant работает: bb plugin list")
-    return _row("cost_rule", OK, "правило о расходе расписаний агент видит")
+    return _row(key, OK, f"правило {about} агент видит")
 
 
 def _daily(cron):
@@ -365,14 +377,29 @@ def owner_thread_of(status, values):
     return own or values.get("threadId")
 
 
+def task_text(automation):
+    """What a schedule does: the prompt of an agent's one, the stored file of a program (the list of BB names only its path)."""
+    does = automation.get("execution") or {}
+    if does.get("mode") != "script":
+        return str(does.get("prompt") or "")
+    try:
+        return Path(str(does.get("storedScriptPath") or "")).read_text(errors="replace")
+    except OSError:
+        return ""
+
+
 def check_daily_cases(automations, values, owner_thread):
-    """С151: a daily schedule walks all the cases, and the installation works through waits whose date has passed."""
-    daily = [a for a in automations if a.get("enabled") and _daily((a.get("trigger") or {}).get("cron"))
-             and "case check --all" in str((a.get("execution") or {}).get("prompt"))
+    """С151, С162: one daily check walks all the cases and what the programs brought; it is a program and wakes the owner's
+    conversation only when there is something to go through."""
+    every_day = [a for a in automations if a.get("enabled") and _daily((a.get("trigger") or {}).get("cron"))]
+    quiet = [a for a in every_day if "case check --daily" in task_text(a)]
+    turns = [a for a in every_day if "case check --all" in str((a.get("execution") or {}).get("prompt"))
              and (not owner_thread or (a.get("execution") or {}).get("targetThreadId") == owner_thread)]
-    if not daily:
-        return _row("daily_cases", FAIL, "нет включённой ежедневной сверки всех дел",
-                    "в разговоре владельца поставить ежедневное расписание, в задании — case check --all")
+    if not quiet and not turns:
+        return _row("daily_cases", FAIL, "нет включённой ежедневной сверки всех дел", "python3 setup.py daily-cases")
+    if turns:
+        return _row("daily_cases", OWNER, "ежедневная сверка дел включена, но ход агента идёт и в день без работы — поставить прежнее расписание "
+                    + ", ".join(str(a.get("id")) for a in turns) + " на паузу" + ("" if quiet else " и выполнить python3 setup.py daily-cases"))
     if not values.get("overdueWaits"):
         return _row("daily_cases", OWNER, "ежедневная сверка дел включена; просроченные ожидания она только перечисляет (настройка overdueWaits выключена)")
     return _row("daily_cases", OK, "ежедневная сверка дел включена, просроченные ожидания разбираются")
@@ -435,7 +462,12 @@ def check_group_rights(run=subprocess.run, answer=None):
                     "проверить права бота и состояние telegram-projects")
     if not groups:
         return _row("group_rights", OK, "подключённых групп нет — права в группах не требуются")
-    bad = [g for g in groups if not g.get("ok")]
+    # A group the bot is no longer in (left, or turned into a supergroup under another number) needs no rights.
+    gone = [g for g in groups if not g.get("ok")
+            and (g.get("status") in ("left", "kicked") or g.get("status") == "unknown" and g.get("error") == "telegram_400")]
+    bad = [g for g in groups if not g.get("ok") and g not in gone]
+    if gone and not bad:
+        return _row("group_rights", OK, f"права бота в группах есть; прежних групп, где бота уже нет: {len(gone)}")
     if bad:
         def _label(g):
             title = str(g.get("title") or "").strip()
@@ -545,6 +577,36 @@ def daily_cases_row(bb, project_id, status):
                     "проверить, что расписания BB работают: bb automation list")
 
 
+def check_bridge_pair(bb):
+    """0.4.64 goes with bridge 0.9.119: said first, for with an older one much of what follows does not work."""
+    import setup
+    refusal = setup.limit_wait_refusal(bb)
+    if not refusal:
+        return _row("bridge_pair", OK, "мост 0.9.119 или новее, работает")
+    return _row("bridge_pair", FAIL, f"платформе нужен работающий мост 0.9.119 или новее ({refusal}): без него ход по сбою расписания без прав, "
+                "а ход, сорванный лимитом модели, не продолжается", "поставить мост 0.9.119, потом python3 setup.py limit-wait")
+
+
+def check_limit_wait(bb):
+    """С158: what the model's limit breaks is carried on only while BB keeps the repeats however long it is closed."""
+    try:
+        values = (bb("plugin", "config", "provider-retry") or {}).get("values", {})
+        own = (bb("plugin", "config", "personal-assistant") or {}).get("values", {})
+    except Exception as error:   # the other rows must be reported all the same
+        return _row("limit_wait", FAIL, f"повтор ходов после лимита проверить не удалось: {type(error).__name__}", "проверить: bb plugin list, строка provider-retry")
+    import setup
+    if setup.limit_wait_refusal(bb):
+        if values.get("maximumWait") == "No limit":
+            return _row("limit_wait", FAIL, "BB ждёт лимит без предела, а моста 0.9.119 нет: ответ продолженного хода не дойдёт до людей, а просьбу они повторят",
+                        "поставить мост 0.9.119 или вернуть прежнее: python3 setup.py limit-wait --off")
+        return _row("limit_wait", FAIL, "ход, сорванный лимитом модели надолго, не продолжится", "поставить мост 0.9.119, потом python3 setup.py limit-wait")
+    if values.get("maximumWait") != "No limit":
+        return _row("limit_wait", FAIL, f"ход, сорванный лимитом модели надолго, не продолжится: BB ждёт не дольше {values.get('maximumWait') or '—'}", "python3 setup.py limit-wait")
+    if own.get("limitReturn") is False:
+        return _row("limit_wait", OWNER, "сорванные лимитом ходы вернутся все сразу: очередь выключена настройкой limitReturn", "включить limitReturn")
+    return _row("limit_wait", OK, "сорванное лимитом модели продолжается после его возврата, по одному")
+
+
 def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=None):
     """All the checks for an installation folder (employees/<name> inside the organization's copy)."""
     clone = root.parent.parent if root.parent.name == "employees" else None
@@ -560,6 +622,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
     listing = run(["bb", "plugin", "list"], capture_output=True, text=True).stdout
     rights = bot_rights_answer(run)
     rows = [
+        check_bridge_pair(bb),
         check_owner_chat(status, project.get("id")),
         check_files(values, machine),
         check_access(description, status.get("owner"), approved),
@@ -572,7 +635,9 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_resources(meminfo if meminfo is not None else Path("/proc/meminfo").read_text()),
         check_idle(bb("settings", "show")),
         daily_cases_row(bb, project.get("id"), status),
+        check_limit_wait(bb) if clone else None,
         check_cost_rule(bb, project.get("id")),
+        check_own_runs_rule(bb, project.get("id")),
         check_configured(listing),
         check_group_rights(run, rights),
         check_bot_privacy(rights),

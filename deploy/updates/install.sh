@@ -8,7 +8,7 @@
 #   deploy/updates/install.sh --remove         stop and remove units, code and command; state and profiles stay
 #
 # Profiles of installations and the server file are written by `vallis-updates profile` / `vallis-updates server`.
-# Nothing here updates any component: the executor only reads and reports.
+# The executor reads and reports. It changes one line, context-mode, and only where the profile says "mode": "auto".
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -25,7 +25,7 @@ done
 
 if [ $REMOVE = 1 ]; then
   for unit in vallis-updates.timer vallis-updates.service vallis-updates-mailbox.service \
-              vallis-updates-daily.timer vallis-updates-daily.service; do
+              vallis-updates-daily.timer vallis-updates-daily.service vallis-updates-recover.service; do
     systemctl disable --now "$unit" >/dev/null 2>&1 || true
     rm -f "$UNITS/$unit"
   done
@@ -56,17 +56,34 @@ install -d -m 750 /etc/vallis/updates /var/lib/vallis-updates
 
 cat > "$UNITS/vallis-updates.service" <<'EOF'
 [Unit]
-Description=Vallis update executor (observation: reads and reports, changes nothing)
+Description=Vallis update executor (reads and reports; updates context-mode where switched on)
 After=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/vallis-updates observe
+ExecStopPost=/bin/systemctl start --no-block vallis-updates-recover.service
 Nice=15
 IOSchedulingClass=idle
 CPUQuota=25%
-MemoryMax=300M
-TimeoutStartSec=15min
+MemoryMax=700M
+TimeoutStartSec=20min
+EOF
+cat > "$UNITS/vallis-updates-recover.service" <<'EOF'
+[Unit]
+Description=Vallis update executor: finish or undo a change the server's restart broke off
+After=network-online.target
+ConditionPathExistsGlob=/var/lib/vallis-updates/context-mode-*.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vallis-updates recover
+TimeoutStartSec=10min
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
 EOF
 cat > "$UNITS/vallis-updates.timer" <<'EOF'
 [Unit]
@@ -126,6 +143,7 @@ WantedBy=timers.target
 EOF
 fi
 systemctl daemon-reload
+systemctl enable vallis-updates-recover.service >/dev/null 2>&1
 if [ $MAILBOX = 1 ]; then
   systemctl enable --now vallis-updates-mailbox.service >/dev/null
   systemctl enable vallis-updates-daily.timer >/dev/null

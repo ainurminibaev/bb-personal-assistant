@@ -22,6 +22,7 @@ import sys
 if __name__ == "__main__":   # modules come from Python itself, never from a file somebody put beside this one
     sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != os.path.dirname(os.path.realpath(__file__))]
 import fnmatch
+import functools
 import glob
 import hashlib
 import io
@@ -659,6 +660,18 @@ NAMED_GUEST_REASON = ("People write to this conversation from another program, a
 SHARED_REASON = ("This is how the agent works in every conversation of this folder. It changes when a person with access asks for it in a private chat or in a group "
                  "where the working tools are on, or when the owner asks. Here neither is so: tell the person, and pass the exact wording to the owner: "
                  "`bb telegram-projects send --person owner --ask …`. What concerns this conversation alone is kept in its case or trace.")
+PROGRAM_REASON = ("Schedules run programs from this folder, so programs in it are changed only when everyone who asked in this turn has access to the agent. "
+                  "Other files are open as before. Say so plainly, without file names; a person with access or the owner can ask for the change.")
+PROGRAM_EVENT_REASON = ("After a failure one program is changed here: the file the failed schedule itself names, when it holds no keys in the schedule's settings and "
+                        "nobody else's schedule runs it. Its modules and other programs are changed by the owner's conversation: prepare the change and hand it over to the owner.")
+PROGRAM_TOOL_REASON = ("After a failure the program is changed with the file editing tool, not by a command: the new text is checked, and the previous "
+                       "version is kept.")
+PROGRAM_TEXT_REASON = ("The program was not changed: its new text does what this conversation may not do itself. Prepare the change and hand it over to the "
+                       "owner: their conversation makes it. ")
+PROGRAM_UNFIT_REASON = "The program was not changed: the edit does not fit the file as it is now. Read the file and repeat the edit with the file editing tool."
+PROGRAM_UNREAD_REASON = ("Which files the schedules run could not be read just now, so programs are not changed in this turn; other files are open. "
+                         "Repeat in a minute; the same again — tell the owner.")
+PROGRAM_NOT_KEPT_REASON = "The program was not changed: its previous version could not be kept. Tell the person so."
 NOT_NOTED_REASON = ("The rules were not changed: who asked for it could not be written down. Tell the person so; the owner can look at the "
                     "free space and the rights of BB's data folder.")
 FOLDER_SETTINGS_REASON = ("Hooks, connections, git's own settings, the folder's settings and other projects' rules change only when the owner asks. Tell the person so, and pass the exact "
@@ -772,6 +785,410 @@ STARTS_PROGRAM = re.compile(r"""\b(?:system|popen|run|call|check_output|check_ca
 # A command for another machine says nothing of this account.
 OTHER_MACHINE = re.compile(r"""((?:^|[\s;&|(])ssh\s+(?:-[A-Za-z]+(?:[ =][^\s'"-][^\s'"]*)?\s+)*(?!(?:[\w.-]+@)?(?:localhost|127\.|0\.0|::1|\$))[\w.@-]+\s+)(?:"[^"`$]*"|'[^']*')""")
 FOLDS = re.compile(r"\\\n")
+
+
+PROGRAM_ENDS = r"\.(?:pyw?|sh|bash|zsh|[cm]?js|[cm]?ts|rb|pl|php)"
+PROGRAM_NAME = re.compile(r"""(?<![^\s'"`;|&()<>=,])[^\s'"`;|&()<>=,]*[\w+-]""" + PROGRAM_ENDS + r"(?!\w)")
+PROGRAM_ENDED = re.compile(PROGRAM_ENDS + r"\Z")
+IMPORTS = re.compile(r"(?m)(?:^|[;:])[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import\b[ \t]*(\([^)]*\)|[^\n#;]*)|import[ \t]+([^\n#;'\"]+))")
+IMPORTED_BY_NAME = re.compile(r"""(?:import_module|__import__|run_module)\(\s*["']([\w.]+)["']|(?<![\w-])-m["',\s]+([\w.]+)""")
+JS_IMPORT = re.compile(r"""(?:\brequire\(\s*|\bimport\(\s*|\bfrom\s+|\bimport\s+)["'](\.[^"'\n]+)["']""")
+STARTED_FILE = re.compile(r"(?m)(?:^|[\s;&|])(?:\.|source|exec|bash|sh|zsh|python3?|node|ruby|perl|php)[ \t]+([^\s;&|<>()-][^\s;&|<>()]*)")
+WITH_FOLDER = re.compile(r"(?<![\w./~$@+:{}-])[\w.~$@+{}-]*/[\w./@+-]*[\w+-]")
+FOLDER_NAMED = re.compile(r"(?:~|\$HOME|\$\{HOME\})?/[\w./@+-]+|(?<=[\s'\"=])~(?=[\s'\"]|$)")
+FOLDER_STEP = re.compile(r"\bcd\s+(?:--\s+)?[\"']?([\w./~$@+-]+)")
+MODULES_FROM = re.compile(r"\bPYTHONPATH=[\"']?([^\s\"';&|]+)")
+# The program looks for its modules in more places than its own folder: which file it takes cannot be told from its text.
+LOOKS_WIDER = re.compile(r"""\bsys\.path\b|\b(?:PYTHON|NODE_)PATH\b|\baddsitedir\b|\b(?:import_module|__import__)\(\s*[^"'\s]|["'][@~#]/""")
+QUOTED_FOLDER = re.compile(r"""["']([\w.@+-][\w./@+-]{0,80})["']""")
+PROGRAM_PARTS = 600   # files of one schedule's program that are looked through
+SCHEDULES, READ_PARTS, FOUND_PARTS = {}, {}, {}
+
+
+def _expanded(word):
+    word = re.sub(r"^\$(?:PWD\b|\{PWD\})", ".", word.strip("'\""))
+    return os.path.expanduser(re.sub(r"^\$(?:HOME\b|\{HOME\})", "~", word))
+
+
+@functools.lru_cache(maxsize=None)
+def file_at(path):
+    """What lies there, by its name and by the one links lead to: (full name, is it named as a program, a folder, a file, is it executable)."""
+    plain = os.path.normpath(path)
+    found = []
+    for full in {plain, os.path.realpath(plain)}:
+        try:
+            mode = os.stat(full).st_mode
+        except (OSError, ValueError):
+            mode = 0
+        found.append((full, bool(PROGRAM_ENDED.search(full)), stat.S_ISDIR(mode), stat.S_ISREG(mode), stat.S_ISREG(mode) and os.access(full, os.X_OK)))
+    return found
+
+
+def names_in(text, kind):
+    """What a text names or imports: words that may be files, and modules as (dots, path, names taken from it)."""
+    text = text.replace("\\\n", " ")
+    words = [(w, False) for w in PROGRAM_NAME.findall(text)]
+    if kind != "words":
+        words += [(w, True) for w in STARTED_FILE.findall(text)] if kind == "sh" else []
+        words += [(w, False) for w in WITH_FOLDER.findall(text)[:400]]
+    modules = [(0, [p for p in (a or b).split(".") if p], ["__main__"]) for a, b in IMPORTED_BY_NAME.findall(text)]
+    if kind == "py":
+        for source, taken, names in IMPORTS.findall(text):
+            if source:
+                dots = len(source) - len(source.lstrip("."))
+                modules.append((dots, [p for p in source.split(".") if p], [n.split()[0] for n in taken.strip("() \t").replace("\n", ",").split(",") if re.match(r"\s*\w", n)]))
+            else:
+                modules += [(0, [p for p in n.split()[0].split(".") if p], []) for n in names.split(",") if n.strip()]
+    return list(dict.fromkeys(words)), modules, JS_IMPORT.findall(text) if kind == "js" else []
+
+
+def kind_of(name):
+    return "py" if name.endswith((".py", ".pyw")) else "js" if re.search(r"\.[cm]?[jt]s\Z", name) else "sh"
+
+
+class Schedule:
+    """What BB keeps of a schedule, and the files its runs start: named in it, and named or imported by those."""
+
+    def __init__(self, data_dir, one, project, execution, thread, sources):
+        self.id, self.keys, self.text, self.bases, self._traced = one, bool(execution.get("env")), "", [], None
+        self.data, self.home, self.apart = data_dir, os.path.expanduser("~"), ()
+        self.wider = bool(LOOKS_WIDER.search(" ".join(map(str, execution.get("env") or ()))))
+        self.script = execution.get("mode") == "script"
+        folder = execution.get("workingDirectory")
+        folder = folder if isinstance(folder, dict) else {}
+        if self.script:
+            own = os.path.join(data_dir, "plugins", "automations", "scripts", one)
+            name = execution.get("scriptFile")
+            self.text = read_plain(os.path.join(own, name)) if isinstance(name, str) else str(execution.get("script") or "")
+            self.bases = [folder["path"]] if isinstance(folder.get("path"), str) else [own] if folder.get("type") == "automation-storage" else []
+        else:
+            self.text = str(execution.get("prompt") or "")
+            self.bases = [os.path.join(data_dir, "thread-storage", thread)] if thread else []
+        self.bases += [path for owner, path in sources if owner == project and path]
+        self.steps = self.folders_in(self.text, self.bases)
+
+    def folders_in(self, text, bases):
+        folders = list(bases)
+        for word in FOLDER_NAMED.findall(text)[:200]:
+            full = _expanded(word)
+            folders += [f for f in (full, os.path.dirname(full)) if f != "/" and f not in folders and os.path.isdir(f)][:1]
+        for step in [*FOLDER_STEP.findall(text)[:20], *(w for found in MODULES_FROM.findall(text)[:5] for w in found.split(":") if w)]:
+            step = _expanded(step)
+            folders += [f for f in (os.path.normpath(os.path.join(base, step)) for base in list(folders)) if f not in folders and os.path.isdir(f)]
+        return folders[:40]
+
+    @property
+    def run_from(self):
+        """Where its program works from: the folder the wrapper goes to, or the one it is started in."""
+        folder = self.bases[0] if self.bases else None
+        for step in FOLDER_STEP.findall(self.text) if self.script else ():
+            full = os.path.normpath(os.path.join(folder or "/", _expanded(step)))
+            folder = full if os.path.isdir(full) else folder
+        return folder
+
+    def ours(self, full):
+        """A program named as one lies anywhere in the account; without an ending — where conversations work: elsewhere it is a tool."""
+        return any(_inside(full, root) for root in ((self.home, self.data, *self.apart) if PROGRAM_ENDED.search(full) else (os.path.join(self.data, "thread-storage"),)) + tuple(self.bases))
+
+    def step(self, read, at, ran):
+        """The parts one text leads to: files that are there; every name it would take a file by; the ends of the names it imports."""
+        text, words, modules, scripts = read
+        near = [os.path.dirname(at)] if at else []
+        folders = list(dict.fromkeys([*near, *ran, *self.steps]))
+        known = (at, tuple(folders), tuple(self.bases), self.apart)   # one module of many programs is looked through once
+        if at and known in FOUND_PARTS:
+            return FOUND_PARTS[known]
+        folders = list(dict.fromkeys([*folders, *self.folders_in(text, self.steps)])) if at else folders
+        if at and "sys.path" in text:
+            folders += [f for w in QUOTED_FOLDER.findall(text)[:200] for f in (os.path.normpath(os.path.join(base, w)) for base in [*near, os.path.dirname(near[0]), *self.bases])
+                        if f not in folders and os.path.isdir(f)]
+        parts, stand, taken_by = {}, set(), set()
+
+        def take(word, folders, started=False):
+            hit = False
+            for folder in [""] if os.path.isabs(word) else folders:
+                for full, program, a_folder, a_file, runs in file_at(folder + "/" + word if folder else word):
+                    if full in stand:
+                        hit = hit or full in parts
+                        continue
+                    if (program or started) and not a_folder:
+                        stand.add(full)
+                    if a_file and (program or started or runs) and (self.ours(full) or program and at is None):
+                        stand.add(full)
+                        parts[full] = hit = True
+            return hit
+
+        for word, started in words:
+            word = _expanded(word)
+            word = re.split(r"\$\{[^}]*\}|\$\w+|\{[^}]*\}|%s", word)[-1].lstrip("/") if re.search(r"[${%]", word) else word
+            if word:
+                take(word, folders, started)
+        for name in scripts:
+            base = re.sub(r"\.[cm]?js\Z", "", name)
+            for end in ("", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", "/index.js", "/index.mjs", "/index.cjs", "/index.ts"):
+                take(base + end, near)
+        for dots, path, taken in modules:
+            if not path and not dots:
+                continue
+            where = [os.path.normpath(os.path.join(near[0], *[".."] * (dots - 1)))] if dots and near else folders
+            ways = [path[:i] for i in range(1, len(path) + 1)] + [[*path, one] for one in taken]
+            if dots or path[0] not in getattr(sys, "stdlib_module_names", ()):
+                taken_by |= {"/" + "/".join(way) + end for way in ways for end in (".py", "/__init__.py")}
+            for way in ways:
+                take("/".join(way) + ".py", where)
+                take("/".join(way) + "/__init__.py", where)
+        FOUND_PARTS[known] = parts, stand, taken_by
+        return FOUND_PARTS[known]
+
+    @property
+    def traced(self):
+        """Its files that are there; the names it would take a file by; the ends of names that may be its modules; was all of it looked through."""
+        if self._traced is None:
+            found, stand, ends = self.step((self.text, *names_in(self.text, "sh" if self.script else "words")), None, [])
+            parts, stand, ends, whole = dict(found), set(stand), set(ends), True
+            self.wider = self.wider or bool(LOOKS_WIDER.search(self.text))
+            self.apart = tuple(sorted({os.path.dirname(full) for full in parts if not self.ours(full)}))   # a program of the common tools: its folder counts too
+            look, ran = list(parts), list(dict.fromkeys(map(os.path.dirname, parts)))
+            while look:
+                at = look.pop()
+                if len(parts) > PROGRAM_PARTS:
+                    whole = False
+                    break
+                if at not in READ_PARTS:
+                    try:
+                        read = read_plain(at)
+                        first = re.match(r"#!.*\b(python|node)", read)
+                        kind = kind_of(at) if PROGRAM_ENDED.search(at) or not first else {"python": "py", "node": "js"}[first.group(1)]
+                        READ_PARTS[at] = (read, *names_in(read, kind))
+                    except OSError:
+                        READ_PARTS[at] = None if PROGRAM_ENDED.search(at) else ("", [], [], [])   # a large program of the system's kind has no parts here
+                if READ_PARTS[at] is None:
+                    whole = False
+                    continue
+                self.wider = self.wider or bool(LOOKS_WIDER.search(READ_PARTS[at][0]))
+                more, names, imported = self.step(READ_PARTS[at], at, ran)
+                look += [one for one in more if one not in parts]
+                parts.update(more)
+                stand |= names
+                ends |= imported
+            self._traced = parts, stand, tuple(ends) if self.wider else (), whole
+        return self._traced
+
+    def root_of(self, folder):
+        """The project, or the storage of the conversation, the folder lies in; None — neither."""
+        stored = os.path.join(self.data, "thread-storage")
+        own = [os.path.join(stored, os.path.relpath(folder, stored).split("/")[0])] if folder != stored and _inside(folder, stored) else []
+        return max((os.path.realpath(root) for root in (*own, *self.bases) if root != stored and _inside(folder, os.path.realpath(root))), key=len, default=None)
+
+    @functools.cached_property
+    def named(self):
+        """The files the schedule's own text names: each by one name that leads to one file."""
+        found, folder = set(), self.run_from
+        for word, _ in names_in(self.text, "sh" if self.script else "words")[0]:
+            word = _expanded(word)
+            if re.search(r"[${%*?]", word):
+                continue
+            first = [os.path.normpath(os.path.join(folder or "/", word))] if folder or os.path.isabs(word) else []
+            there = {os.path.realpath(one) for one in first if os.path.isfile(one)} or {
+                os.path.realpath(one) for one in (os.path.join(base, word) for base in self.steps) if os.path.isfile(one)}
+            found |= there if len(there) == 1 else set(map(os.path.realpath, first)) if not there and PROGRAM_ENDED.search(word) else set()
+        return found
+
+    @functools.cached_property
+    def areas(self):
+        """Where its modules may lie: the folder of a file it starts, with those below; at the top of a project — that folder alone."""
+        found = set()
+        for part in {*filter(PROGRAM_ENDED.search, self.named), *self.step((self.text, *names_in(self.text, "sh" if self.script else "words")), None, [])[0]}:
+            folder = os.path.dirname(part)
+            root = self.root_of(folder)
+            alone = folder == root or any(_inside(top, folder) for top in (self.home, self.data))
+            found.add((folder, not alone))
+            if self.traced[2] and not alone:   # it looks for modules in other places too
+                above = os.path.dirname(folder)
+                found.add((os.path.join(root, os.path.relpath(folder, root).split("/")[0]) if root else folder if any(_inside(top, above) for top in (self.home, self.data)) else above, True))
+            elif self.traced[2]:
+                found.add((folder, folder == root))
+        return found
+
+    def runs(self, full):
+        """Is the file known to be a part of its program?"""
+        return full in self.traced[1]
+
+    def near(self, full):
+        """May it be one: a file named as a program lies where the program may take its modules from. Not told apart any closer."""
+        if not PROGRAM_ENDED.search(full):
+            return False
+        parts, _, ends, whole = self.traced
+        return (any(_inside(full, folder) if below else os.path.dirname(full) == folder for folder, below in self.areas)
+                or (not whole or bool(ends) and full.endswith(ends)) and any(_inside(full, root) for root in (*self.steps, *map(os.path.dirname, parts))))
+
+
+def programs_in(folder):
+    """Files named as programs in the folder and below, but for those brought from elsewhere."""
+    found = []
+    for at, folders, files in itertools.islice(os.walk(folder), 2000):
+        folders[:] = [one for one in folders if one not in ("node_modules", ".git", "__pycache__", ".venv", "venv")]
+        found += [os.path.join(at, one) for one in files if PROGRAM_ENDED.search(one)]
+        if len(found) > 2000:
+            break
+    return found
+
+
+def schedules_of(data_dir, bb):
+    """Schedules that run a program, and the live ones that ask an agent (their words may name a program too). None — could
+    not be read: not the same as «there are none»."""
+    if data_dir not in SCHEDULES:
+        SCHEDULES[data_dir] = None
+        path = os.path.join(data_dir, "plugins", "automations", "data.db") if data_dir else ""
+        if not os.path.exists(path):
+            SCHEDULES[data_dir] = []
+            return []
+        con = None
+        try:
+            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+            if not con.execute("select 1 from sqlite_master where name='automations'").fetchone():
+                SCHEDULES[data_dir] = []   # a BB that keeps none
+                return []
+            rows = con.execute("select * from automations")
+            names = [column[0] for column in rows.description]
+            rows = [dict(zip(names, row)) for row in rows.fetchall()]
+            if not {"id", "enabled", "execution", "project_id"} <= set(names):
+                return None
+            sources = []
+            if rows:
+                kept = bb.execute("select 1 from sqlite_master where name='project_sources'").fetchone() if bb else None
+                sources = bb.execute("select project_id, path from project_sources").fetchall() if kept else None
+                if sources is None:
+                    return None
+        except sqlite3.Error:
+            return None
+        finally:
+            if con:
+                con.close()
+        found = []
+        for row in rows:
+            try:
+                execution = json.loads(row["execution"] or "{}")
+                if row["enabled"] or execution.get("mode") == "script":
+                    found.append(Schedule(data_dir, str(row["id"]), row.get("project_id"), execution, row.get("target_thread_id"), sources))
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+        SCHEDULES[data_dir] = found
+    return SCHEDULES[data_dir]
+
+
+def set_by(data_dir, schedules):
+    """The people the bridge has written down as those who asked for the schedules; None among them — not written."""
+    con, people = open_ro(os.path.join(data_dir, "plugins", "telegram-projects", "data.db")), set()
+    try:
+        for one in schedules:
+            rows = [value for start in ("", "channel:*:")
+                    for (value,) in (con.execute("select value from state where key glob ?", (start + "schedule:req:*:" + one,)) if con else [])]
+            people |= set(rows) or {None}
+    finally:
+        if con:
+            con.close()
+    return people
+
+
+def names_of_archive(path):
+    """The files in an archive; None — not known."""
+    import tarfile
+    import zipfile
+    try:
+        if os.path.getsize(path) > 5_000_000:
+            return None
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as box:
+                return box.namelist()[:20_000]
+        with tarfile.open(path) as box:
+            return [one.name for one in itertools.islice(box, 20_000)]
+    except (OSError, EOFError, ValueError, tarfile.TarError, zipfile.BadZipFile):
+        return None
+
+
+PLAIN_SIGNS = str.maketrans({**dict.fromkeys("‐‑‒–—―−", "-"), **dict.fromkeys("‘’‚‛", "'"), **dict.fromkeys("“”„‟", '"'),
+                             **dict.fromkeys("\u00a0\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000", " ")})
+
+
+def text_after(tool_input, full, had, cwd):
+    """The file as the edit would leave it; ValueError — the edit does not fit the file as it is."""
+    given = tool_input if isinstance(tool_input, dict) else {"patch": tool_input}
+    patch_text = next((v for v in given.values() if isinstance(v, str) and "*** Begin Patch" in v), None)
+    if patch_text is not None:
+        return patched(patch_text, full, had, cwd)
+    for field in ("content", "file_text"):
+        if isinstance(given.get(field), str):
+            return given[field]
+    text = had
+    for one in given["edits"] if isinstance(given.get("edits"), list) else [given]:
+        old, new = (next((one[k] for k in names if isinstance(one.get(k), str)), None) for names in (("old_string", "old_str"), ("new_string", "new_str")))
+        if new is None or old is None:
+            raise ValueError("edit")
+        if not text and not old:
+            text = new
+            continue
+        if text and old and old not in text:   # as the tool does: other line ends, other quotes
+            text = text.replace("\r\n", "\n")
+            at = text.translate(PLAIN_SIGNS).find(old.translate(PLAIN_SIGNS))
+            old = text[at:at + len(old)] if at >= 0 else old
+        if not text or not old or old not in text or text.count(old) > 1 and not one.get("replace_all"):
+            raise ValueError("edit")
+        else:
+            text = text.replace(old, new)
+    return text
+
+
+def patched(text, full, had, cwd):
+    """The way apply_patch does it: only forwards, a heading must be found, lines without a place go to the end."""
+    sections = [(named.group(1), named.group(2).strip(), part) for part in re.split(r"(?m)^\s*\*\*\* (?=(?:Add|Update|Delete) File: |End Patch)", text)
+                if (named := re.match(r"(Add|Update) File: (.+)", part))]
+    exact = [one for one in sections if os.path.realpath(os.path.join(cwd, one[1])) == os.path.realpath(full)]
+    mine = exact or [one for one in sections if full.endswith("/" + os.path.normpath(one[1]))]
+    if len(mine) != 1 or "*** Move to:" in mine[0][2]:
+        raise ValueError("patch")
+    body = mine[0][2].splitlines()[1:]
+    if mine[0][0] == "Add":
+        return "\n".join(line[1:] for line in body if line.startswith("+")) + "\n"
+    if had is None:
+        raise ValueError("patch")
+    lines, at = had.split("\n"), 0
+    lines = lines[:-1] if lines[-1] == "" else lines
+
+    def place(wanted, last=False):
+        starts = range(max(0, len(lines) - len(wanted)) if last else at, len(lines) - len(wanted) + 1)
+        for same in (str, str.rstrip, str.strip, lambda line: line.strip().translate(PLAIN_SIGNS)):
+            for i in starts:
+                if [same(line) for line in lines[i:i + len(wanted)]] == [same(line) for line in wanted]:
+                    return i
+        return None
+
+    for hunk in re.split(r"(?m)^(?=@@)", "\n".join(body)):
+        rows = hunk.split("\n") if hunk else []
+        rows = rows[:-1] if rows and rows[-1] == "" else rows
+        if rows and rows[0].startswith("@@"):
+            heading = rows.pop(0)[2:].removeprefix(" ")
+            if heading:
+                found = place([heading])
+                if found is None:
+                    raise ValueError("patch")
+                at = found + 1
+        last = bool(rows) and rows[-1].startswith("*** End of File")
+        rows = rows[:-1] if last else rows
+        if not rows:
+            continue
+        old, new = [row[1:] for row in rows if not row.startswith("+")], [row[1:] for row in rows if not row.startswith("-")]
+        if not old:
+            lines += new
+            continue
+        found = place(old, last)
+        if found is None and old[-1] == "":
+            old, new = old[:-1], new[:-1] if new and new[-1] == "" else new
+            found = place(old, last)
+        if found is None:
+            raise ValueError("patch")
+        lines[found:found + len(old)], at = new, found + len(new)
+    return "\n".join(lines) + "\n"
 
 
 class TooLong(Exception):
@@ -1149,7 +1566,112 @@ class Reach:
         return None
 
     def write_problem(self, raw, cwd, away=False):
-        return READ_ONLY_REASON if self.writes_tools(raw, cwd) else self.writes_shared(raw, cwd, away)
+        return READ_ONLY_REASON if self.writes_tools(raw, cwd) else self.writes_shared(raw, cwd, away) or self.writes_program(raw, cwd, away)
+
+    def writes_program(self, raw, cwd, away=False):
+        """С162: a file a schedule runs works later, outside this check, with the account's rights."""
+        raw = raw.strip("'\"")
+        kept = schedules_of(self.data_dir, self.bb) if raw else []
+        if kept == []:
+            return None
+        words = None
+        if raw.startswith(("$", "`")):   # what it stands for is not known: the programs the line itself gives it
+            name = re.fullmatch(r"\$\{?(\w+)\}?(/.*)?", raw, re.S)
+            rest = name.group(2) or "" if name else ""
+            set_to = [w.strip() for w in re.findall(r"(?<!\w)" + name.group(1) + r"=([^\n;&|]*)", self.text)] if name else []
+            each = re.findall(r"\bfor\s+" + name.group(1) + r"\s+in\s+([^\n;]*)", self.text) if name else []
+            if name and not rest and not set_to and not each and not re.search(r"\bread\b[^;\n]*\b" + name.group(1) + r"\b", self.text):
+                return None   # set outside the line: it says nothing of a program
+            if set_to or each:
+                plain = [w.strip("'\"") + rest for found in [*set_to, *each] for w in found.split() if not re.search(r"[$`]", w)]
+                problem = next(filter(None, (self.writes_program(w, cwd, away) for w in dict.fromkeys(plain))), None)
+                if problem or not any(re.search(r"[$`]", found) for found in (each if not rest else [w for w in [*set_to, *each] if not re.match(r"[\"']?(?:\$\(|`)\s*mktemp\b", w)])):
+                    return problem
+            words = os.path.basename(rest) if rest else self.text if name else raw + " " + self.text
+            ends = re.sub(r"\$\([^()]*\)|\$\{[^}]*\}|\$\w+|`[^`]*`", "\0", raw).rsplit("\0", 1)[-1]   # what is known of its end
+            fulls = {f for one in kept or () for f in one.traced[0] if f.endswith(ends) and re.search(r"(?<![\w.-])" + re.escape(os.path.basename(f)) + r"(?![\w.-])", words)}
+        else:
+            at = os.path.normpath(os.path.join(cwd, os.path.expanduser(raw)))
+            fulls = {*self.places(raw, cwd), at, os.path.join(os.path.realpath(os.path.dirname(at)), os.path.basename(at))}
+        if kept is None:
+            named = ((PROGRAM_ENDED.search(ends) if ends else PROGRAM_NAME.search(words)) if words is not None else any(PROGRAM_ENDED.search(full) for full in fulls)
+                     or away and any(programs_in(full) for full in fulls if os.path.isdir(full)))
+            if not named or owners_turn(self.thread):
+                return None
+            return PROGRAM_UNREAD_REASON if nobody_entitled(self.thread) or STALLED.get(self.thread) is not None else None
+        for full in sorted(fulls):
+            sure = [one for one in kept if one.runs(full) or away and any(_inside(f, full) for f in one.traced[0])]
+            below = programs_in(full) if away and os.path.isdir(full) else []
+            near = any(one.near(f) for f in (full, *below) for one in kept)
+            problem = (sure or near or below or PROGRAM_ENDED.search(full)) and self.program_problem(full, sure, near)
+            if problem:
+                return problem
+        return None
+
+    def program_problem(self, full, run_by, near):
+        """run_by — the schedules known to run the file; near — it lies where one of them may take its modules from. In the turn
+        of a failure only the file the schedule itself names is changed, of all the files named as programs: whose the others
+        are is not told apart, the owner's conversation changes them."""
+        refused, stalled = nobody_entitled(self.thread), STALLED.get(self.thread)
+        if stalled is None and not (refused and (run_by or near)) or owners_turn(self.thread):
+            return None
+        if stalled is None:
+            return PROGRAM_REASON
+        ids = {one.id for one in run_by}
+        if (not any(one.id in stalled and os.path.realpath(full) in one.named for one in run_by) or any(one.keys for one in run_by)
+                or len(ids) > 1 and (len(people := set_by(self.data_dir, ids)) != 1 or None in people)):
+            return PROGRAM_EVENT_REASON
+        if str(self.event.get("tool_name") or "").lower() not in WRITES or os.path.lexists(full) and not os.path.isfile(full):
+            return PROGRAM_TOOL_REASON
+        if not any(os.path.realpath(one["file"]) == os.path.realpath(full) for one in PROGRAMS):
+            try:
+                had = read_plain(full) if os.path.lexists(full) else None
+                text = text_after(self.event.get("tool_input"), full, had, str(self.event.get("cwd") or os.getcwd()))
+            except (OSError, ValueError):
+                return PROGRAM_UNFIT_REASON
+            PROGRAMS.append({"file": full, "thread": self.thread, "schedules": sorted(ids & set(stalled)), "asked": ASKED_BY.get(self.thread) or [],
+                             "text": text, "had": had, "from": sorted({one.run_from or os.path.dirname(full) for one in run_by})})
+        return None
+
+    def programs_put(self, name, args, plain, here):
+        """Files a command puts by a folder, an archive or a search, without naming them."""
+        kept = schedules_of(self.data_dir, self.bb) if name in MOVES - {"ln"} or name in ("tar", "unzip", "find") else []
+        if kept == []:
+            return []
+        at, found = (lambda w: os.path.join(here, os.path.expanduser(w))), []
+        after = lambda *names: next((b for a, b in zip(args, args[1:]) if a in names), None) or next((w.split("=", 1)[1] for w in args if w.startswith(tuple(n + "=" for n in names if n.startswith("--")))), None)
+        under = lambda folder: [*(f for one in kept or () for f in one.traced[0] if _inside(f, os.path.realpath(folder))), *programs_in(os.path.realpath(folder))]
+        if name in MOVES:
+            to = after("-t", "--target-directory")
+            sources, to = ([w for w in plain if w != to], to) if to else (plain[:-1], (plain or [""])[-1])
+            for source in (one for one in sources if os.path.isdir(at(one))):
+                for inner in (os.path.relpath(f, at(source)) for f in programs_in(at(source))):
+                    found += [os.path.join(to, inner), os.path.join(to, os.path.basename(os.path.normpath(source)), inner)]
+            for part in (f for one in kept or () for f in one.traced[0] if _inside(f, os.path.realpath(at(to)))):   # those without an ending too
+                inner = os.path.relpath(part, os.path.realpath(at(to)))
+                if any(os.path.lexists(os.path.join(at(source), inner)) or inner.split("/")[0] == os.path.basename(os.path.normpath(at(source)))
+                       and os.path.lexists(os.path.join(os.path.dirname(os.path.normpath(at(source))), inner)) for source in sources):
+                    found.append(part)
+        elif name == "find":
+            runs = next((i for i, w in enumerate(args) if w in ("-exec", "-execdir", "-ok", "-okdir")), None)
+            program = os.path.basename(args[runs + 1]) if runs is not None and len(args) > runs + 1 else ""
+            if "-delete" in args or program in CHANGES | MOVES | {"perl", *OPEN_SHELLS} or program == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", w) for w in args[runs:]):
+                wanted = [b for a, b in zip(args, args[1:]) if a in ("-name", "-iname")]
+                starts = list(itertools.takewhile(lambda w: not w.startswith(("-", "(", "!")), args)) or ["."]
+                found = [f for start in starts for f in under(at(start)) if not wanted or any(fnmatch.fnmatch(os.path.basename(f), w) for w in wanted)]
+        elif name == "unzip" or any(re.match(r"-?[a-zA-Z]*x|--(?:extract|get)$", w) for w in args[:1]) or any(re.match(r"-[a-zA-Z]*x|--(?:extract|get)$", w) for w in args):
+            to = after("-d") if name == "unzip" else after("-C", "--directory")
+            archive = plain[0] if name == "unzip" and plain else after("-f", "--file") or next((b for a, b in zip(args, args[1:]) if re.fullmatch(r"-?[a-zA-Z]*f", a)), None)
+            there = [] if name == "tar" and any(re.match(r"-?[a-zA-Z]*O|--to-stdout$", w) for w in args if w == args[0] or w.startswith("-")) else under(at(to or "."))
+            inside = names_of_archive(at(archive)) if there and archive and "-j" not in args else None
+            off = next((int(n) for w in args if (n := re.sub(r"^--strip(?:-components)?=", "", w)) != w and n.isdigit()), 0)
+            if inside is None:   # what is in it is not known: the programs where it goes, when it is told where
+                found = there if to else []
+            else:
+                names = {os.path.normpath("/".join(one.split("/")[off:])) for one in inside if one.count("/") >= off}
+                known = {os.path.relpath(f, os.path.realpath(at(to or "."))) for f in there}
+                found = [os.path.join(to or ".", one) for one in sorted(names) if one in known or PROGRAM_ENDED.search(one)]
+        return found
 
     def writes_tools(self, raw, cwd):
         """Would a change there change how the agent's programs, or this check, start?"""
@@ -1254,7 +1776,7 @@ class Reach:
         if not shell or re.search(r"\b(?:python\d*|node|perl|ruby)\b", code):
             put = [w for found in WRITING.findall(code) for w in found if w]
             for w in put:
-                problem = self.write_problem(w, here) if "/" in w or w.startswith(("~", ".")) or RULE_FILE.match(w) else None
+                problem = self.write_problem(w, here) if "/" in w or w.startswith(("~", ".")) or RULE_FILE.match(w) else self.writes_program(w, here) if PROGRAM_NAME.fullmatch(w) else None
                 if problem:
                     return problem
             run = code[re.search(r"\b(?:python\d*|node|perl|ruby)\b", code).start():] if shell else code   # what the line reads before it is not its place
@@ -1730,6 +2252,9 @@ class Reach:
                 problem = self.write_problem(w, one, name in ("rm", "mv", "shred") and w in plain)
                 if problem:
                     return problem
+        problem = next(filter(None, (self.writes_program(w, here) for w in dict.fromkeys(self.programs_put(name, args, plain, here)))), None)
+        if problem:
+            return problem
         if name == "git" and "config" in args:
             problem = self.settings_of_git(args, words, here)
             if problem:
@@ -2695,6 +3220,7 @@ def nobody_entitled(thread):
             check = subprocess.run([os.environ.get("BB_CLI") or "bb", "telegram-projects", "check-data-access"],
                                    capture_output=True, text=True, timeout=6, env={**os.environ, "BB_THREAD_ID": thread})
             said = check.stderr.strip()
+            STALLED[thread] = stalled_of(check.stdout)
             people = json.loads(check.stdout).get("people") if check.returncode == 0 and check.stdout.strip().startswith("{") else None
             ASKED_BY[thread] = [one for one in people if isinstance(one, dict)] if isinstance(people, list) else []
             ASKED[thread] = (None if check.returncode == 0 else SCHEDULE_RIGHTS_REASON if said.startswith("tools_schedule_not_allowed")
@@ -2704,6 +3230,17 @@ def nobody_entitled(thread):
     return ASKED[thread]
 
 
+def stalled_of(said):
+    """Whose failure the turn is about: the schedules whose programs may be mended in it. None — not such a turn."""
+    try:
+        found = json.loads(said).get("stalled")
+    except (ValueError, AttributeError):
+        return None
+    return [one for one in found if isinstance(one, str)] if isinstance(found, list) else None
+
+
+STALLED = {}    # thread → what the bridge said of the turn, whatever its answer about the tools
+PROGRAMS = []   # programs of schedules this call changes after a failure
 ASKED, ASKED_BY = {}, {}   # the bridge's answer for this call; the people it named
 CHANGED = []               # shared rules this call changes at the request of a person with access
 
@@ -2942,6 +3479,8 @@ class Scope:
         self.authorized_schedule_edits = set()
         self.mark = None   # answer_mark, once it is known
         self.authorized_schedule_stops = set()   # may pause it, and nothing more
+        self.after_failure = set()   # (verb, schedule) the bridge allows in the turn that its failure began
+        self.moves = set()   # (schedule, time) the bridge allows in the turn that this schedule's own run began; without a time — switching it on again
         row = bb.execute("select project_id from threads where id=?", (thread,)).fetchone() if bb and thread else None
         self.project = row[0] if row else None
 
@@ -3198,20 +3737,25 @@ def watch_allowed(args, scope):
     return args[:1] in (["list"], ["read"], ["cancel"]) and "--all" not in args
 
 
-def without_output(args):
-    """The arguments without where the output goes: >/dev/null, 2>errors."""
-    return [a for a in args if not re.fullmatch(r"(?:[0-2]|&)?>{1,2}[^>&\s][^\s]*", a)]
+def without_output(args, schedule=False, thrown=False):
+    """The arguments without where the output goes: >/dev/null, 2> errors. The quotes are gone by now, so in a command on schedules,
+    whose flags are known, a flag's value stays whatever it is. thrown: only output thrown away is left out."""
+    out, rest = [], list(args)
+    while rest:
+        one = rest.pop(0)
+        value = schedule and out and out[-1].startswith("--") and "=" not in out[-1] and out[-1] not in BARE_FLAGS
+        if not value and re.fullmatch(r"(?:[0-2]|&)?>{1,2}/dev/null" if thrown else r"(?:[0-2]|&)?>{1,2}[^>&\s][^\s]*", one):
+            continue
+        if not value and rest and re.fullmatch(r"(?:[0-2]|&)?>{1,2}", one) and (rest[0] == "/dev/null" if thrown else not re.match(r"-|(?:auto|thr|proj)_", rest[0])):
+            rest.pop(0)
+            continue
+        out.append(one)
+    return out
 
 
 def schedules_named(args):
-    """What a command on schedules names. Output thrown away names nothing; any other word stays and is judged."""
-    out = []
-    for a in positionals(args[2:]):
-        if a == "/dev/null" and out and re.fullmatch(r"[12&]?>{1,2}", out[-1]):
-            out.pop()
-        elif not re.fullmatch(r"[12&]?>{1,2}/dev/null", a):
-            out.append(a)
-    return out
+    """What a command on schedules names. A command that changes one may only throw its output away; what it writes elsewhere stays and is judged."""
+    return positionals(without_output(args[2:], True, args[1] in SCHEDULE_MUTATIONS))
 
 
 def schedule_allowed(args, scope):
@@ -3231,10 +3775,10 @@ def schedule_allowed(args, scope):
     # No cap on schedules (owner, 23.11: "why limit?"); a burst only tells the owner once, see schedule_alert.
     if head[1] in ("create", "list"):
         return bool(target) and scope.owns(target)
-    ids = schedules_named(args)
-    # For a bound edit the author controls the schedule, not the existing target. Forcing a run
-    # still acts in the target conversation, and choosing a new target still requires reach there.
-    edits = scope.authorized_schedule_edits if head[1] in {"update", "delete", "pause", "resume"} else set()
+    ids = schedules_named(args)   # where the output goes is judged as any other writing
+    # For a bound edit the author controls the schedule, not the existing target; choosing a new target still requires
+    # reach there. A run now asks for the same right: the result goes where the schedule's results go.
+    edits = scope.authorized_schedule_edits if head[1] in SCHEDULE_MUTATIONS else set()
     if head[1] == "pause":
         edits = edits | scope.authorized_schedule_stops
     if head[1] == "update" and target is None and any(f in args or flag(args, f) for f in RUN_AGENT) and any(scope.spawns(a) for a in ids):
@@ -3246,6 +3790,9 @@ def schedule_allowed(args, scope):
         return False
     if looks:
         edits = scope.authorized_schedule_edits
+    edits = edits | {one for verb, one in scope.after_failure if verb == head[1]}
+    if move_of(args) in scope.moves:   # this time only, not a right to change the schedule
+        edits = edits | set(ids)
     return (bool(ids) and all(a in edits or scope.owns_automation(a) or looks and scope.made_automation(a) for a in ids)
             and (target is None or scope.owns(target)))
 
@@ -3318,7 +3865,7 @@ def reads_for_recall(command):
 
 
 def guest_bb_allowed(args, scope):
-    args = without_output(args)
+    args = without_output(args, args[:1] == ["automation"])
     head = args[:2]
     # Help only describes commands; it changes nothing.
     if not args or "--help" in args or "-h" in args or args[:1] == ["help"]:   # bb alone prints its help: which bb
@@ -3338,6 +3885,7 @@ def guest_bb_allowed(args, scope):
         ["telegram-projects", "react"],                                   # reactions: bridge checks chat rights
         ["telegram-projects", "bind-schedule"],                           # Д4: bridge binds to verified turn author
         ["telegram-projects", "intro"],      # С136: the introduction into this chat only, by its data access value
+        ["telegram-projects", "earlier"],    # С138: what was said in this very chat of another messenger before the call; the bridge names the chat
         ["telegram-projects", "ask-outcome"],  # С137: the outcome under the owner's own answered question
         ["skill", "list"], ["skill", "show"], ["personal-assistant", "conversation"],
         ["image-gen", "generate"], ["image-gen", "edit"], ["image-gen", "status"],
@@ -3445,10 +3993,15 @@ def guest_bb_allowed(args, scope):
 SCHEDULE_EDIT_REASON = ("Only the person who requested this bound schedule or the owner can change or delete it. "
                         "Their current Telegram request could not be verified.")
 SCHEDULE_ID_REASON = ("Run it as a command of its own with the schedule's ID written out: `bb automation update <id> --project <project> --cron …`, "
-                      "or pause, resume, delete; its output may go to /dev/null, not to a file. "
+                      "or pause, resume, delete, run; its output may go to /dev/null, not to a file. "
                       "Whoever asked for the schedule manages it here themselves; no need to ask the owner first.")
 # The bridge's own words for a schedule whose place the owner named: they say whom to ask.
 OWNER_PLACE = "schedule_place_by_owner: "
+# The same about a run that moves its own schedule: what stands in the way and what to do.
+SCHEDULE_MOVE = "schedule_move: "
+SCHEDULE_MOVE_REASON = (" A run of a schedule may move that schedule itself, when whoever set it allowed that until a date: "
+                        "`bb automation update <its id> --project <project> --at <time with its offset, 2026-01-31T09:00:00+03:00>`, with nothing else in the command.")
+SCHEDULE_MOVED_REASON = "The new time is checked when it is already there: change the time first, then resume the schedule by a separate call."
 SCHEDULE_MUTATIONS = {"update", "delete", "pause", "resume", "run"}
 SCHEDULE_ID = re.compile(r"auto_[a-zA-Z0-9_-]{1,120}")
 
@@ -3476,7 +4029,7 @@ def bound_schedule_problem(commands, mutations, scope):
             if not ids or any(not SCHEDULE_ID.fullmatch(a) for a in ids):
                 return SCHEDULE_ID_REASON
             for automation in ids:
-                if automation in granted or automation in scope.authorized_schedule_edits:
+                if automation in granted or not stop and automation in scope.authorized_schedule_edits:   # a stop is always told to the bridge
                     continue
                 # Whose rights it runs with: the request, or where its result goes and who named that place.
                 keys = [start + kind + automation for start in ("", "channel:*:") for kind in ("schedule:req:*:", "schedule:to:*:")]
@@ -3490,11 +4043,70 @@ def bound_schedule_problem(commands, mutations, scope):
                                        capture_output=True, text=True, timeout=5, env={**os.environ, "BB_THREAD_ID": scope.thread})
                 if check.returncode != 0:
                     said = (check.stderr or "").strip()
-                    return (said.startswith(OWNER_PLACE) and said[len(OWNER_PLACE):].strip()) or SCHEDULE_EDIT_REASON
+                    if args[1] in ("pause", "resume", "run"):
+                        by_event = failure_allows(automation, args[1], scope)
+                        if by_event is True:
+                            continue
+                        said = by_event or said
+                    if args[1] in ("update", "resume"):
+                        by_run = run_moves(args, scope)
+                        if by_run is True:
+                            continue
+                        if by_run:
+                            return by_run
+                    return (said.startswith(OWNER_PLACE) and said[len(OWNER_PLACE):].strip()) or SCHEDULE_EDIT_REASON + (
+                        SCHEDULE_MOVE_REASON if args[1] == "update" and not move_of(args) and any(flag(args, f) for f in ("--at", "--in", "--cron")) else "")
                 granted.add(automation)
         return None
     finally:
         bridge.close()
+
+
+EXACT_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)")
+
+
+def move_of(args):
+    """(schedule, time) of a command that gives one schedule another time and changes nothing else in it; (schedule, "") of one that resumes it."""
+    given, ids, rest = {}, [], iter(without_output(args[2:], True))
+    for one in rest:
+        name, same, value = one.partition("=")
+        if name in ("--project", "--at") and name not in given:
+            given[name] = value if same else next(rest, "")
+        elif one != "--json":
+            ids.append(one)
+    if len(ids) != 1 or not SCHEDULE_ID.fullmatch(ids[0]) or not re.fullmatch(r"[\w-]+|\$BB_PROJECT_ID|\$\{BB_PROJECT_ID\}", given.get("--project", "-")):
+        return None   # any other variable may hold more than a project
+    if args[:2] == ["automation", "resume"] and "--at" not in given:
+        return ids[0], ""
+    return (ids[0], given["--at"]) if args[:2] == ["automation", "update"] and EXACT_TIME.fullmatch(given.get("--at", "")) else None
+
+
+def run_moves(args, scope):
+    """С143: a run moves its own schedule to a time within what a person allowed, then switches it on again: BB switches a one-off
+    schedule off as its run begins. True, the words to show, or None."""
+    move = move_of(args)
+    if not move:
+        return None
+    check = subprocess.run([os.environ.get("BB_CLI") or "bb", "telegram-projects", "check-schedule-edit", move[0], *(["--move", move[1]] if move[1] else ["--moved"])],
+                           capture_output=True, text=True, timeout=5, env={**os.environ, "BB_THREAD_ID": scope.thread})
+    if check.returncode == 0:
+        scope.moves.add(move)
+        return True
+    if not move[1] and any(one == move[0] for one, _ in scope.moves):   # both in one line: the time is not changed yet
+        return SCHEDULE_MOVED_REASON
+    said = " ".join((check.stderr or "").split())
+    return said[len(SCHEDULE_MOVE):][:600] if said.startswith(SCHEDULE_MOVE) else None
+
+
+def failure_allows(automation, verb, scope):
+    """С162: in the turn that a failure of this very schedule began, the agent looks after it. True, or the bridge's words when the owner named its place."""
+    check = subprocess.run([os.environ.get("BB_CLI") or "bb", "telegram-projects", "check-schedule-edit", automation, "--event", verb],
+                           capture_output=True, text=True, timeout=5, env={**os.environ, "BB_THREAD_ID": scope.thread})
+    if check.returncode == 0:
+        scope.after_failure.add((verb, automation))
+        return True
+    said = (check.stderr or "").strip()
+    return said if said.startswith(OWNER_PLACE) else None
 
 
 ALERTS = "guest-thread-guard-alerts.jsonl"
@@ -3925,8 +4537,93 @@ def hand_back(tool_input):
                                              "updatedInput": tool_input}}), flush=True)
 
 
+PROGRAM_VERSIONS = 10   # of one file
+
+
+def keep_versions(data_dir, programs):
+    """The previous version of each program and a line about the change: the platform tells whoever set the schedule."""
+    folder = os.path.join(data_dir, "plugins", "personal-assistant")
+    for one in programs:
+        kept = None
+        if one["had"] is not None:
+            versions = os.path.join(folder, "program-versions", hashlib.sha256(one["file"].encode()).hexdigest()[:16])
+            os.makedirs(versions, mode=0o700, exist_ok=True)
+            kept = os.path.join(versions, f"{time.time_ns() // 1_000_000}-{os.path.basename(one['file'])}")
+            with open(one["file"], "rb") as was, open(os.open(kept, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
+                f.write(was.read())
+            for old in sorted(os.listdir(versions))[:-PROGRAM_VERSIONS]:
+                os.unlink(os.path.join(versions, old))
+        with open(os.path.join(folder, "program-changes.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": int(time.time() * 1000), **{k: v for k, v in one.items() if k not in ("text", "had", "from")}, "previous": kept}, ensure_ascii=False) + "\n")
+
+
+def refused_as_run(event, name, text, folder):
+    """What the conversation would be told if it ran this text itself, from this folder; None — it may."""
+    first, _, rest = text.partition("\n")
+    if first.startswith("#!"):
+        text = rest
+    if not text.strip():
+        return None
+    runner = next((run for ends, run in (((".py", ".pyw"), "python3"), (("js", "ts"), "node"), ((".rb",), "ruby"), ((".pl",), "perl"), ((".php",), "php"))
+                   if name.endswith(ends)), None)
+    if not runner and first.startswith("#!") and (named := re.search(r"\b(python|node|ruby|perl|php)", first)):
+        runner = {"python": "python3"}.get(named.group(1), named.group(1))
+    command = f"{runner} - <<'PROGRAM_END'\n{text}\nPROGRAM_END\n" if runner else text
+    notes, given, out, err, said = len(CHANGED), KNOWN.get("input"), sys.stdin, sys.stderr, io.StringIO()
+    del PROGRAMS[:]
+    try:
+        sys.stdin, sys.stderr = io.StringIO(json.dumps({**event, "cwd": folder, "tool_name": "Bash", "tool_input": {"command": command}})), said
+        code = main()
+    finally:
+        sys.stdin, sys.stderr = out, err
+    wider = code or PROGRAMS or len(CHANGED) > notes   # a program does not change programs or the common rules
+    del PROGRAMS[:], CHANGED[notes:]
+    KNOWN["input"] = given
+    return PROGRAM_TEXT_REASON + said.getvalue().strip()[:1500] if wider else None
+
+
+SET_IN_LINE = re.compile(r"^\s*(?:(?:const|let|var|export|local|readonly)\s+)?([A-Za-z_]\w*)\s*=(?!=)")
+
+
+def program_text_problem(event, one):
+    """The program as the edit leaves it does only what the conversation may do itself. What stood in it before and is not
+    open here does not close its mending: then the changed lines are judged, with those that use what they set."""
+    name, new, had = one["file"], one["text"], one["had"]
+    at = str(event.get("cwd") or os.getcwd())
+    for folder in dict.fromkeys([at, *(f for f in one["from"] if not refused_as_run(event, "x.sh", "true", f))]):
+        said = refused_as_run(event, name, new, folder)
+        if not said:
+            continue
+        if had is None or not refused_as_run(event, name, had, folder):
+            return said
+        before, after = had.splitlines(), new.splitlines()
+        old, now = set(before), set(after)
+        brought = [line for line in after if line not in old]
+        names = {found.group(1) for line in [*brought, *(line for line in before if line not in now)] if (found := SET_IN_LINE.match(line))}
+        uses = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b") if names else None
+        with_uses, had_uses = ("\n".join(line for line in lines if line not in others or uses and uses.search(line)) for lines, others in ((after, old), (before, now)))
+        said = refused_as_run(event, name, "\n".join(brought), folder)
+        if said or (said := refused_as_run(event, name, with_uses, folder)) and not refused_as_run(event, name, had_uses, folder):
+            return said
+    return None
+
+
 def judged():
+    raw = sys.stdin.read()
+    sys.stdin = io.StringIO(raw)
     code = main()
+    if code == 0 and PROGRAMS:
+        changed = list(PROGRAMS)
+        for one in changed:
+            problem = program_text_problem(json.loads(raw), one)
+            if problem:
+                print(problem, file=sys.stderr)
+                return 2
+        try:
+            keep_versions(data_dir_setting(), changed)
+        except (OSError, ValueError, TypeError):
+            print(PROGRAM_NOT_KEPT_REASON, file=sys.stderr)
+            return 2
     if code == 0 and CHANGED:
         try:
             note_changes(data_dir_setting())
@@ -4138,7 +4835,16 @@ def main():
         scope = Scope(thread, bb, data_dir)
     except (sqlite3.Error, ValueError, AttributeError):
         scope = Scope(thread, None, data_dir)
-    mutations = schedule_mutations([*commands, *inner])
+    if not guest:   # the parts of the line, for the schedules in it alone
+        try:
+            inner = [run for text in dict.fromkeys(given) if "automation" in text for run in commands_run(text)]
+        except TooLong:
+            inner = []
+    mutations = schedule_mutations(commands)
+    known = [without_output(args, True) for args in mutations]   # the same commands again, one by one: the bridge counts what it allows
+    parts = [args for args in schedule_mutations(inner) if without_output(args, True) not in known]
+    # In the owner's conversation a part is asked about when it names the schedule itself, not a variable.
+    mutations += [args for args in parts if guest or any(SCHEDULE_ID.fullmatch(a) for a in schedules_named(args))]
     if mutations:
         try:
             problem = bound_schedule_problem(commands, mutations, scope)
@@ -4154,6 +4860,8 @@ def main():
                   for a in positionals(args[2:]) if SCHEDULE_ID.fullmatch(a) and not scope.owns_automation(a) and not scope.made_automation(a)}
         for automation in sorted(looked)[:3]:   # whoever may change a schedule may look at it; a refusal here only leaves it closed
             bound_schedule_problem(commands, [["automation", "show", automation]], scope)
+            if automation not in scope.authorized_schedule_edits and scope.thread and not any(overrides_identity(command) for command in commands):
+                failure_allows(automation, "runs", scope)
     except (OSError, sqlite3.Error, ValueError, AttributeError, subprocess.TimeoutExpired):
         pass
     if assistant_guest_closed(data_dir):

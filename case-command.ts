@@ -1,3 +1,4 @@
+import { carriedOn } from "./limit-return";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
@@ -13,6 +14,7 @@ import { overdueReport, type WaitView } from "./case-waits";
 import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
 import { cleanUpCase, closerOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
+import { programResults } from "./own-runs";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
 import { appendTrace, tryTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, caseOutcome, mayName, outcomeOf, outcomeWords, placeOf, readTraces, sameSpace, type Outcome, type PlaceKind, type Trace, type Viewer } from "./traces";
 import { taskFormat, employeeTrackers, trackerRights, type CatalogSource } from "./tracker-access";
@@ -239,7 +241,7 @@ function taskState(root: string, places: string[], connected: boolean): "closed"
 }
 
 /** The people's time zone as the bridge has it; a silent bridge does not hold the command: undefined is Moscow's. */
-async function bridgeZone(sdk: BbPluginApi["sdk"], until: number): Promise<string | undefined> {
+export async function bridgeZone(sdk: BbPluginApi["sdk"], until: number): Promise<string | undefined> {
   const got = await within(() => sdk.plugins.getSettings({ pluginId: "telegram-projects" }) as Promise<{ values?: Record<string, unknown> }>, until);
   const zone = got === LATE ? undefined : got?.values?.timeZone;
   return typeof zone === "string" && zone ? zone : undefined;
@@ -275,10 +277,18 @@ export async function chatOf(sdk: BbPluginApi["sdk"], threadId: string): Promise
   return (await chatContextOf(sdk, threadId)).key;
 }
 
-const automationsList = z.array(z.object({ id: z.string(), enabled: z.boolean() }).passthrough());
+const automationsList = z.array(z.object({ id: z.string(), enabled: z.boolean(), lastRunStatus: z.string().nullish(), lastRunAt: z.number().nullish(),
+  trigger: z.object({ triggerType: z.string().optional(), cron: z.string().nullish(), runAt: z.number().nullish() }).passthrough().nullish(),
+  execution: z.object({ mode: z.string().optional() }).passthrough().nullish() }).passthrough());
+
+/** С143: one day of one month: meant for once, it comes again in a year. */
+export const yearly = (cron: string | null | undefined) => {
+  const [, , day, month] = (cron ?? "").trim().split(/\s+/);
+  return Boolean(month) && /^\d/.test(day) && /^(\d{1,2}|[a-z]{3})$/i.test(month);
+};
 
 /** Enabled schedules of every project of this BB: a case may be watched by one that lives in another project than its conversation. */
-export async function liveSchedules(sdk: BbPluginApi["sdk"], waitMs = 15_000): Promise<{ live: Set<string>; partial: boolean }> {
+export async function liveSchedules(sdk: BbPluginApi["sdk"], waitMs = 15_000, carried: Record<string, number> = {}): Promise<{ live: Set<string>; failing: Set<string>; programs: Set<string>; yearly: Set<string>; asleep: Set<string>; partial: boolean }> {
   const projects = (await sdk.projects.list({ includePersonal: true })) as { id: string }[];
   // One project that does not answer leaves its schedules unknown, not missing: the rest of the check goes on.
   const lists = await Promise.all(projects.map(p => {
@@ -288,7 +298,12 @@ export async function liveSchedules(sdk: BbPluginApi["sdk"], waitMs = 15_000): P
       new Promise<undefined>(resolve => { timer = setTimeout(resolve, waitMs, undefined); }),
     ]).catch(() => undefined).finally(() => clearTimeout(timer));
   }));
-  return { live: new Set(lists.flatMap(l => l ?? []).filter(a => a.enabled).map(a => a.id)), partial: lists.some(l => !l) };
+  const all = lists.flatMap(l => l ?? []), live = all.filter(a => a.enabled);
+  return { live: new Set(live.map(a => a.id)), failing: new Set(live.filter(a => a.lastRunStatus === "failed" &&
+    !(carried[a.id] && (a.lastRunAt ?? 0) <= carried[a.id] + 180_000)).map(a => a.id)),   // С158: its repeat did the work
+    programs: new Set(live.filter(a => a.execution?.mode === "script").map(a => a.id)),
+    yearly: new Set(live.filter(a => yearly(a.trigger?.cron)).map(a => a.id)),
+    asleep: new Set(all.filter(a => !a.enabled && a.trigger?.triggerType === "once" && (a.trigger.runAt ?? 0) > Date.now()).map(a => a.id)), partial: lists.some(l => !l) };
 }
 
 /** Environment for calling `bb telegram-projects send`: strictly the calling thread/project, never escalated. */
@@ -345,7 +360,7 @@ function isInsideDir(baseDir: string, targetPath: string): boolean {
 /** Flags: `--name value` or `--name=value`, repeated ones collected; positionals separately. */
 export function flags(argv: string[]): { pos: string[]; one: (k: string) => string | undefined; many: (k: string) => string[]; has: (k: string) => boolean } {
   const pos: string[] = [], m = new Map<string, string[]>(), bare = new Set<string>();
-  const BARE = new Set(["--here", "--all", "--closed", "--no-waiting", "--clear-deliver", "--force", "--done", "--waits"]);
+  const BARE = new Set(["--here", "--all", "--closed", "--no-waiting", "--clear-deliver", "--force", "--done", "--waits", "--daily"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--") && BARE.has(a)) {
@@ -380,10 +395,14 @@ const traceOutcome = (root: string, c: Card, outcome: Outcome, from: ChatContext
 
 const row = (r: IndexRow) => `${r.id} | ${r.state} | ${r.title} | ${r.next} | ${r.place} | ${r.by} | ${r.date}`;
 
-export const CASE_USAGE = "bb personal-assistant case open --title … [--by …] [--place …] [--message …] [--thread …] [--next …] [--promise …] [--schedule auto_…] [--space …] [--text <the assignment as given>] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …]\n"
-  + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--reminded <msgId>|--raised <msgId>|--later <msgId>|--no-waiting] [--promise …] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …] [--outcome <subject: what was decided> [--with …] [--due …]]\n"
+export const CASE_USAGE = "bb personal-assistant case open --title … [--by …] [--place …] [--message …] [--thread …] [--next …] [--promise …] [--expect <what must come out; where it is seen>] [--schedule auto_…] [--space …] [--text <the assignment as given>] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …]\n"
+  + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--reminded <msgId>|--raised <msgId>|--later <msgId>|--no-waiting] [--promise …] [--expect <what must come out; where it is seen>] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …] [--outcome <subject: what was decided> [--with …] [--due …]]\n"
   + "  | deliver <id> (--text … | --text-file …) [--file …] [--reply-to …] [--force: a person asked to send it again]\n"
-  + "  | close <id> [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed] | find <words> [--all] | check [--here|--all] [--waits]";
+  + "  | close <id> [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
+
+const DAILY_ASK = (problems: number, worked: number) => `[ежедневная сверка дел] Замечаний по делам: ${problems}; программ по расписанию, у которых была работа: ${worked}. `
+  + "Выполни `bb personal-assistant case check --all`, пройди замечания и раздел «Результаты программ»: открой сами результаты, а не журнал; порядок — навык task-tracking, «Is the result there». "
+  + "Чего не хватает — доделай и почини. Человеку пиши, только когда ему есть что узнать или решить; иначе ответь ровно NO_REPLY.";
 
 const isPosInt = (v: string | undefined): boolean => Boolean(v && /^\d+$/.test(v.trim()) && Number(v.trim()) > 0);
 
@@ -425,6 +444,7 @@ export async function runCase(
   sendBridge: BridgeSender = runBridge,
   installation?: string,
   overdueWaits = false,   // С151: the installation works through overdue waits; off — `check` only lists them
+  ownerThread?: string,   // С162: where the daily check goes
 ): Promise<{ exitCode: number; stdout?: string; stderr?: string }> {
   const [sub, ...rest] = argv;
   if (!root) return { exitCode: 1, stderr: ctx.threadId
@@ -444,7 +464,7 @@ export async function runCase(
   if (chatCtx.silent && !ownerReads) return { exitCode: 1, stderr: "Мост не ответил вовремя: этот разговор не определён, его дел отсюда не видно. "
     + "Это не «дел нет»: повтори команду через минуту." };
   const chat = chatCtx.key;
-  const all = terminal || ownerReads || f.has("--all");
+  const all = terminal || ownerReads || f.has("--all") || f.has("--daily");
   const owned = (out: string) => ownerReads ? `${out}\n${BRIDGE_SILENT_OWNER}` : out;
   if (!terminal && all && !coordinator(ctx.threadId!)) return { exitCode: 1, stderr: "--all is for the coordinator thread of this installation; here you see the cases of this chat." };
   const scope = all ? null : chat;
@@ -525,7 +545,7 @@ export async function runCase(
         const giver = typeof now === "object" && now.people.length === 1 ? String(now.people[0]) : undefined;
         const c = openCase(root, { title: f.one("--title") ?? "", chat, chatKind: chatCtx.kind, place: f.one("--place"),
           by: f.one("--by") || author?.name || undefined, byId: author?.id || giver, message: f.one("--message"),
-          thread: f.one("--thread"), next: f.one("--next"), promise: f.one("--promise"), schedule: f.one("--schedule"), space: f.one("--space"),
+          thread: f.one("--thread"), next: f.one("--next"), promise: f.one("--promise"), expect: f.one("--expect")?.trim() || undefined, schedule: f.one("--schedule"), space: f.one("--space"),
           deliver, refs: taskRefs([f.one("--title"), f.one("--text"), f.one("--next"), f.one("--promise")].filter(Boolean).join("\n"), taskFormat(installation)) });
         const dest = c.deliver ? ` Адрес ответа: ${formatDeliveryTarget(c.deliver)}.` : "";
         return { exitCode: 0, stdout: `${c.id}\nОткрыто дело «${c.title}».${dest} Расписание шага — с именем «${c.id}: <шаг>», затем case set ${c.id} --schedule <auto_…>.` };
@@ -542,7 +562,7 @@ export async function runCase(
         const c = setCase(root, id, { state: f.one("--state"), next: f.one("--next"), thread: f.one("--thread"), threadBy: worker.by, statusThread: f.one("--status-thread"),
           waitingWho: f.one("--waiting-who"), waitingWhat: f.one("--waiting-what"), waitingBack: f.one("--waiting-back"),
           noWaiting: f.has("--no-waiting"), reminded: f.one("--reminded"), raised: f.one("--raised"), later: f.one("--later"), act: overdueWaits,
-          progress: overdueWaits && Boolean(ctx.threadId) && held.thread === ctx.threadId && await closerOf(bb.sdk, ctx.threadId!) === "subthread", promise: f.one("--promise"), scheduleAdd: f.many("--schedule"),
+          progress: overdueWaits && Boolean(ctx.threadId) && held.thread === ctx.threadId && await closerOf(bb.sdk, ctx.threadId!) === "subthread", promise: f.one("--promise"), expect: f.one("--expect")?.trim() || undefined, scheduleAdd: f.many("--schedule"),
           scheduleRemove: f.many("--unschedule"), space: f.one("--space"), person: f.one("--person"),
           deliver: exp.target, clearDeliver: f.has("--clear-deliver"), note: f.one("--note"), onRefused: why => { unsaid = why; } });
         if (res.outcome) traceOutcome(root, c, res.outcome, chatCtx);
@@ -721,11 +741,11 @@ export async function runCase(
           everywhere: () => cards(null), task: c => taskState(root, c.places, connected) };
         if (waits.list) return { exitCode: 0, stdout: owned([...lostCards(root, scope), ...overdueReport(cards(scope), new Date(), waits)].join("\n") || "Просроченных ожиданий нет.") };
         const received = await receivedHere(), saidOf = await outcomeHere();
-        const schedules = await liveSchedules(bb.sdk);
+        const schedules = await liveSchedules(bb.sdk, undefined, await carriedOn(bb.storage.kv));
         const problems = checkCases(root, scope, schedules.live, new Date(),
           (places: string[]) => trackerHint(root, places, connected), id => Boolean(received(id)),
           c => received(c.id) || fresh(c, saidOf(c)) ? null : notSeenHere(c),
-          waits, schedules.partial);
+          waits, schedules.partial, f.has("--daily") ? new Set() : schedules.failing, schedules);   // a failure has its own message and reminders
         // What the case waits for has come elsewhere: the result itself, until the agent takes the wait off or closes.
         for (const r of listCases(root, scope)) {
           const c = r.state === "closed" ? null : cardOfRow(root, r);
@@ -733,7 +753,20 @@ export async function runCase(
           const said = awaits ? fresh(c, saidOf(c)) : undefined;
           if (said && (c!.waiting || !said.taken)) problems.push(`${c!.id} «${c!.title}»: итог получен — ${mayName(said)}. Ответь там, где поручили, и ${c!.waiting ? "сними ожидание или закрой" : "закрой, если всё сделано"}`);
         }
-        return { exitCode: 0, stdout: owned(problems.join("\n") || "У каждого открытого дела есть следующий шаг.") };
+        // С162: did the programs bring what they were set for? Once a day over all the cases, then the count begins anew.
+        // A person at the terminal only looks: the count stays for the agent.
+        const daily = f.has("--daily"), whole = scope === null && !terminal && !daily, open = listCases(root, scope).flatMap(r => r.state === "closed" ? [] : cardOfRow(root, r) ?? []);
+        const results = await programResults(bb.storage.kv as never, open, schedules.programs, whole);
+        if (daily) {
+          if (!problems.length && !results.worked) return { exitCode: 0 };   // no output: BB records a quiet run, no turn
+          if (!ownerThread) return { exitCode: 1, stderr: "Ежедневной сверке некуда идти: у владельца ещё нет разговора с агентом." };
+          const provider = (await bb.sdk.threads.get({ threadId: ownerThread }) as { providerId?: string }).providerId;
+          if (provider && results.resting.includes(provider)) return { exitCode: 0 };   // the limit is used up: tomorrow's check has it all
+          await bb.sdk.threads.send({ threadId: ownerThread, mode: "queue-if-active", input: [{ type: "text", mentions: [], text: DAILY_ASK(problems.length, results.worked) }] } as never);
+          return { exitCode: 0, stdout: `Сверка дел: замечаний ${problems.length}, программ с работой ${results.worked} — передано в разговор владельца.` };
+        }
+        const steps = problems.join("\n") || "У каждого открытого дела есть следующий шаг.";
+        return { exitCode: 0, stdout: owned([steps, ...(results.lines.length ? ["", "Результаты программ:", ...results.lines] : [])].join("\n")) };
       }
       default:
         return { exitCode: 2, stderr: `Usage: ${CASE_USAGE}` };

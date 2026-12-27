@@ -399,7 +399,7 @@ class GuestGuard(unittest.TestCase):
                     for args in (catalog, browser):
                         self.assertEqual(self.run_hook(session, args), expected)
                     self.assertEqual(self.run_hook(session, {"query":"знания"}, tool="mcp__bb__catalog_search"), expected)
-                    for command in ("bb image-gen services", "bb telegram-projects react --message 2", "bb telegram-projects intro", "bb telegram-projects ask-outcome --done x", "vallis-commitments list"):
+                    for command in ("bb image-gen services", "bb telegram-projects react --message 2", "bb telegram-projects intro", "bb telegram-projects earlier --last 20", "bb telegram-projects ask-outcome --done x", "vallis-commitments list"):
                         self.assertEqual(self.run_hook(session, {"command":command}), 0, command)
         self.assertEqual(self.run_hook("s-owner", catalog), 0)
 
@@ -990,9 +990,9 @@ class GuestGuard(unittest.TestCase):
         for who in ("yes", "no"):
             with patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", ""), "FIXTURE_APPROVED": who}):
                 for lines, code in ((("pause auto_script", "resume auto_script", "delete auto_script", "update auto_script --cron '0 * * * *' --timezone Europe/Moscow", "update auto_script --name x",
-                                      "update auto_script --prompt x --target-thread thr_group", "show auto_script", "runs auto_script --limit 5", "runs auto_keys"), 0 if who == "yes" else 2),
+                                      "update auto_script --prompt x --target-thread thr_group", "show auto_script", "runs auto_script --limit 5", "runs auto_keys", "run auto_script"), 0 if who == "yes" else 2),
                                     (("update auto_script --prompt x", "update auto_script --prompt x --provider codex --model m", "update auto_script --script 'echo'",
-                                      "update auto_script --script-file /tmp/x", "update auto_script --interpreter sh", "update auto_script --env-json '{}'", "run auto_script",
+                                      "update auto_script --script-file /tmp/x", "update auto_script --interpreter sh", "update auto_script --env-json '{}'", "run auto_other", "run auto_script auto_other",
                                       "update auto_script --prompt x --target-thread thr_owner", "show auto_keys", "show auto_other", "runs auto_other",
                                       "update auto_other --cron '0 * * * *'", "pause auto_other", "resume auto_other", "delete auto_other"), 2)):
                     for line in lines:
@@ -1024,9 +1024,11 @@ class GuestGuard(unittest.TestCase):
 
         pause, update = "bb automation pause auto_mine", "bb automation update auto_mine --prompt fixture"
         self.assertEqual(ask(pause), (0, "", ["--stop"]))
-        for command in (update, "bb automation delete auto_mine", "bb automation resume auto_mine", "bb automation run auto_mine"):
+        # С162: for resume and run the bridge is asked once more — whether this turn is about a failure of the schedule.
+        for command, asked in ((update, [""]), ("bb automation delete auto_mine", [""]), ("bb automation resume auto_mine", ["", "--event resume", "--moved"]),
+                               ("bb automation run auto_mine", ["", "--event run"])):
             with self.subTest(command=command):
-                self.assertEqual(ask(command), (2, "Ask the owner to change it.", [""]))
+                self.assertEqual(ask(command), (2, "Ask the owner to change it.", asked))
         # Leave to pause is not leave to edit, in either order within one command.
         self.assertEqual(ask(pause + " && " + update), (2, "Ask the owner to change it.", ["--stop", ""]))
         self.assertEqual(ask(update + " && " + pause), (2, "Ask the owner to change it.", [""]))
@@ -1038,6 +1040,105 @@ class GuestGuard(unittest.TestCase):
                     self.assertEqual(code, 2)
                     self.assertTrue(words.startswith("Only the person who requested this bound schedule"), words)
 
+    def test_a_run_moves_its_own_schedule_within_what_was_allowed(self):
+        # С143: the bridge knows whose run began the turn and until when it may be moved; here the exact command and the time it is asked about.
+        now, late = "2026-12-25T17:20:00+03:00", "2027-01-15T09:00:00Z"
+        self.schedule_target("auto_far", "thr_person")
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.executemany("insert into state values(?,?)", [(f"schedule:req:5:thr_group:{one}", "102") for one in ("auto_mine", "auto_far", "auto_owner")])
+        stub, calls = os.path.join(self.dir, "bb"), os.path.join(self.dir, "calls")
+        with open(stub, "w") as f:
+            f.write(f"""#!/bin/sh
+echo "$*" >> {calls}
+case "$*" in
+"telegram-projects check-schedule-edit auto_mine --move {now}"|"telegram-projects check-schedule-edit auto_far --move {now}") exit 0;;
+"telegram-projects check-schedule-edit auto_mine --moved") [ "$FIXTURE_MOVED" = yes ] && exit 0; echo "schedule_move: Its time is past." >&2; exit 1;;
+"telegram-projects check-schedule-edit auto_mine --stop") exit 0;;
+*" --move {late}") echo "schedule_move: It may be moved until 28.12. Ask whoever set it." >&2; exit 1;;
+esac
+echo schedule_edit_requester_required >&2; exit 1
+""")
+        os.chmod(stub, 0o700)
+        update = "bb automation update auto_mine --project proj_team "
+        with patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", "")}):
+            for session in ("s-group", "s-owner"):
+                for line in (update + f"--at {now}", f"bb automation update --at={now} --project proj_team auto_mine --json", update + f"--at '{now}' 2>&1",
+                             f"bb automation update auto_far --project proj_team --at {now}"):
+                    self.assertEqual(self.run_hook(session, {"command": line}), 0, (session, line))
+                for rest in ("--cron '20 17 25 12 *' --timezone Europe/Moscow", "--in 5m", "--at 17:20", "--at 2026-12-25T17:20:00", "--at $T", f"--at {now} --prompt x", f"--at {now} --name x",
+                             f"--at {now} --target-thread thr_group", f"--at {now} --script-file ./x.sh", f"--at {now} --at {late}", f"--at {now} auto_owner", f"--at {now} --in 5m", "--prompt x"):
+                    result = self.hook_result(session, {"command": update + rest})
+                    self.assertEqual(result.returncode, 2, (session, rest))
+                    self.assertEqual("with its offset" in result.stderr, rest != "--prompt x", (rest, result.stderr))
+                self.assertNotIn("with its offset", self.hook_result(session, {"command": f"bb automation update auto_owner --project proj_team --at {now}"}).stderr)
+                for line in (f"bb automation update auto_owner --project proj_team --at {now}", update + f"--at {now}; " + update + "--prompt x",
+                             update + f"--at {now}; bb automation delete auto_mine --project proj_team", f"P='proj_team --name x'; bb automation update auto_mine --project $P --at {now}",
+                             f"BB_THREAD_ID=thr_owner {update}--at {now}"):
+                    self.assertEqual(self.run_hook(session, {"command": line}), 2, (session, line))
+                result = self.hook_result(session, {"command": update + f"--at {late}"})
+                self.assertEqual((result.returncode, result.stderr.strip()), (2, "It may be moved until 28.12. Ask whoever set it."))
+                resume = "bb automation resume auto_mine --project proj_team"   # BB switched it off as its run began
+                for moved, line, code, words in (("yes", resume, 0, ""), ("yes", resume + " auto_far", 2, ""), ("yes", "bb automation resume auto_far --project proj_team", 2, ""),
+                                                 ("no", resume, 2, "Its time is past."), ("no", update + f"--at {now} && " + resume, 2, "by a separate call"),
+                                                 ("yes", resume + "; bb automation run auto_mine --project proj_team", 2, "")):
+                    with patch.dict(os.environ, {"FIXTURE_MOVED": moved}):
+                        result = self.hook_result(session, {"command": line})
+                    self.assertEqual(result.returncode, code, (session, moved, line))
+                    self.assertIn(words, result.stderr, line)
+        with open(calls) as f:
+            self.assertEqual({line.split(" --move ")[1].strip() for line in f if " --move " in line}, {now, late})
+
+    def test_the_bridge_is_asked_once_about_each_command(self):
+        # It counts what it allows: a run after a failure, a move. Every question also takes time.
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.execute("insert into state values(?,?)", ("schedule:req:5:thr_group:auto_mine", "102"))
+        stub, calls = os.path.join(self.dir, "bb"), os.path.join(self.dir, "calls")
+        with open(stub, "w") as f:
+            f.write(f'#!/bin/sh\necho "$*" >> {calls}\ncase "$*" in *"--event run"|*--moved|*--move\\ *) exit 0;; esac\necho schedule_edit_requester_required >&2; exit 1\n')
+        os.chmod(stub, 0o700)
+        run, resume = "bb automation run auto_mine --project proj_team", "bb automation resume auto_mine --project proj_team"
+        with patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", "")}):
+            for session in ("s-group", "s-owner"):
+                for line, asked in ((run, ["", "--event run"]), (run + " >/dev/null 2>&1; echo $?", ["", "--event run"]), (run + "; " + run, ["", "--event run"] * 2), (resume, ["", "--event resume", "--moved"]),
+                                    ("bb automation update auto_mine --project $BB_PROJECT_ID --at 2026-12-28T09:00:00Z 2>&1 | tail -3", ["", "--move 2026-12-28T09:00:00Z"])):
+                    open(calls, "w").close()
+                    self.assertEqual(self.run_hook(session, {"command": line}), 0, (session, line))
+                    with open(calls) as f:
+                        self.assertEqual([one.split("auto_mine", 1)[1].strip() for one in f if "check-schedule-edit" in one], asked, (session, line))
+
+    def test_a_command_inside_another_is_asked_about_in_the_owner_s_conversation_too(self):
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.execute("insert into state values(?,?)", ("schedule:req:5:thr_group:auto_mine", "102"))
+        stub = os.path.join(self.dir, "bb")
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\n[ "$FIXTURE_APPROVED" = yes ]\n')
+        os.chmod(stub, 0o700)
+        change = "bb automation update auto_mine --project proj_team --name x"
+        for who, code in (("yes", 0), ("no", 2)):
+            with patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", ""), "FIXTURE_APPROVED": who}):
+                for line in (change, f"OUT=$({change}); echo $OUT", f"({change})", f"cd . && ({change} | tail -1)"):
+                    self.assertEqual(self.run_hook("s-owner", {"command": line}), code, (who, line))
+                for line in ("OUT=$(bb automation list --project proj_team); echo $OUT", "R=$(bb automation run $ID --project proj_team --json); echo $R"):
+                    self.assertEqual(self.run_hook("s-owner", {"command": line}), 0, line)
+
+    def test_where_the_output_of_a_schedule_command_goes_is_judged_by_itself(self):
+        closed = os.path.join(self.data, "thread-storage", "thr_owner", "x.txt")
+        for line, code in (("pause auto_mine >/dev/null 2>&1", 0), ("runs auto_mine --limit 3 >runs.txt", 0), ("runs auto_mine --limit 3 > runs.txt 2> errors.txt", 0),
+                           (f"runs auto_mine --limit 3 > {closed}", 2), ("pause auto_mine > auto_owner", 2), ("runs auto_mine > --project proj_team", 2), ("pause auto_mine > x auto_owner", 2), ("update auto_mine --name '>n' auto_owner", 2), ("update auto_mine --name '> 100'", 0), (f"runs auto_mine --limit 3 >{closed}", 2), ("pause auto_owner >/dev/null", 2)):
+            self.assertEqual(self.run_hook("s-group", {"command": "bb automation " + line}, cwd=self.dir), code, line)
+
+    def test_a_stop_is_told_to_the_bridge_beside_another_change(self):
+        with sqlite3.connect(os.path.join(self.data, "plugins", "telegram-projects", "data.db")) as con:
+            con.execute("insert into state values(?,?)", ("schedule:req:5:thr_group:auto_mine", "102"))
+        stub, calls = os.path.join(self.dir, "bb"), os.path.join(self.dir, "calls")
+        with open(stub, "w") as f:
+            f.write(f'#!/bin/sh\necho "$*" >> {calls}\n')
+        os.chmod(stub, 0o700)
+        with patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", "")}):
+            self.assertEqual(self.run_hook("s-group", {"command": "bb automation update auto_mine --name x --project proj_team; bb automation pause auto_mine --project proj_team"}), 0)
+        with open(calls) as f:
+            self.assertIn("telegram-projects check-schedule-edit auto_mine --stop\n", f.readlines())
+
     def test_leave_to_pause_reaches_a_schedule_of_another_target_only_for_the_pause(self):
         spec = importlib.util.spec_from_file_location("schedule_stop_guard", HOOK)
         guard = importlib.util.module_from_spec(spec)
@@ -1046,7 +1147,7 @@ class GuestGuard(unittest.TestCase):
             bridge.execute("insert into state values(?,?)", ("schedule:req:5:thr_origin:auto_owner", "102"))
         ok = SimpleNamespace(returncode=0, stderr="")
         with sqlite3.connect(os.path.join(self.data, "bb.db")) as db:
-            for granted, reach in (("pause", {"pause"}), ("update", {"pause", "update", "delete", "resume"})):
+            for granted, reach in (("pause", {"pause"}), ("update", {"pause", "update", "delete", "resume", "run"})):
                 scope = guard.Scope("thr_group", db, self.data)
                 with patch.object(guard.subprocess, "run", return_value=ok):
                     self.assertIsNone(guard.bound_schedule_problem([], [["automation", granted, "auto_owner"]], scope))
@@ -1114,7 +1215,8 @@ class GuestGuard(unittest.TestCase):
                             self.assertTrue(guard.guest_bb_allowed(args, scope))
                             self.assertTrue(guard.guest_bb_allowed(["automation", "update", "auto_owner", "--target-thread", "thr_child"], scope))
                             self.assertFalse(guard.guest_bb_allowed(["automation", "update", "auto_owner", "--target-thread", "thr_owner"], scope))
-                            self.assertFalse(guard.guest_bb_allowed(["automation", "run", "auto_owner"], scope))
+                            self.assertTrue(guard.guest_bb_allowed(["automation", "run", "auto_owner"], scope))
+                            self.assertFalse(guard.guest_bb_allowed(["automation", "run", "auto_unknown"], scope))
 
     def test_guest_may_read_help_and_its_own_thread(self):
         for cmd in ("bb thread spawn --help", "bb thread show --json", "bb thread context --self --json",

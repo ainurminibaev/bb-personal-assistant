@@ -328,6 +328,74 @@ def configure_owner_chat(project_id, status, run=subprocess.run):
             else "Owner chat: bound; the owner's first message starts the conversation.")
 
 
+DAILY_CASES = "bb personal-assistant case check --daily"
+
+
+def configure_daily_cases(project_id, call=None):
+    """С162: one daily check of the cases and of what the programs brought, set as a program: it wakes the owner's
+    conversation only when there is something to go through. A schedule somebody set for it already is left as it is.
+    Returns one readiness line."""
+    import acceptance
+    call = call or bb
+    found = call("automation", "list", "--project", project_id)
+    found = found if isinstance(found, list) else found.get("automations", [])
+    texts = [(a, acceptance.task_text(a)) for a in found]
+    ours = next((a for a, text in texts if "case check --daily" in text), None)
+    if ours:
+        return "Daily check of cases: set." if ours.get("enabled") else "Daily check of cases: set and paused — left as it is."
+    if any(a.get("enabled") and "case check --all" in text for a, text in texts):
+        return "Daily check of cases: an agent's schedule does it with a turn every day — replace it: pause it and run this step again."
+    values = call("plugin", "config", "telegram-projects")
+    zone = str(values.get("values", values).get("timeZone") or "").strip() or "Europe/Moscow"
+    call("automation", "create", "--project", project_id, "--name", "Ежедневная сверка дел и результатов программ",
+         "--cron", "0 10 * * *", "--timezone", zone, "--script", DAILY_CASES, "--interpreter", "bash")
+    return "Daily check of cases: set, every day at 10:00; no turn on a day without work and overdue cases."
+
+
+# An older bridge tells the person «ask again» and closes the message: the carried-on turn's answer would not reach a group or
+# a private chat, and the person, having asked again, would get the work done twice.
+LIMIT_WAIT_BRIDGE = (0, 9, 119)
+LIMIT_WAIT_USUAL = "6 hours"
+
+
+def limit_wait_refusal(call=None):
+    """Why the longer wait must not be set here, or an empty line."""
+    try:
+        bridge = next((p for p in (call or bb)("plugin", "list")["plugins"] if p["id"] == "telegram-projects"), {})
+    except Exception as error:
+        return f"the bridge is not known ({type(error).__name__})"
+    version = bridge.get("version") or ""
+    if stable_version(version) < LIMIT_WAIT_BRIDGE:
+        return f"first the bridge 0.9.119 or newer (here {version or 'none'})"
+    return "" if bridge.get("status") == "running" else f"the bridge {version} does not run ({bridge.get('status') or 'no answer'})"
+
+
+def limit_wait_off(call=None):
+    """Before the bridge goes back below 0.9.119: BB's own wait, as it was."""
+    call = call or bb
+    values = call("plugin", "config", "provider-retry")
+    if values.get("values", values).get("maximumWait") == "No limit":
+        call("plugin", "config", "provider-retry", "set", "maximumWait", LIMIT_WAIT_USUAL)
+    return f"Turns broken by the model's limit: BB waits {LIMIT_WAIT_USUAL} at most, as before."
+
+
+def configure_limit_wait(call=None):
+    """С158: BB repeats a turn broken by the model's limit when the limit opens, but by default only if that is within six
+    hours; a weekly limit stays closed for days. An employee's BB waits as long as it takes, the plugin lets the repeats
+    go one by one. Only for an employee: an assistant shares BB with the owner's own threads. Returns one line."""
+    call = call or bb
+    refusal = limit_wait_refusal(call)
+    if refusal:
+        return f"Turns broken by the model's limit: not carried on — {refusal}, then python3 setup.py limit-wait."
+    values = call("plugin", "config", "provider-retry")
+    now = values.get("values", values).get("maximumWait")
+    if now is None:
+        return "Turns broken by the model's limit: this BB has no automatic retry — they are not carried on."
+    if now != "No limit":
+        call("plugin", "config", "provider-retry", "set", "maximumWait", "No limit")
+    return "Turns broken by the model's limit: carried on when it opens" + ("." if now == "No limit" else f" (BB waited {now} at most).")
+
+
 def configure_curators(description, employee):
     """С94: the employee's curators (passport) lead its topics with the owner — the bridge's `curators`."""
     ids, missing = organization.curator_ids(description, employee)
@@ -443,10 +511,13 @@ def configure_avatar(folder, employee, data_dir, values, call=telegram_call, run
     return f"Avatar: set from {picture.name}."
 
 
-def configure_access(description, owner):
+def configure_access(description, owner, working=False):
     """The organization's people (organization.yml `people`, curators among them) are approved in the bridge of a new
     employee: they may give it tasks in groups and its groups stay theirs (25.11: the curator was missing, a group of
-    the curator became a guest one). People already approved stay; the owner is not listed. Returns one line."""
+    the curator became a guest one). People already approved stay; the owner is not listed. Returns one line.
+
+    A working installation (its private chat was bound by an earlier run): the list is the owner's, an update neither
+    opens nor closes access; what differs from the description is only named."""
     people = (description or {}).get("people") or {}
     wanted = []
     for name, value in people.items():
@@ -458,6 +529,14 @@ def configure_access(description, owner):
     current = bb("plugin", "rpc", "call", "telegram-projects", "rightsAccess") or []
     known = {p.get("id") for p in current}
     added = [p for p in wanted if p["id"] not in known]
+    if working:
+        described = {p["id"] for p in wanted}
+        extra = [str(p.get("name") or p.get("id")) for p in current if p.get("id") not in described and p.get("id") != owner]
+        differs = [text for text in (
+            "described, without access — " + ", ".join(p["name"] for p in added) if added else "",
+            "with access, not described — " + ", ".join(extra) if extra else "") if text]
+        return "Access: unchanged by the update" + ("; differs from organization.yml: " + "; ".join(differs)
+                                                    + ". The owner decides, in the bridge's access list." if differs else ".")
     if added:
         import tempfile
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
@@ -755,6 +834,15 @@ def apply_egress(setting, home=None):
 
 
 def main():
+    from updates import installation_lock
+    if sys.argv[1:2] in (["acceptance"], ["completeness"], ["questions"]) or sys.argv[1:3] == ["tools", "status"] \
+            or {"-h", "--help"} & set(sys.argv[1:]):
+        return _main()   # they only look
+    with installation_lock.installer():   # the update executor waits for the installer, and the installer for it
+        return _main()
+
+
+def _main():
     if sys.argv[1:2] == ["codex-vallis-policy"]:
         parser = argparse.ArgumentParser(description="Install or remove the native Codex guest Vallis policy for this BB account.")
         parser.add_argument("--remove", action="store_true")
@@ -779,6 +867,29 @@ def main():
         return guest_guard_main(sys.argv[2:])
     if sys.argv[1:2] == ["channel-folders"]:
         return channel_folders_main(sys.argv[2:])
+    if sys.argv[1:2] == ["daily-cases"]:
+        parser = argparse.ArgumentParser(description="Set the one daily check of cases and programs' results, if it is not set yet.")
+        parser.add_argument("--project", help="the project of the employee; by default the one of the plugin's settings")
+        project = parser.parse_args(sys.argv[2:]).project or (bb("plugin", "config", "personal-assistant").get("values") or {}).get("projectId")
+        if not project:
+            sys.exit("Name the project: --project proj_…")
+        print(configure_daily_cases(project))
+        return
+    if sys.argv[1:2] == ["limit-wait"]:
+        if sys.argv[2:] not in ([], ["--off"]):
+            sys.exit("usage: python3 setup.py limit-wait [--off] — an employee's BB keeps the turns the model's limit broke until it opens; "
+                     "--off, before the bridge goes back below 0.9.119, returns BB's own wait")
+        if sys.argv[2:]:
+            print(limit_wait_off())
+            return
+        kind = (bb("plugin", "config", "telegram-projects").get("values") or {}).get("installKind")
+        if kind != "employee":
+            sys.exit("Only for an employee: here BB also has the owner's own threads, and the wait would change for all of them.")
+        refusal = limit_wait_refusal()
+        if refusal:
+            sys.exit(f"Not set, nothing is changed: {refusal}.")
+        print(configure_limit_wait())
+        return
     if sys.argv[1:2] == ["acceptance"]:
         sys.exit(acceptance_main(sys.argv[2:]))
     if sys.argv[1:2] == ["server-modules"]:
@@ -1096,6 +1207,9 @@ def main():
     preferences = bb("plugin", "rpc", "call", "telegram-projects", "preferences")
     print(f"Workspace registered as BB project {project['id']}.")
     print(configure_owner_chat(project["id"], status), flush=True)
+    print(configure_daily_cases(project["id"]), flush=True)
+    if clone is not None:
+        print(configure_limit_wait(), flush=True)
     bridge_values = bb("plugin", "config", "telegram-projects")
     print(files_readiness(bridge_values.get("values", bridge_values), args.machine), flush=True)
     if clone is not None:
@@ -1103,7 +1217,9 @@ def main():
         line = configure_avatar(root, employee, data_dir, values.get("values", values))
         if line:
             print(line, flush=True)
-        print(configure_access(description, status.get("owner")), flush=True)
+        bound = bb("plugin", "config", "personal-assistant")
+        bound = bound.get("values", bound).get("projectId")
+        print(configure_access(description, status.get("owner"), working=bool(bound)), flush=True)
     status = bb("plugin", "rpc", "call", "telegram-projects", "status")
     personal = [b for b in status["chatBindings"] if b.get("topicId") == 0
                 and b.get("threadId") and b.get("projectId") == project["id"]]

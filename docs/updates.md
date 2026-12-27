@@ -53,7 +53,8 @@ vallis-updates profile --name kit --id <permanent id> --organization org --role 
     --backup-stamp '/var/backups/kit/*.tar.zst' --mailbox-key-file /etc/vallis/updates/kit.key
 ```
 
-`mode`: `off` (not looked at), `observe` (stage 2), `ask` and `auto` (later stages). Rings: `stand`, `canary`,
+`mode`: `off` (not looked at), `observe` (stage 2), `ask` (a later stage) and `auto` (one line
+updates itself, below). Rings: `stand`, `canary`,
 `early`, `main`, `owner`.
 
 ## One pass of the executor
@@ -118,4 +119,36 @@ cut with a count; outside-the-list findings are grouped by name with the number 
 Per installation, after the coordinator's word: the first employee, three days, then the next; the owner's assistant
 on the shared BB — by the owner's own word. `deploy/updates/install.sh` puts the code and the units with the timer
 stopped; `--enable` starts it; `--mailbox` adds the mailbox; `--remove` takes it all away (state and profiles stay).
-The executor runs with `Nice=15`, idle I/O, 25% CPU, 300 MB memory.
+The executor runs with `Nice=15`, idle I/O, 25% CPU, 700 MB memory.
+
+## The line that updates itself: context-mode
+
+The executor changes one line of the list without a person, and only where the installation's profile says `"mode": "auto"`
+(`vallis-updates profile … --mode auto`; `observe` by default, and a repeated run of the installer keeps what stands). Which line it is
+stands in the code (`SELF_APPLY` in `updates/apply.py`), not in the release: another line of a signed release changes nothing.
+
+1. The release names the version and the print of its files (`artifact`: the sha256 of `SHA256SUMS` of the package). `release zero` takes
+   both from the report of the stand, so a version that did not stand there cannot be named.
+2. In the installation's window the package is put aside and compared with the print. Another package, a needed Node that is not there —
+   the version is refused, nothing has been touched. Where BB has the plugin `context-mode-rollout` switched on, the line is left to it.
+3. No turn may run. New turns are held in BB's own line (`bb concurrency-limit global 0`) and go on afterwards; a limit of 0 somebody else
+   has set puts the update off. That no turn runs and that nothing was recorded is looked at again right before the replacement.
+4. A snapshot (program, records, settings), the replacement by renaming, the check: the version, every file, the hooks, a record left by a
+   trial call. Open sessions that run the old program are closed; their conversations go on with the next turn.
+5. The snapshot is kept until the first record of a real turn. An error, or turns without records for 30 minutes, bring back the previous
+   version with its records (a settings file somebody changed meanwhile stays as it is); **records made after the snapshot are lost then**. This version is not tried here again.
+6. A break (a restart of the server, a timeout) is finished by `vallis-updates recover`: after every pass, at the start of the server and at
+   the start of the next pass; `setup.py` and the executor take the same lock of the
+   installation's account, so neither starts in the middle of the other. Settings are put back only while nobody else could have changed them, or
+   when the hooks are out of order without that and no new one was allowed meanwhile. It leaves the new version whole or the previous one whole, and gives the limit back.
+
+**Hooks.** Codex runs a hook only after it is allowed. The hooks of context-mode are allowed by its own `setup`, for this account, and only
+when the files are those of the release and the command is exactly ours. A changed command, changed files or a hook of anybody else are never
+allowed by the executor, and a hook a person switched off stays off. The hooks of others that ran before must run afterwards, the guard of the
+guest conversations first of all: Codex keeps a permission by the place in the list, so anything that would rewrite the list is refused. Hooks managed for the whole server (`/etc/codex/requirements.toml`) are not used: Codex does not notice a changed
+file there, the file is common to all accounts of the server, and its strict mode would switch off the guard of the guest conversations.
+
+**What is seen.** The row of the line has `watch`: the files, the hooks (`trusted`, `waiting`, `altered`, `absent`), the last record and
+whether turns go on without records. The reasons (behind for more than a day, hooks not allowed, silence, a version that did not stand) are
+in the summary; with `--alert COMMAND …` in the profile the owner gets each reason once, e.g.
+`--alert bb telegram-projects send --person owner --text`. It is said again only after it closed and came back.

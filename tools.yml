@@ -816,7 +816,7 @@ tools:
     kind: service
     check_commands: [/usr/local/bin/vallis-updates]
     check_units: [vallis-updates.timer]
-    units: [vallis-updates.service]
+    units: [vallis-updates.service, vallis-updates-recover.service]
     names: [vallis-updates]
     installs: [assistant, employee, agents]
     scope: server

@@ -48,6 +48,8 @@ class SetupLanguageTest(unittest.TestCase):
                         return [{"id": "project", "sources": [{"hostId": "host", "path": str((Path(work) / "ws").resolve())}]}]
                     elif args[-1] == "status":
                         return {"chatBindings": []}
+                    elif args[0] == "automation":   # the one daily check of the cases
+                        return []
                     elif args[-1] == "preferences":
                         return {"tokenPresent": False}
                     else:
