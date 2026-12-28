@@ -525,6 +525,7 @@ def launch():
                f"-u {unit()})")
 
 
+PROGRAM_FILE = re.compile(r"/plugins/automations/scripts/(auto_[A-Za-z0-9_-]{1,120})/[^/]+$")   # where BB keeps a program on a schedule
 CHECK_TAB, CHECK_PAGE = "status-check", "https://example.com"   # no conversation's tab: those begin with its thread's ID
 
 
@@ -554,26 +555,110 @@ def own_processes(proc="/proc"):
         return False
 
 
-def conversation():
-    """The BB conversation this command works for."""
+def program(proc="/proc", pid=None):
+    """The scheduled program this command runs in: (schedule, run, its environment). None — not one, or it was not BB that started it."""
+    pid, chain = pid or os.getppid(), []
+    for _ in range(60):
+        if pid <= 1:
+            break
+        chain.append(pid)
+        try:
+            pid = int(Path(f"{proc}/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+    for n, one in enumerate(chain):
+        try:
+            words = Path(f"{proc}/{one}/cmdline").read_bytes().split(b"\0")
+            put = next((m for w in words[1:2] if (m := PROGRAM_FILE.search(os.fsdecode(w)))), None)
+            if not put:
+                continue
+            env = {os.fsdecode(k): os.fsdecode(v) for k, v in
+                   (v.split(b"=", 1) for v in Path(f"{proc}/{one}/environ").read_bytes().split(b"\0") if b"=" in v)}
+        except OSError:
+            return None
+        schedule, run_id = env.get("BB_AUTOMATION_ID"), env.get("BB_AUTOMATION_RUN_ID")
+        # Only a program BB itself started counts.
+        if schedule == put[1] and run_id and any(serves(above, env.get("BB_SERVER_URL"), proc) for above in chain[n + 1:]):
+            return schedule, run_id, env
+        return None
+    return None
+
+
+def serves(pid, url, proc="/proc"):
+    """Whether this process keeps the local port BB answers on."""
+    try:
+        port = urlsplit(url or "").port
+        rows = [line.split() for name in ("tcp", "tcp6") if Path(f"{proc}/net/{name}").exists()
+                for line in Path(f"{proc}/net/{name}").read_text().splitlines()[1:]]
+        kept = {f"socket:[{row[9]}]" for row in rows if row[3] == "0A" and int(row[1].rsplit(":", 1)[1], 16) == port}
+        files = list(Path(f"{proc}/{pid}/fd").iterdir()) if port and kept else []
+    except (OSError, ValueError, IndexError):
+        return False
+    for one in files:
+        try:
+            if os.readlink(one) in kept:
+                return True
+        except OSError:   # closed meanwhile
+            continue
+    return False
+
+
+def program_conversation(schedule, run_id, env):
+    """The conversation that made this schedule and whether it is the owner's own; refused in words when the browser is not for it now."""
+    if (schedule, run_id) not in TOLD:
+        said = ask_platform(env, "program-conversation", "--automation", schedule, "--run", run_id)
+        if said is None:
+            raise Fail("the platform does not say now whose program this is, so the browser is not opened: the next run tries again")
+        if said.returncode != 0:
+            raise Fail(said.stderr.strip()[:600] or "this program has no conversation it may work for")
+        try:
+            told = json.loads(said.stdout)
+            TOLD[schedule, run_id] = str(told["thread"]), told["kind"] == "owner"
+        except (ValueError, KeyError, TypeError):
+            raise Fail("the platform's answer about this program is not understood, so the browser is not opened") from None
+    return TOLD[schedule, run_id]
+
+
+TOLD = {}
+
+
+def acting():
+    """For whom this command works: the conversation, its environment and whether it is the owner's own (None — not asked yet).
+    An agent's command — its conversation. A scheduled program — the conversation that made the schedule, by its rights right now."""
     env = agent_env()
-    if not env and own_processes():
+    if env:
+        return env["BB_THREAD_ID"], env, None
+    if own_processes():
         raise Fail("the command runs in the agent's sandbox, where the conversation above it is not visible: the browser works in a "
                    "conversation with permission mode auto or full, not accept-edits")
-    if not env:
-        raise Fail("run this as an ordinary command of the agent's conversation: no conversation is seen above it")
-    return env["BB_THREAD_ID"]
+    found = program()
+    if not found:
+        raise Fail("run this as an ordinary command of the agent's conversation or in a scheduled program of BB: no conversation is seen above it")
+    schedule, run_id, env = found
+    env = {k: v for k, v in env.items() if k != "BB_THREAD_ID"}
+    thread, owners = program_conversation(schedule, run_id, env)
+    return thread, env, owners
+
+
+def ask_platform(env, *words):
+    bb = shutil.which(env.get("BB_CLI") or "bb", path=env.get("PATH"))
+    try:
+        return subprocess.run([bb, "personal-assistant", *words], text=True, capture_output=True, timeout=20, env=env) if bb else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def conversation():
+    """The BB conversation this command works for."""
+    return acting()[0]
 
 
 def owner_turn():
     """Whether this is the owner's own conversation. The platform tells; no answer is not the owner."""
-    thread, env = conversation(), agent_env()
-    bb = shutil.which(env.get("BB_CLI") or "bb", path=env.get("PATH"))
-    try:
-        said = bb and subprocess.run([bb, "personal-assistant", "conversation"], text=True, capture_output=True, timeout=20,
-                                     env={**env, "BB_THREAD_ID": thread})
-    except (OSError, subprocess.SubprocessError):
-        return False
+    thread, env, owners = acting()
+    if owners is not None:
+        return owners
+    said = ask_platform({**env, "BB_THREAD_ID": thread}, "conversation")
     return bool(said) and said.returncode == 0 and said.stdout.strip() == "owner"
 
 
@@ -589,6 +674,8 @@ def tab_name(args):
         if name != thread[:80] and not (name or "").startswith(thread + ":"):
             raise Fail("this tab belongs to another conversation")
         return name
+    if not name and TOLD:   # a program does not take the page the conversation is on
+        name = next(iter(TOLD))[0]
     return (f"{thread}:{name}" if name else thread)[:80]
 
 

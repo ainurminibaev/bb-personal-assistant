@@ -38,6 +38,12 @@ class Checks(unittest.TestCase):
             self.assertFalse([c for c in calls if "set" in c], "an older bridge would lose the answer")
             self.assertIn("поставить мост", a.check_limit_wait(bb)["action"])
         self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.10.0")[0])["state"], a.OK)
+        # The bridge of the release before: long limits are waited for, but it is not the pair of this one.
+        before = world("6 hours", bridge="0.9.119")[0]
+        self.assertEqual(setup.limit_wait_refusal(before), "")
+        self.assertEqual(a.check_bridge_pair(before)["state"], a.FAIL)
+        self.assertIn("0.9.120", a.check_bridge_pair(before)["action"])
+        self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.9.120")[0])["state"], a.OK)
         # The bridge goes back: first BB's own wait.
         bb, calls = world("No limit", bridge="0.9.118")
         self.assertIn("limit-wait --off", a.check_limit_wait(bb)["action"])

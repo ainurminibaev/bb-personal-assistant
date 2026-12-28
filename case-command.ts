@@ -41,8 +41,10 @@ export interface ChatContext {
   key: string;
   defaultDeliver: DeliveryTarget | null;
   kind?: PlaceKind;
-  /** The bridge did not answer in time: which conversation this is, is not known. */
+  /** The bridge did not answer (an error, a restart, too long): which conversation this is, is not known. */
   silent?: boolean;
+  /** The bridge did answer: another thread leads this conversation now (/new). `silent` stands too: nothing is written. */
+  moved?: boolean;
 }
 
 const whose = z.object({ channel: z.string().optional(), rootThreadId: z.string() }).passthrough().nullable();
@@ -122,15 +124,38 @@ async function memberOf(sdk: BbPluginApi["sdk"], threadId: string, group: string
 
 /** Case commands that only read: the coordinator thread may run them with a silent bridge, as the owner's view of all. */
 const READING = new Set(["show", "list", "find", "check"]);
-/** The one line a reading command of the coordinator thread adds when the bridge did not answer in time. */
+/** The one line a reading command of the coordinator thread adds when the bridge did not answer. */
 export const BRIDGE_SILENT_OWNER = "мост не ответил: показаны все дела, место этого разговора не определено";
 
+/** BB says so itself: there is no such plugin here, or it is too old for this question. Any other failure is a failure. */
+const notThere = (e: unknown) => ["unknown_method", "unknown_plugin", "plugin_not_found"].includes(String((e as { code?: unknown })?.code ?? ""))
+  || /has no rpc method|unknown plugin|^plugin_not_found/.test(e instanceof Error ? e.message : "");
+
+/**
+ * What the bridge says of a conversation: its answer (null is an answer too — no Telegram chat), "absent" when this BB
+ * has nobody to ask, "moved" when another thread leads the conversation now, "silent" when it failed, is restarting, is
+ * not running or did not answer in time.
+ */
+async function askBridge<T>(sdk: BbPluginApi["sdk"], method: string, threadId: string, outputSchema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  until: number): Promise<{ said: T } | "absent" | "moved" | "silent"> {
+  const r = await within(async () => sdk.plugins.callRpc({ pluginId: "telegram-projects", method, input: { threadId }, outputSchema })
+    .then(said => ({ said }), e => notThere(e) ? "absent" as const
+      : /\bconversation_moved\b/.test(e instanceof Error ? e.message : "") ? "moved" as const : "silent" as const), until);
+  return r === LATE || r === null ? "silent" : r;
+}
+
+const MOVED = "Этот разговор ведёт уже другой тред (его начали заново), отсюда его дела не видны и не записываются. "
+  + "Повторять не нужно: отдай итог тому, кто поставил задачу, или попроси нынешний тред разговора записать это.";
+
 export async function chatContextOf(sdk: BbPluginApi["sdk"], threadId: string, until = bridgeDeadline()): Promise<ChatContext> {
+  // The place is not known: neither «a conversation without a chat» nor anybody else's. Nothing is written from here.
+  const unknown: ChatContext = { key: `silent:${threadId}`, defaultDeliver: null, kind: "other", silent: true };
   // The bridge knows the Telegram chat and topic of a thread (or of its conversation, for a subthread): numbers do not
   // change when a topic or a group is renamed, and two people with one name are two chats.
-  const conv = await within(() => sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "conversationOf", input: { threadId }, outputSchema: conversation }), until);
-  // The bridge did not answer in time: the conversation is not known — a place that sees only itself, marked as such.
-  if (conv === LATE) return { key: `silent:${threadId}`, defaultDeliver: null, kind: "other", silent: true };
+  const place = await askBridge(sdk, "conversationOf", threadId, conversation, until);
+  if (place === "moved") return { ...unknown, moved: true };
+  if (place === "silent") return unknown;
+  const conv = place === "absent" ? null : place.said;
   if (conv) {
     const key = `tg:${conv.chatId}:${conv.topicId ?? 0}`;
     let defaultDeliver: DeliveryTarget | null = null;
@@ -146,22 +171,25 @@ export async function chatContextOf(sdk: BbPluginApi["sdk"], threadId: string, u
   }
   // A conversation of another channel (Bitrix24, MAX): the bridge names no Telegram place for it. It has its own cases,
   // and its title — which people there can choose — never stands for a Telegram chat.
-  const asked = await within(() => sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "resolveThreadCaller", input: { threadId }, outputSchema: whose })
-    .then(caller => ({ caller })), until);
-  if (asked === LATE) return { key: `silent:${threadId}`, defaultDeliver: null, kind: "other", silent: true };
-  if (asked?.caller?.channel) return { key: `thread:${asked.caller.rootThreadId}`, defaultDeliver: null, kind: "other" };
+  const asked = await askBridge(sdk, "resolveThreadCaller", threadId, whose, until);
+  if (asked === "silent" || asked === "moved") return unknown;
+  const caller = asked === "absent" ? null : asked.said;
+  if (caller?.channel) return { key: `thread:${caller.rootThreadId}`, defaultDeliver: null, kind: "other" };
+  // The bridge knows the question and named no Telegram chat: neither the owner's chat nor a title stands for one.
+  if (place !== "absent" && caller) return unknown;   // its two answers do not agree
+  const named = place === "absent";
   // An older bridge without conversationOf: the binding of the owner's chat, then the conversation's title.
   const get = async (id: string) => (await sdk.threads.get({ threadId: id })) as unknown as Thread;
   let t = await get(threadId);
   for (let i = 0; i < 12 && t.parentThreadId; i++) t = await get(t.parentThreadId);
   const answer = await within(() => sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "status", input: null, outputSchema: bridgeStatus }), until);
   const status = answer === LATE ? null : answer;
-  if (status?.chatBindings.some(b => b.threadId === t.id && (b.topicId ?? 0) === 0)) {
+  if (named && status?.chatBindings.some(b => b.threadId === t.id && (b.topicId ?? 0) === 0)) {
     return { key: "tg:owner", defaultDeliver: { person: "owner" }, kind: "owner" };
   }
   // A bridge that has other channels and could not say whose thread this is: it may be a channel's, so no title.
-  const nameable = asked || (answer !== LATE && !(status && "channels" in status));
-  if (nameable && t.title && TELEGRAM_TITLE.test(t.title)) return { key: `tg:${t.title.trim()}`, defaultDeliver: null, kind: "other" };
+  const nameable = asked !== "absent" || (answer !== LATE && !(status && "channels" in status));
+  if (named && nameable && t.title && TELEGRAM_TITLE.test(t.title)) return { key: `tg:${t.title.trim()}`, defaultDeliver: null, kind: "other" };
   for (let i = 0; i < 12 && t.sourceThreadId; i++) t = await get(t.sourceThreadId).catch(() => ({ id: t.sourceThreadId! }));
   return { key: `thread:${t.id}`, defaultDeliver: null, kind: "other" };
 }
@@ -458,10 +486,11 @@ export async function runCase(
   // One wait for the bridge for the whole command (BRIDGE_WAIT_MS), the conversation's own lookup included.
   const until = bridgeDeadline();
   const chatCtx: ChatContext = terminal ? { key: "", defaultDeliver: null } : await chatContextOf(bb.sdk, ctx.threadId!, until);
-  // The bridge did not answer in time. The configured coordinator thread (the owner's) still reads: the owner's view of
+  // The bridge did not answer. The configured coordinator thread (the owner's) still reads: the owner's view of
   // every case, the place of this conversation not assigned, one line saying so. Anything that writes needs the place.
   const ownerReads = Boolean(chatCtx.silent && coordinator(ctx.threadId!) && READING.has(sub));
-  if (chatCtx.silent && !ownerReads) return { exitCode: 1, stderr: "Мост не ответил вовремя: этот разговор не определён, его дел отсюда не видно. "
+  if (chatCtx.moved && !ownerReads) return { exitCode: 1, stderr: MOVED };
+  if (chatCtx.silent && !ownerReads) return { exitCode: 1, stderr: "Мост не отвечает: чей это разговор, сейчас неизвестно, его дел отсюда не видно, и ничего не записано. "
     + "Это не «дел нет»: повтори команду через минуту." };
   const chat = chatCtx.key;
   const all = terminal || ownerReads || f.has("--all") || f.has("--daily");
@@ -830,13 +859,14 @@ export async function runTrace(
   const chatCtx: ChatContext = terminal ? { key: "terminal", defaultDeliver: null, kind: "other" } : await chatContextOf(bb.sdk, ctx.threadId!, until);
   // Writing needs no right to read results: only `find` asks the bridge who writes in this turn.
   const viewer = await placeViewer(bb.sdk, installation, chatCtx, ctx, terminal || coordinator(ctx.threadId ?? ""), until, sub === "find" ? undefined : null);
-  // The bridge did not answer in time in the configured coordinator thread: it reads as the owner, writes nothing.
+  // The bridge did not answer in the configured coordinator thread: it reads as the owner, writes nothing.
   const ownerSilent = Boolean(chatCtx.silent && !terminal && coordinator(ctx.threadId!));
   try {
     switch (sub) {
       case "add": {
-        // The coordinator thread with a silent bridge: a trace needs this conversation's place — nothing is written.
-        if (ownerSilent) return { exitCode: 1, stderr: "Мост не ответил вовремя: место этого разговора не определено, след не записан. Повтори через минуту." };
+        // A trace needs this conversation's place: with a silent bridge nothing is written, from the coordinator thread too.
+        if (chatCtx.moved) return { exitCode: 1, stderr: MOVED };
+        if (chatCtx.silent) return { exitCode: 1, stderr: "Мост не отвечает: место этого разговора не определено, след не записан. Повтори через минуту." };
         const res = outcomeFlags(f);
         if (res.error) return { exitCode: 2, stderr: res.error };
         const what = f.one("--what")?.trim() || res.outcome?.decided;
@@ -917,7 +947,8 @@ export async function runTrace(
         return { exitCode: 0, stdout: lines.join("\n") };
       }
       case "find": {
-        if (chatCtx.silent && !ownerSilent) return { exitCode: 0, stdout: "Мост не ответил вовремя: этот разговор не определён, следов отсюда не видно. "
+        if (chatCtx.moved && !ownerSilent) return { exitCode: 0, stdout: MOVED };
+        if (chatCtx.silent && !ownerSilent) return { exitCode: 0, stdout: "Мост не отвечает: этот разговор не определён, следов отсюда не видно. "
           + "Это не значит «нет»: повтори через минуту." };
         const said = (out: string) => ownerSilent ? `${out}\n${BRIDGE_SILENT_OWNER}` : out;
         const from = f.one("--from");

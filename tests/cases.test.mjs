@@ -1,7 +1,7 @@
 import "./host-isolation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin from "../dist/server.js";
@@ -41,6 +41,7 @@ async function setup({ conversations = null, callers = null, binding = { project
       plugins: {
         getSettings: async () => ({ values: { installKind: "assistant" } }),
         callRpc: async ({ pluginId, method, input, outputSchema }) => {
+          if (pluginId === "telegram-projects" && state.bridge) return outputSchema.parse(await state.bridge(method));
           if (pluginId === "telegram-projects" && method === "status")
             return outputSchema.parse({ chatBindings: [{ topicId: 0, threadId: state.owner }], ...(callers && { channels: [] }) });
           if (method === "turnPeople") { if (state.author instanceof Error) throw state.author;
@@ -541,6 +542,71 @@ test("with the bridge's conversationOf a chat is its numbers: a renamed topic ke
   assert.match((await run("moved-group", "list")).stdout, /Отчёт группы/);
 });
 
+test("С160: a bridge that fails, is loading or says nothing — no case is opened or changed, and none goes to another place", async () => {
+  const conversations = { "group": { chatId: -1001, topicId: 7, kind: "group" }, "alex-1": { chatId: 501, kind: "person" }, "owner-chat": { chatId: 9, kind: "owner" } };
+  const { root, run, state, threads } = await setup({ conversations });
+  threads["alex-1"] = { id: "alex-1", title: "личка «Алекс»", parentThreadId: null };
+  const id = /c-\d{8}-[a-z0-9-]+/.exec((await run("group", "open", "--title", "Отчёт группы")).stdout)[0];
+  const files = () => readdirSync(join(root, "local", "cases"), { recursive: true }).filter(f => String(f).endsWith(".md") || String(f).endsWith("json"))
+    .sort().map(f => [f, readFileSync(join(root, "local", "cases", f), "utf8")]);
+  const before = files();
+  const fail = (message, code) => () => Promise.reject(Object.assign(Error(message), code && { code }));
+  const troubles = { "an error": fail("boom", "handler_error"), "not loaded": fail('HTTP 503: plugin "telegram-projects" is not running (status: starting)'),
+    "nonsense": () => ({ chatId: {} }), "no code": fail("socket hang up"), "nothing": () => new Promise(() => {}) };
+  for (const [name, bridge] of Object.entries(troubles)) {
+    state.bridge = bridge;
+    const tried = await Promise.all([run("group", "open", "--title", "Новое"), run("alex-1", "open", "--title", "Новое"), run("owner-chat", "open", "--title", "Новое"),
+      run("group", "set", id, "--next", "другое"), run("group", "list")]);
+    for (const r of tried) { assert.equal(r.exitCode, 1, name); assert.match(r.stderr, /Мост не отвечает.*повтори/s, name); }
+    assert.match((await run("owner-chat", "list")).stdout, /Отчёт группы[^]*место этого разговора не определено/, name);
+    assert.deepEqual(files(), before, name);
+  }
+  state.bridge = null;
+  await run("alex-1", "open", "--title", "Дело Алекса");
+  assert.match((await run("alex-1", "list")).stdout, /Дело Алекса/);
+  assert.match((await run("group", "show", id)).stdout, /tg:-1001:7/);
+  assert.doesNotMatch((await run("group", "list")).stdout, /Дело Алекса/);
+});
+
+test("С160: a BB without the bridge, or with one that has no such question, still keeps a conversation's cases", async () => {
+  for (const code of ["unknown_method", "unknown_plugin"]) {
+    const { run, state } = await setup();
+    state.bridge = () => Promise.reject(Object.assign(Error("HTTP 404"), { code }));
+    assert.equal((await run("plain", "open", "--title", "Своё")).exitCode, 0, code);
+    assert.match((await run("plain", "list")).stdout, /Своё/, code);
+  }
+});
+
+test("С160: a bridge that says «no chat» is believed: neither the owner's binding nor a title at the root makes one", async () => {
+  const { run, state, threads } = await setup();
+  threads.root = { id: "root", title: "личка «Алекс»", parentThreadId: null };
+  threads.kid = { id: "kid", title: "подзадача", parentThreadId: "root" };
+  const bound = { chatBindings: [{ threadId: "root", topicId: 0 }] };
+  let caller = null;
+  state.bridge = method => method === "status" ? bound : method === "resolveThreadCaller" ? caller : null;
+  const opened = await run("kid", "open", "--title", "Своё");
+  assert.equal(opened.exitCode, 0, opened.stderr);
+  const shown = (await run("kid", "show", /c-\d{8}-[a-z0-9-]+/.exec(opened.stdout)[0])).stdout;
+  assert.match(shown, /thread:root/);
+  assert.doesNotMatch(shown, /tg:/);
+  // Its two answers do not agree: the place is not known, nothing is written.
+  caller = { chatId: 501, threadId: "kid", rootThreadId: "root", isOwner: true };
+  const refused = await run("kid", "open", "--title", "Новое");
+  assert.equal(refused.exitCode, 1);
+  assert.match(refused.stderr, /повтори/);
+});
+
+test("С160: a sub-thread of the thread that led the conversation before /new hears so and writes nothing", async () => {
+  const { run, state } = await setup({ conversations: { "group": { chatId: -1001, topicId: 7, kind: "group" } } });
+  state.bridge = () => Promise.reject(Object.assign(Error('HTTP 500: plugin "telegram-projects": conversation_moved'), { code: "handler_error" }));
+  const refused = await run("group", "open", "--title", "Новое");
+  assert.equal(refused.exitCode, 1);
+  assert.match(refused.stderr, /ведёт уже другой тред/);
+  assert.doesNotMatch(refused.stderr, /Мост не отвечает|через минуту/);
+  state.bridge = null;
+  assert.doesNotMatch((await run("group", "list")).stdout, /Новое/);
+});
+
 test("a conversation of another channel keeps its own cases; its title never opens a Telegram chat's ones", async () => {
   const channel = root => ({ channel: "demo", threadId: root, rootThreadId: root, chatId: 0, isOwner: true });
   const callers = { "demo-group": channel("demo-group"), "demo-kid": channel("demo-group"), "demo-other": channel("demo-other"),
@@ -555,7 +621,8 @@ test("a conversation of another channel keeps its own cases; its title never ope
     assert.match((await run(id, "list")).stdout, /Дело чата канала/);
     assert.doesNotMatch((await run(id, "list")).stdout, /Telegram/);
   }
-  for (const id of ["demo-other", "demo-off"]) assert.doesNotMatch((await run(id, "list")).stdout, /Дело/);
+  assert.doesNotMatch((await run("demo-other", "list")).stdout, /Дело/);
+  assert.match((await run("demo-off", "list")).stderr, /Мост не отвечает/);   // its channel is off: whose thread this is, nobody says
   assert.match((await run("group-task", "list")).stdout, /Дело группы Telegram/);
   assert.doesNotMatch((await run("group-task", "list")).stdout, /Дело чата канала/);
 });

@@ -121,6 +121,31 @@ on the shared BB — by the owner's own word. `deploy/updates/install.sh` puts t
 stopped; `--enable` starts it; `--mailbox` adds the mailbox; `--remove` takes it all away (state and profiles stay).
 The executor runs with `Nice=15`, idle I/O, 25% CPU, 700 MB memory.
 
+## Plugins that only carry skills follow their tag
+
+A plugin of ours that is nothing but skills is brought to its newest tag without a person, in every mode but `off` (`updates/skills.py`).
+It has nothing to do with the mode `auto` below. Which plugins: the lines of the list from our repositories whose files, both of the
+version that stands and of the one that comes, are only skills by what is inside: an empty server entry, nothing else in the manifest,
+no dependencies, neither of npm nor asked of Codex, no scripts of npm, no build brought along, no links, no skill that gives itself permissions or hooks, or runs a command
+when it is opened; and for which BB keeps no records, settings, schedules, files or secrets. Everything else waits for a person.
+
+1. The newest tag within the range of the list. The profile's `skills` says when: `first` takes it at the next pass, `next` (the default)
+   when it works at the first one on this server, or 12 hours after it was seen; `off` never.
+2. No turn is running and no installer. Then `bb plugin update --range <the list's>`.
+3. The version, the commit that was looked at, the state, the other plugins, and every skill opened by BB.
+4. Otherwise the previous version is put back, the version is not tried again on this server, and the `alert` command of the profile is
+   called once. A break in the middle is finished or taken back by the next pass and by `recover`.
+
+Servers do not tell each other: a version that failed on one is tried on another until its tag is withdrawn, and is taken back there too.
+
+## The source of a plugin
+
+An installed plugin gets new versions only from the source BB has for it. `setup.py` brings the source to the list by itself where the
+plugin only carries skills and keeps nothing; it looks at the version that stands, not at the one that comes: it is started by a person and
+takes what the list names. Both versions are looked at only by the executor. For the others `tools status`, the acceptance and the report say the difference. A range is changed with
+`bb plugin update <id> --range`. The repository, the folder or the tag prefix change only by a removal and a new installation, and the
+removal deletes the plugin's settings, records and schedules, so that is a person's decision.
+
 ## The line that updates itself: context-mode
 
 The executor changes one line of the list without a person, and only where the installation's profile says `"mode": "auto"`
@@ -137,6 +162,8 @@ stands in the code (`SELF_APPLY` in `updates/apply.py`), not in the release: ano
    trial call. Open sessions that run the old program are closed; their conversations go on with the next turn.
 5. The snapshot is kept until the first record of a real turn. An error, or turns without records for 30 minutes, bring back the previous
    version with its records (a settings file somebody changed meanwhile stays as it is); **records made after the snapshot are lost then**. This version is not tried here again.
+   This snapshot is not a backup of the installation. Where the owner has refused a backup (`backup: no`, `by: owner`), `no-backup` no longer
+   holds the line back: with `mode: auto` context-mode is then updated without any other copy. Tell the owner so before the refusal is written.
 6. A break (a restart of the server, a timeout) is finished by `vallis-updates recover`: after every pass, at the start of the server and at
    the start of the next pass; `setup.py` and the executor take the same lock of the
    installation's account, so neither starts in the middle of the other. Settings are put back only while nobody else could have changed them, or

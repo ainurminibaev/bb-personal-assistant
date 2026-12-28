@@ -23,6 +23,7 @@ import urllib.parse
 from pathlib import Path
 
 from organization import Notice
+from updates import skill_files, skills
 
 REGISTRY = Path(__file__).resolve().with_name("tools.yml")
 KINDS = ("assistant", "employee", "agents")
@@ -130,6 +131,12 @@ def module_answers(registry, organization=None, employee=None, today=None):
                                        "needs no answer, it follows them"))
                 continue
             until, why = entry.get("until"), str(entry.get("why") or "").strip()
+            if answer == "no" and tool.get("refusable") == "owner":
+                if entry.get("by") != "owner" or not isinstance(entry.get("at"), datetime.date) or not why:
+                    problems.append(f"{where}: only the owner refuses this module: no needs by: owner, at (the date) and why")
+                    continue
+                answers[name] = (answer, level, None, f"решение владельца {entry['at']}: {why}")
+                continue
             if answer == "no" and (tool.get("class") == "required" or tool.get("core")):
                 problems.append(f"{where}: a required module cannot be «no»; write later with until and why")
                 continue
@@ -491,6 +498,14 @@ def _plugin_state(name, tool, level, plugins, bb_home, errors):
     if check and bb_home and not (bb_home / check.removeprefix("~/")).exists():
         return _row(name, tool, level, "needs_login", f"no login: {tool.get('login', check)}",
                     "log in the account that runs BB (for Codex: codex login)")
+    apart = skills.apart(name, tool, plugins)
+    if apart:
+        return _row(name, tool, level, "needs_setup", apart, f"bb plugin update {plugin_id(name, tool)}")
+    differs = skills.difference(tool, plugin)
+    if differs:   # it works, but the next version of the list's line would not reach it
+        action = f"bb plugin update {plugin_id(name, tool)} --range '{skills.of_tool(tool).range}'" \
+            if skills.same_line(tool, plugin) else "замену с удалением решает человек: docs/updates.md, «The source of a plugin»"
+        return _row(name, tool, level, "needs_setup", f"источник не из списка: {differs}", action)
     note = f"needs a login: {tool['login']}" if tool.get("login") and not check else ""
     return _row(name, tool, level, "installed", note)
 
@@ -931,6 +946,8 @@ def _fetch_url(url, path):
 
 def tool_state(name, tool, decision, account, plugins, bb_home, errors, data_dir=None):
     selected, level, reason = decision
+    if not selected and tool["kind"] == "plugin" and skills.apart(name, tool, plugins):
+        return _plugin_state(name, tool, level, plugins, bb_home, errors)   # put by hand, it still goes with its releases
     if not selected:
         # A line that is off by choice can be turned on, but not by the agent and not by a person's «yes» in a chat.
         off = reason.startswith(("answered no in modules", "later until", "not included by default", "excluded in"))
@@ -1076,6 +1093,39 @@ def last_received_from_outside(body, own):
              and own.lower() not in str(m.get("from") or "").lower()]
     times = [x for x in times if x]
     return max(times) if times else None
+
+
+def align_source(name, tool, plugin, bb, data_dir):
+    """The source of an installed plugin as the list has it (С171); an error text or None. Only for a plugin that is nothing
+    but skills and keeps nothing in BB: BB changes the tag prefix by a removal alone, and a removal deletes what is kept.
+    For the others the state says the difference and a person decides."""
+    if not skills.difference(tool, plugin) or skill_files.only_skills(plugin.get("rootDir") or "/nonexistent")[0] \
+            or not data_dir or skill_files.keeps(data_dir, plugin["id"]):
+        return None
+    line = skills.of_tool(tool)
+    try:
+        if skills.same_line(tool, plugin):
+            bb("plugin", "update", plugin["id"], "--range", line.range, "--yes")
+            return None
+    except subprocess.CalledProcessError as error:
+        return f"bb plugin update failed: {_err(error)}"
+    try:
+        bb("plugin", "remove", plugin["id"])
+        bb(*skills.install_args(line))
+        now = wait_for_plugins(bb, [plugin["id"]]).get(plugin["id"])
+        if now and not skills.lower(now["version"], plugin["version"]):
+            return None
+        why = f"{now['version']} instead of {plugin['version']}" if now else "it is not listed after the installation"
+        if now:
+            bb("plugin", "remove", plugin["id"])
+    except subprocess.CalledProcessError as error:
+        why = _err(error)
+    try:
+        if plugin["id"] not in plugin_list(bb):
+            bb(*skills.install_args(skills.standing(plugin)))
+    except subprocess.CalledProcessError as error:
+        return f"the source was not changed ({why}) and the former one did not come back: {_err(error)}"
+    return f"the source was not changed: {why}"
 
 
 def install_tool(name, tool, account, plugins, bb, cache, source=None, admins=()):

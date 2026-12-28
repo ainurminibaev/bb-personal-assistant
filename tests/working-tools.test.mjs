@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codexServers, workingTools } from "../working-tools.ts";
+import { codexServers, hasBitrix, workingTools } from "../working-tools.ts";
 
 test("С136: what is connected is named in people's words, unknown connections without their internal names", () => {
   const root = mkdtempSync(join(tmpdir(), "working-tools-"));
@@ -34,4 +34,23 @@ test("С136: what is connected is named in people's words, unknown connections w
 
 test("a Codex config names its servers, not their subsections", () => {
   assert.deepEqual(codexServers('[mcp_servers.a]\n[mcp_servers.a.tools.x]\nenabled = false\n[mcp_servers."b c"]\n[other]\nenabled = false\n'), ["a", "b c"]);
+});
+
+test("С167: a connection to Bitrix24 is seen in the agent's own list and in the project's catalog; one switched off is not", () => {
+  const root = mkdtempSync(join(tmpdir(), "working-tools-"));
+  try {
+    const folder = join(root, "employee"), codexHome = join(root, ".codex"), has = f => hasBitrix(f, root, codexHome);
+    for (const d of [join(folder, ".bb"), codexHome]) mkdirSync(d, { recursive: true });
+    const sources = value => writeFileSync(join(folder, ".bb", "tool-sources.json"), typeof value === "string" ? value : JSON.stringify({ mcpServers: value }));
+    assert.equal(has(folder), false);
+    assert.equal(has(undefined), false);
+    sources({ jira: { command: "x" }, bitrix24: { command: "x" } });
+    assert.equal(has(folder), true);
+    sources({ bitrix24: { command: "x", enabled: false } });
+    assert.equal(has(folder), false);
+    sources("{broken");
+    assert.equal(has(folder), false);
+    writeFileSync(join(codexHome, "config.toml"), `[mcp_servers.bitrix24]\ncommand = "x"\n`);
+    assert.equal(has(undefined), true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

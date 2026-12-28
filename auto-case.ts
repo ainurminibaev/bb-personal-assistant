@@ -36,10 +36,10 @@ export async function autoCases(bb: BbPluginApi, root: string | undefined, now =
       if (seen.has(a.id) || a.enabled === false || !a.createdByThreadId || (a.createdAt ?? now) < now - DAY) continue;
       seen.add(a.id);
       if (held.has(a.id)) continue;
-      const chatCtx = await chatContextOf(bb.sdk, a.createdByThreadId).catch(() => ({ key: "", defaultDeliver: null, kind: undefined }));
+      const chatCtx = await chatContextOf(bb.sdk, a.createdByThreadId).catch(() => ({ key: "", defaultDeliver: null, kind: undefined, silent: true }));
       const chat = chatCtx.key;
-      // The bridge did not answer in time: the schedule's chat is not known yet — look at it again next time.
-      if ("silent" in chatCtx && chatCtx.silent) { seen.delete(a.id); continue; }
+      // The bridge did not answer: the schedule's chat is not known yet — look at it again next time.
+      if (chatCtx.silent) { seen.delete(a.id); continue; }
       if (!chat.startsWith("tg:")) continue;   // not made from a Telegram chat: the installation's own schedule
       const named = /^(c-\d{8}-[a-z0-9-]+):/.exec(a.name ?? "")?.[1];
       let id: string;

@@ -142,7 +142,7 @@ def check_guest_tools(root, data_dir, run=subprocess.run, lists=Path("/etc/valli
         source = Path(root) / "guest-tools.json"
         if not wrong and source.is_file():   # lost or changed on the way to this server
             named = work_tools.flat(work_tools.read(source))
-            if any(sorted(named.get(kind, [])) != sorted(said["tools"].get(kind, [])) for kind in ("commands", "sockets", "keyFiles")):
+            if any(sorted(named.get(kind, [])) != sorted(said["tools"].get(kind, [])) for kind in work_tools.KINDS):
                 wrong = [f"на сервере стоит не тот список, что в {source.name}"]
         listed = lists / f"{os.getuid()}.json"
         if listed.exists():   # what the guard skips is a conversation left with the owner's rights
@@ -157,6 +157,20 @@ def check_guest_tools(root, data_dir, run=subprocess.run, lists=Path("/etc/valli
         return _row("guest_tools", FAIL, "рабочие инструменты организации в гостевых разговорах: " + "; ".join(wrong)[:600],
                     "администратору сервера: исправить список и повторить sudo python3 setup.py server-modules --account <учётка> --guest-tools <файл>")
     return _row("guest_tools", OK, f"рабочие инструменты организации названы для защиты: {count}") if count else None
+
+
+def check_connection_keys(root, data_dir, run=subprocess.run):
+    """Every connection's key lies outside the working folders and is closed in guest conversations; by names, no paths or values."""
+    try:
+        done = run([sys.executable, str(GUARD), "--connection-keys-check", *guest_folders(root, data_dir)], capture_output=True, text=True, timeout=60)
+        said = json.loads(done.stdout)
+        rows, wrong = said["rows"], [*said["wrong"], *(f"{r['name']} — {r['wrong']}" for r in said["rows"] if r["wrong"])]
+    except Exception as error:
+        return _row("connection_keys", FAIL, f"ключи подключений не проверены ({type(error).__name__})", "проверить вручную: python3 hooks/guest-thread-guard.py --connection-keys-check <папка>")
+    if wrong:
+        return _row("connection_keys", FAIL, "ключи подключений: " + "; ".join(wrong)[:600],
+                    "перенести ключи: python3 setup.py connection-keys --root <папка агента>; значения из списка — в файл ключа")
+    return _row("connection_keys", OK, "ключи подключений закрыты: " + ", ".join(f"{r['name']} ({r['place']})" for r in rows)[:400]) if rows else None
 
 
 def check_unrecorded(root, home, description, employee, **where):
@@ -577,14 +591,17 @@ def daily_cases_row(bb, project_id, status):
                     "проверить, что расписания BB работают: bb automation list")
 
 
+PAIR_BRIDGE = (0, 9, 120)   # the bridge this release goes with
+
+
 def check_bridge_pair(bb):
-    """0.4.64 goes with bridge 0.9.119: said first, for with an older one much of what follows does not work."""
+    """A release goes with its bridge: said first, for with an older one much of what follows does not work."""
     import setup
-    refusal = setup.limit_wait_refusal(bb)
+    refusal, needed = setup.bridge_refusal(PAIR_BRIDGE, bb), ".".join(map(str, PAIR_BRIDGE))
     if not refusal:
-        return _row("bridge_pair", OK, "мост 0.9.119 или новее, работает")
-    return _row("bridge_pair", FAIL, f"платформе нужен работающий мост 0.9.119 или новее ({refusal}): без него ход по сбою расписания без прав, "
-                "а ход, сорванный лимитом модели, не продолжается", "поставить мост 0.9.119, потом python3 setup.py limit-wait")
+        return _row("bridge_pair", OK, f"мост {needed} или новее, работает")
+    return _row("bridge_pair", FAIL, f"платформе нужен работающий мост {needed} или новее ({refusal}): без него программы по расписанию не "
+                "открывают браузер, а дело из подтреда при сбое BB может записаться не за тем местом", f"поставить мост {needed}")
 
 
 def check_limit_wait(bb):
@@ -605,6 +622,51 @@ def check_limit_wait(bb):
     if own.get("limitReturn") is False:
         return _row("limit_wait", OWNER, "сорванные лимитом ходы вернутся все сразу: очередь выключена настройкой limitReturn", "включить limitReturn")
     return _row("limit_wait", OK, "сорванное лимитом модели продолжается после его возврата, по одному")
+
+
+def plugin_folders(bb):
+    found = bb("plugin", "list")
+    return [p.get("rootDir") for p in (found if isinstance(found, list) else found.get("plugins", [])) if p.get("id") in ("telegram-projects", "personal-assistant")]
+
+
+def programs_row(bb, folders):
+    """С166: a program that worked before the update and fails after it is named at once, not by the people who miss its result."""
+    import programs
+    since = programs.updated_at(folders)
+    if not since:
+        return _row("programs", UNCHECKED, "когда поставлена эта версия, не видно: программы до и после обновления не сверены")
+    try:
+        seen = programs.look(bb, since)
+    except Exception as error:   # the other rows must be reported all the same
+        return _row("programs", FAIL, f"программы по расписанию сверить не удалось: {type(error).__name__}", "проверить: bb automation list")
+    named = lambda *states: ", ".join(f"«{name}» ({schedule})" for state, name, schedule in seen if state in states)
+    waiting = named("waiting")
+    later = f"; после обновления ещё не запускались: {waiting}" if waiting else ""
+    if named("broken", "changed", "unknown"):
+        return _row("programs", FAIL, "; ".join(f"{what}: {named(state)}" for state, what in (
+            ("broken", "до обновления работали, теперь падают"), ("changed", "падали и раньше, теперь по другой причине"),
+            ("unknown", "падают, а запусков до обновления в журнале нет")) if named(state)) + later,
+                    "прочитать ошибку: bb automation runs <номер> --project <проект> --limit 3; причина в обновлении — чинить её до следующей установки")
+    if waiting:
+        return _row("programs", UNCHECKED, f"сломанных обновлением программ не видно{later}", "повторить приёмку после их запуска")
+    return _row("programs", OK, "программы по расписанию работают как до обновления" + (
+        f"; падали и до него: {named('failing')}" if named("failing") else ""))
+
+
+def program_browser_row(bb, project_id, owner_thread):
+    """С166: a program on a schedule opens the agent's browser — by deed, in BB itself."""
+    import programs
+    if not programs.has_browser():
+        return None
+    if not project_id or not owner_thread:
+        return _row("program_browser", UNCHECKED, "разговор владельца неизвестен: браузер программы по расписанию не проверен")
+    try:
+        wrong = programs.browser_by_program(bb, project_id, owner_thread)
+    except Exception as error:   # the other rows must be reported all the same
+        wrong = type(error).__name__
+    if wrong:
+        return _row("program_browser", FAIL, f"программа по расписанию не открывает браузер: {wrong}", "vallis-browser --work-check; bb plugin list")
+    return _row("program_browser", OK, "программа по расписанию открывает браузер")
 
 
 def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=None):
@@ -629,12 +691,15 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_org_copy(clone, run),
         check_guest_guard(root, data_dir, home, run),
         check_guest_tools(root, data_dir, run),
+        check_connection_keys(root, data_dir, run),
         check_unrecorded(root, home, description, employee) if clone else None,
         check_codex_hooks(home) if clone else None,
         check_login(login_fingerprint(home), others if others is not None else exchange_prints(root.name, login_fingerprint(home))),
         check_resources(meminfo if meminfo is not None else Path("/proc/meminfo").read_text()),
         check_idle(bb("settings", "show")),
         daily_cases_row(bb, project.get("id"), status),
+        programs_row(bb, plugin_folders(bb)),
+        program_browser_row(bb, project.get("id"), owner_thread_of(status, (bb("plugin", "config", "personal-assistant") or {}).get("values", {}))),
         check_limit_wait(bb) if clone else None,
         check_cost_rule(bb, project.get("id")),
         check_own_runs_rule(bb, project.get("id")),

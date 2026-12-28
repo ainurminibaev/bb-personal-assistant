@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 
 registerHooks({ resolve: (name, context, next) => next(/^\.\/[\w-]+$/.test(name) && context.parentURL?.endsWith(".ts") ? `${name}.ts` : name, context) });
-const { asSet, bridgeCarries, brokenOf, carriedOn, limitReturn, near, night, quiet } = await import("../limit-return.ts");
+const { asSet, bridgeCarries, brokenOf, carriedOn, limitReturn, limitReturnOf, near, night, quiet } = await import("../limit-return.ts");
 
 const MIN = 60_000, HOUR = 60 * MIN;
 const at = (h, m = 0, day = 25) => Date.UTC(2026, 11, day, h - 3, m);   // Moscow time
@@ -279,4 +279,20 @@ test("no word of a dropped repeat that a person took off, whose result is given 
   const deaf = await drop({}, w => { turn(w); w.deaf = true; }); assert.equal(deaf.store.lost.length, 0, "not kept for ever");
   const sent = world(); sent.program({ trigger: { triggerType: "once" }, enabled: false, nextRunAt: null }); await sent.until(at(12, 3));
   sent.open = true; await sent.until(at(13)); assert.equal(sent.turns.length, 1); assert.equal(sent.told.length, 0, "let go by the platform itself");
+});
+
+test("С160: the thread that led the conversation before /new gives its repeat back; a silent bridge is asked again", async () => {
+  const seen = async (failure) => {
+    const kv = new Map(), row = { id: "q1", threadId: "thr_former", sendAt: Date.now() + HOUR, payload: { kind: "retry", reason: "Rate limited", retryOfTurnRequestId: "rq" } };
+    const bb = { log: { info() {}, warn() {} }, storage: { kv: { get: async k => kv.get(k), set: async (k, v) => { kv.set(k, v); } } }, sdk: {
+      projects: { list: async () => [{ id: "p" }] },
+      plugins: { getSettings: async () => ({ values: { maximumWait: "No limit" } }), list: async () => ({ plugins: [{ id: "telegram-projects", version: "0.9.120", status: "running" }] }),
+        callRpc: async ({ method }) => { if (method === "conversationOf") throw failure; if (method === "automations_list") return []; throw Object.assign(Error("no"), { code: "unknown_method" }); } },
+      threads: { list: async () => [{ id: "thr_former", providerId: "codex", status: "idle" }], get: async () => ({ id: "thr_former", title: "" }), queue: { list: async () => [row] },
+        events: { list: async () => [{ type: "client/turn/requested", createdAt: Date.now() - MIN, data: { requestId: "rq", initiator: "user", input: [] } }] } } } };
+    const limits = limitReturnOf(bb, { ownerThread: () => "thr_owner", paused: async () => false, casesRoot: () => undefined, enabled: () => true });
+    return limits.expected("thr_former").then(at => typeof at, e => e.message);
+  };
+  assert.equal(await seen(Object.assign(Error("HTTP 500: conversation_moved"), { code: "handler_error" })), "number");
+  assert.equal(await seen(Object.assign(Error("HTTP 503"), { code: "plugin_not_running" })), "bridge_silent");
 });

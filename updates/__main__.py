@@ -73,6 +73,7 @@ def write_config(args):
         optional = {"kind": args.kind, "workspace": args.workspace, "dataDir": args.data_dir,
                     "runtimeDir": args.runtime_dir, "bbCommand": args.bb_command, "backupStamp": args.backup_stamp,
                     "mailboxKeyFile": args.mailbox_key_file, "alert": args.alert or before.get("alert"),
+                    "skills": args.skills or before.get("skills"),
                     "bbEnv": dict(e.split("=", 1) for e in args.bb_env) or None}
         data.update({k: v for k, v in optional.items() if v})
         if not ch.ID.match(args.name) or args.name == "server":
@@ -183,6 +184,8 @@ def main(argv=None):
     for field in ("name", "id", "organization", "role", "ring", "account"):
         prof.add_argument(f"--{field}", required=True)
     prof.add_argument("--mode", choices=observe.MODES, help="kept as it was; observe for a new profile")
+    prof.add_argument("--skills", choices=("first", "next", "off"),
+                      help="plugins that only carry skills follow their tag: first, next (after the first one, the default) or off")
     prof.add_argument("--alert", nargs="+", help="the command that tells the owner; the text is its last argument")
     prof.add_argument("--kind")
     prof.add_argument("--timezone", default="UTC")

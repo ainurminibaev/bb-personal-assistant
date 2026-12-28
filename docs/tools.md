@@ -30,7 +30,9 @@ tools:
     login_check: ~/.codex/auth.json
 ```
 
-A plugin in this repository's `plugins/<id>` folder (knowledge-base, thread-cleanup, …) is released with its own tags `<id>/vX.Y.Z` (the version from its `package.json`) and listed with `tag_prefix: <id>/`. Never point it at the shared release tags `vX.Y.Z`: BB would offer every assistant release as an update of that plugin. A new plugin version is a `version` bump plus a `<id>/vX.Y.Z` tag.
+A plugin in this repository's `plugins/<id>` folder (knowledge-base, thread-cleanup, …) is released with its own tags `<id>/vX.Y.Z` (the version from its `package.json`) and listed with `tag_prefix: <id>/`. Never point it at the shared release tags `vX.Y.Z`: BB would offer every assistant release as an update of that plugin. A new plugin version is a `version` bump plus a `<id>/vX.Y.Z` tag. A plugin that only carries skills then reaches every installation by itself; a plugin with code is updated by a person ([updates.md](updates.md)).
+
+`release_of: <line>` is for a plugin that has no tags of its own and goes out with another one, like a channel with the bridge: `tools status`, the acceptance and the report compare the commits of the two and name both versions when they differ.
 
 - `core: true` — the base of the installation (the bridge, the platform plugin); it cannot be excluded.
 - `default` — `true` (omitted) or the list of kinds that get the line without `tools.add`.
@@ -124,7 +126,8 @@ secrets:
 
 **Answers.** `modules:` holds `yes`, `no` or `later` per line of the list (the short form `name: yes` is the same as
 `{answer: yes}`). `later` needs `until` (a date) and `why`; it leaves the line out until that date, then the line is
-asked again. A required line cannot be `no`; it may wait `later` at most 7 days after `at`, the date of the answer. A
+asked again. A required line cannot be `no`, except the backup, and that by the owner alone: `{answer: no, at: 2026-12-28, by: owner, why: …}`, then the
+acceptance says so and the installation is complete. A required line may wait `later` at most 7 days after `at`, the date of the answer. A
 dependency needs no answer. An old `tools.exclude` of a required line is still honoured, with a note to write it as
 `later`. Unknown names refuse, as in `tools.add`.
 

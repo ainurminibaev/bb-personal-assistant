@@ -90,6 +90,73 @@ class Answers(unittest.TestCase):
             self.assertEqual(tools.load_yaml(path)["modules"]["claude-code"]["answer"], "no")
 
 
+class Backup(unittest.TestCase):
+    """С169: a copy that stands is taken as it is; the owner, and nobody else, may refuse one."""
+
+    def answer(self, **entry):
+        return completeness.expected(FULL, "employee", {}, {"modules": {"backup": entry}}, TODAY)
+
+    def test_only_the_owner_refuses_and_says_when_and_why(self):
+        whole = {"answer": "no", "at": TODAY, "by": "owner", "why": "не надо"}
+        states, problems = self.answer(**whole)
+        self.assertEqual((states["backup"][0], problems), ("no", []))
+        report = completeness.result(FULL, {"backup": states["backup"]}, {})
+        self.assertTrue(report["complete"])
+        self.assertIn(f"backup: копии нет, решение владельца {TODAY}: не надо", completeness.render(report))
+        for missing in ("at", "by", "why"):
+            states, problems = self.answer(**{k: v for k, v in whole.items() if k != missing})
+            self.assertEqual(states["backup"][0], "expected", missing)
+            self.assertIn("only the owner refuses", problems[0])
+        self.assertIn("only the owner refuses", self.answer(**{**whole, "by": "agent"})[1][0])
+
+    def test_the_other_required_modules_are_still_not_refused(self):
+        refusable = [n for n, t in FULL.items() if t.get("refusable")]
+        self.assertEqual(refusable, ["backup"])
+        _, problems = completeness.expected(FULL, "employee", {}, {"modules": {"persistent-browser": {
+            "answer": "no", "at": TODAY, "by": "owner", "why": "не надо"}}}, TODAY)
+        self.assertIn("a required module cannot be «no»", problems[0])
+
+    def test_the_command_writes_whose_decision_it_is(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "employee.yml"
+            completeness.write_answer(path, "backup", "no", why="не надо", today=TODAY, by="owner")
+            self.assertEqual(tools.load_yaml(path)["modules"]["backup"], {"answer": "no", "at": TODAY, "why": "не надо", "by": "owner"})
+
+    def test_the_mark_of_a_copy_put_by_hand(self):
+        import getpass
+        import os
+        import time
+        from updates import observe
+        with tempfile.TemporaryDirectory() as folder, patch("completeness.BACKUPS", Path(folder)):
+            profile = completeness.profile(Path(folder), folder)
+            facts = observe.Facts.__new__(observe.Facts)
+            facts.profile, facts.plugins = profile, {}
+            look = lambda: completeness.result(FULL, {"backup": ("expected", "")},
+                                               completeness.standing(FULL, {"backup": ("expected", "")}, facts))
+            self.assertEqual(look()["missing"][0]["state"], "absent")
+            mark = Path(folder) / getpass.getuser() / "last-ok"
+            mark.parent.mkdir()
+            mark.write_text("1")
+            self.assertTrue(look()["complete"])
+            os.utime(mark, (time.time() - 30 * 3600,) * 2)
+            row = look()["missing"][0]
+            self.assertEqual(row["state"], "stale")
+            self.assertIn("последней копии 30 ч", row["why"])
+
+    def test_the_observation_does_not_ask_for_a_refused_copy(self):
+        from updates import observe
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder) / "employees" / "kit"
+            home.mkdir(parents=True)
+            (Path(folder) / "organization.yml").write_text("name: demo\n", encoding="utf-8")
+            profile = {"workspace": str(home)}
+            for text, said in (("modules:\n  backup: {answer: no, at: 2026-12-28, by: owner, why: не надо}\n", True),
+                               ("modules:\n  backup: {answer: no, why: не надо}\n", False), ("modules: [\n", False)):
+                (home / "employee.yml").write_text(text, encoding="utf-8")
+                self.assertEqual(observe.refused(profile, FULL, "backup"), said, text)
+        self.assertFalse(observe.refused({}, FULL, "backup"))
+
+
 class Preconditions(unittest.TestCase):
     def context(self):
         return {"account": "tester", "catalog": completeness.catalog()}

@@ -41,7 +41,9 @@
 #   approval auto, owner-button (общий BB владельца, первая цифра), admin (службы сервера — кнопка администратора);
 #   pinned   false — версия не закреплена (пакеты системы): сводка показывает факт, расхождением не считает;
 #   where    где стоит: <data> — данные BB, <runtime> — среда BB, ~ — домашняя папка учётки, <workspace> — папка установки;
+#   ask: false     для строки по выбору — без ответа она просто не стоит: опросник о ней не спрашивает, установка полная.
 #   max_age_hours  для backup — старше этого копия считается несвежей.
+#   refusable: owner  — от обязательной строки может отказаться владелец, и только он; другой ответ «no» не принимается.
 #
 # Полнота установки (С134, update-architecture §13; проверяет тот же тест выпуска):
 #   class    required — ставится всегда для видов из installs, «не делаем» нельзя, «позже» — до 7 дней с причиной;
@@ -82,6 +84,29 @@ tools:
         title: Итоги обсуждения
         text: коротко соберу, что обсудили и что решили, с именами и сроками
         example: «подведи итоги за сегодня»
+
+  # Каналы моста: плагины из его же репозитория, выходят его выпусками. Ставятся, только если выбраны в организации
+  # (tools.add); release_of — с каким плагином канал обязан быть из одного выпуска: приёмка и наблюдение это проверяют.
+  bitrix-channel:
+    what: Канал Bitrix24 — агент отвечает в чатах и задачах портала через мост
+    class: choice
+    question: Работает ли команда в Битрикс24 — агент будет отвечать в его чатах и задачах (нужен чат-бот портала)
+    recommended: false
+    scope: account
+    where: <data>/plugins/bitrix-channel
+    latest: bb-plugin
+    probe: bb-plugin
+    update: bb-plugin
+    rollback: snapshot
+    approval: auto
+    kind: plugin
+    source: git:https://github.com/ainurminibaev/bb-plugin-telegram-projects.git@semver:^0.9.1-personal.24
+    subdirectory: channel-bitrix
+    release_of: telegram-projects
+    ask: false
+    login: чат-бот портала (папки канала — setup.py channel-folders, docs/install.md)
+    default: false
+    installs: [employee]
 
   personal-assistant:
     what: Плагин платформы — ведение поручений (task-tracking), делегирование, замок гостевых тредов
@@ -664,7 +689,7 @@ tools:
     what: Каталог инструментов — найти, описать и вызвать инструмент любого хоста BB
     class: required
     kind: plugin
-    source: git:https://github.com/ainurminibaev/bb-tool-catalog.git@semver:^0.4.1   # открытый с 21.12, ключ не нужен
+    source: git:https://github.com/ainurminibaev/bb-tool-catalog.git@semver:^0.4.3   # открытый с 21.12, ключ не нужен
     installs: [assistant, employee]
     scope: account
     where: <data>/plugins/tool-catalog
@@ -726,6 +751,7 @@ tools:
     where: задаётся профилем установки (backupStamp)
     latest: none
     probe: backup:profile
+    refusable: owner          # владелец может отказаться: answer: no с at, why и by: owner
     update: manual
     rollback: none
     approval: admin

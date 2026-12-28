@@ -351,7 +351,7 @@ export function limitReturnOf(bb: BbPluginApi, o: { ownerThread(): string | unde
       const first = asked.find(e => e.data?.requestId === row.payload?.retryOfTurnRequestId), id = first && scheduleOf(first), s = id && schedules.find(s => s.id === id);
       const mine = s ? { s, runs: await runs(s, 20) } : undefined;
       const ctx = row.threadId === o.ownerThread() ? { kind: "owner", key: "", silent: false } : await chatContextOf(bb.sdk, row.threadId);
-      if (ctx.silent) throw new Error("bridge_silent");
+      if (ctx.silent && !ctx.moved) throw new Error("bridge_silent");   // «moved» never changes: the repeat is let go
       return brokenOf(row, asked, thread, ctx.kind === "owner", mine);
     },
     runs, limit: base.limit,

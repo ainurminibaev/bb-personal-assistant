@@ -343,6 +343,81 @@ class PersistentBrowserTest(unittest.TestCase):
             self.assertEqual(CLI["client"](["--work-check"]), 0)
         self.assertEqual([(r["op"], r["tab"], r["url"]) for r in asked], [("open", "status-check", "https://example.com")])
 
+    def proc(self, rows, port=4242, keeper=10):
+        """A /proc with these processes: {pid: (parent, words, environment)}; `keeper` answers on BB's port."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for pid, (parent, words, env) in rows.items():
+            one = Path(folder.name) / str(pid)
+            (one / "fd").mkdir(parents=True)
+            (one / "stat").write_text(f"{pid} (a) b) S {parent} 1 1 0")
+            (one / "cmdline").write_bytes(b"\0".join(w.encode() for w in words) + b"\0")
+            (one / "environ").write_bytes(b"\0".join(f"{k}={v}".encode() for k, v in env.items()))
+            os.symlink("socket:[77]" if pid == keeper else "socket:[78]", one / "fd" / "3")
+        net = Path(folder.name) / "net"
+        net.mkdir()
+        line = "   0: 0100007F:%04X 00000000:0000 %s 00000000:00000000 00:00000000 00000000  1000        0 %d 1 0\n"
+        (net / "tcp").write_text("  sl  local_address\n" + line % (port, "0A", 77) + line % (port, "01", 78))
+        return folder.name
+
+    SCRIPT = "/srv/bb/plugins/automations/scripts/auto_aaaaaaaaaaa/script.sh"
+    RUN = {"BB_AUTOMATION_ID": "auto_aaaaaaaaaaa", "BB_AUTOMATION_RUN_ID": "run_1", "BB_SERVER_URL": "http://127.0.0.1:4242", "PATH": "/x"}
+
+    def started(self, script=None, env=None, parent=10, **more):
+        rows = {10: (1, ["node", "index.js"], {}), 20: (parent, script or ["/usr/bin/bash", self.SCRIPT], self.RUN if env is None else env),
+                30: (20, ["python3", "move.py"], {}), **more.pop("rows", {})}
+        return CLI["program"](self.proc(rows, **more), 30)
+
+    def test_a_scheduled_program_is_known_by_the_bb_above_it(self):
+        self.assertEqual(self.started()[:2], ("auto_aaaaaaaaaaa", "run_1"))
+        self.assertIsNone(self.started(parent=1))
+        self.assertIsNone(self.started(keeper=99))
+        self.assertIsNone(self.started(port=4243))
+        self.assertIsNone(self.started(script=["bash", "/tmp/move.sh"]))
+        self.assertIsNone(self.started(script=["bash", "-c", self.SCRIPT]))
+        self.assertIsNone(self.started(env={**self.RUN, "BB_AUTOMATION_ID": "auto_bbbbbbbbbbb"}))
+        self.assertIsNone(self.started(env={k: v for k, v in self.RUN.items() if k != "BB_AUTOMATION_RUN_ID"}))
+        self.assertIsNone(self.started(env={k: v for k, v in self.RUN.items() if k != "BB_SERVER_URL"}))
+
+    def as_program(self, code, stdout="", stderr="", seen=None):
+        def run(words, **k):
+            (seen if seen is not None else []).append((words, k["env"]))
+            return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
+        G["TOLD"].clear()
+        self.addCleanup(G["TOLD"].clear)
+        for one in (patch.dict(G, {"conversation": REAL["conversation"], "owner_turn": REAL["owner_turn"], "agent_env": lambda: None, "own_processes": lambda: False,
+                                   "program": lambda: ("auto_aaaaaaaaaaa", "run_1", {**self.RUN, "BB_THREAD_ID": "thr_other"})}),
+                    patch("shutil.which", return_value="/x/bb"), patch("subprocess.run", run)):
+            one.start()
+            self.addCleanup(one.stop)
+
+    def test_a_program_works_in_the_conversation_that_made_it(self):
+        seen = []
+        self.as_program(0, '{"thread":"thr_maker","kind":"guest"}\n', seen=seen)
+        name = lambda cmd="open", tab=None: CLI["tab_name"](SimpleNamespace(cmd=cmd, tab=tab))
+        self.assertEqual([name(), name(tab="board"), name(tab="thr_other")], ["thr_maker:auto_aaaaaaaaaaa", "thr_maker:board", "thr_maker:thr_other"])
+        with self.assertRaises(CLI["Fail"]):
+            name("_fill-env", "thr_other")
+        self.assertFalse(REAL["owner_turn"]())
+        self.assertEqual([w for w, _ in seen], [["/x/bb", "personal-assistant", "program-conversation", "--automation", "auto_aaaaaaaaaaa", "--run", "run_1"]])
+        self.assertNotIn("BB_THREAD_ID", seen[0][1])                          # the platform is not told a conversation by the program
+
+    def test_the_owners_program_has_the_owners_rights(self):
+        self.as_program(0, '{"thread":"thr_o","kind":"owner"}')
+        self.assertTrue(REAL["owner_turn"]())
+
+    def test_a_refused_program_opens_nothing_and_says_what_to_do(self):
+        self.as_program(1, stderr="no_access: Whoever made this program's schedule has no working tools in that conversation now.")
+        with Home(), patch.dict(G, {"conversation": REAL["conversation"], "call": lambda *a, **k: self.fail("nothing is opened")}), \
+                self.assertRaisesRegex(CLI["Fail"], "no_access: Whoever"):
+            CLI["client"](["open", "https://a.example/"])
+
+    def test_an_answer_that_is_not_understood_opens_nothing(self):
+        for said in ("", "guest", "[]", '{"thread":"thr_a"}'):
+            self.as_program(0, said)
+            with self.subTest(said=said), self.assertRaisesRegex(CLI["Fail"], "not understood"):
+                REAL["conversation"]()
+
     def test_in_a_sandbox_the_refusal_names_it(self):
         with tempfile.TemporaryDirectory() as proc:
             os.mkdir(f"{proc}/1")

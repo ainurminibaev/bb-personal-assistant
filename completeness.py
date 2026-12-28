@@ -74,7 +74,7 @@ def expected(registry, kind, organization=None, employee=None, today=None):
             state = "not-needed"
         else:
             state = "off"
-        if tool.get("class") == "choice" and not answered:
+        if tool.get("class") == "choice" and not answered and (on or tool.get("ask") is not False):
             state = "unanswered" if on else "unanswered-off"
         result[name] = (state, reason)
     return result, problems
@@ -87,7 +87,7 @@ def questions(registry, states):
             for name, (state, _) in states.items() if state in ("unanswered", "unanswered-off")]
 
 
-def write_answer(path, name, answer, until=None, why=None, today=None):
+def write_answer(path, name, answer, until=None, why=None, today=None, by=None):
     """Put one answer into the modules: section of a YAML file (employee.yml or local/modules.yml), keeping the rest
     of the file as written: a new line under modules:, or the section at the end."""
     today = today or datetime.date.today()
@@ -100,7 +100,9 @@ def write_answer(path, name, answer, until=None, why=None, today=None):
         entry.update(until=str(until), why=str(why))
     elif why:
         entry["why"] = str(why)
-    value = "{" + ", ".join(f"{k}: {json.dumps(v, ensure_ascii=False) if k in ('why', 'answer') else v}"
+    if by:
+        entry["by"] = str(by)
+    value = "{" + ", ".join(f"{k}: {json.dumps(v, ensure_ascii=False) if k in ('why', 'answer', 'by') else v}"
                            for k, v in entry.items()) + "}"
     path = Path(path)
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
@@ -125,6 +127,9 @@ def write_answer(path, name, answer, until=None, why=None, today=None):
 
 # --- what stands: one probe per line, the same the update executor uses ------------------------------------------
 
+BACKUPS = Path("/var/lib/vallis-backup")
+
+
 def profile(root, data_dir, account=None):
     """The installation as the update executor sees it, for the account running the installer."""
     account = account or pwd.getpwuid(os.getuid()).pw_name
@@ -136,7 +141,9 @@ def profile(root, data_dir, account=None):
     # the probes run with the account's own PATH: name this BB's command by its full path (BB_CLI in a BB shell, else
     # the bb found now) — an assistant's bb lives in the BB data folder, not on the account's PATH
     cli = os.environ.get("BB_CLI") or shutil.which("bb") or "bb"
-    return {"account": account, "dataDir": str(data_dir or ""), "workspace": str(root),
+    # where the backup scripts mark the last good copy (scripts/backup): a copy put by hand is taken as it is
+    stamp = BACKUPS / account / "last-ok"
+    return {"account": account, "backupStamp": str(stamp), "dataDir": str(data_dir or ""), "workspace": str(root),
             "runtimeDir": str(home / "runtime"), "bbCommand": [cli], "bbEnv": proxies}
 
 
@@ -144,6 +151,10 @@ def facts_of(profile_, registry):
     from updates import observe
     runner = observe.Runner(profile_)
     return observe.Facts(profile_, runner, registry), runner
+
+
+class Stale(str):
+    """What stands and does not do its work now: the reason in words."""
 
 
 UNCHECKED = "unchecked"   # a line this account cannot see (a container without access to docker): not counted absent
@@ -168,6 +179,9 @@ def standing(registry, states, facts):
             fact, note = facts.probe(name, tool)
             # a plugin stands when BB runs it: one that is disabled or failed to start is not there for the agents
             found[name] = None if probe == "bb-plugin" and ("disabled" in note or "not running" in note) else fact
+            old = re.match(r"age (\d+) h", note) if tool["kind"] == "backup" else None
+            if old and int(old[1]) > tool["max_age_hours"]:
+                found[name] = Stale(f"последней копии {old[1]} ч, должна быть не старше {tool['max_age_hours']} ч")
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
             found[name] = None
         if found[name] is None and tool.get("scope") == "server" and os.geteuid() != 0 and _closed(tool):
@@ -293,6 +307,8 @@ def result(registry, states, standing_, tool_rows=None):
             elif row and row.get("state") not in (None, "installed"):
                 missing.append({"name": name, "state": row["state"],
                                 "why": " → ".join(x for x in (row.get("reason"), row.get("action")) if x)})
+            elif isinstance(standing_.get(name), Stale):
+                missing.append({"name": name, "state": "stale", "why": str(standing_[name])})
             elif not standing_.get(name):
                 missing.append({"name": name, "state": "absent", "why": "не стоит"})
         elif state == "later":
@@ -323,6 +339,10 @@ def render(report):
         lines.append("  не проверено этой учёткой (видно от root, setup.py completeness): " + ", ".join(report["unchecked"]))
     for row in report["later"]:
         lines.append(f"  позже: {row['name']} — {row['why'].removeprefix('later until ')}")
+    for row in report["no"]:
+        if "решение владельца" in row["why"]:   # a required line that is not there by the owner's word is always said
+            what = "копии нет" if row["name"] == "backup" else "не стоит"
+            lines.append(f"  {row['name']}: {what}, {row['why'].removeprefix('answered no in modules: ')}")
     if report["questions"]:
         lines.append("Нет ответа (setup.py questions; ответ — setup.py answer или modules: в описании): "
                      + ", ".join(q["name"] for q in report["questions"]))
@@ -526,6 +546,7 @@ def main(argv):
     parser.add_argument("answer", nargs="?", choices=("yes", "no", "later"))
     parser.add_argument("--until")
     parser.add_argument("--why")
+    parser.add_argument("--by", choices=("owner",), help="whose decision a «no» to a required module is")
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -537,7 +558,7 @@ def main(argv):
         if args.name not in registry:
             raise SystemExit(f"{args.name} is not in the platform list (tools.yml)")
         try:
-            path = write_answer(answers_file, args.name, args.answer, args.until, args.why)
+            path = write_answer(answers_file, args.name, args.answer, args.until, args.why, by=args.by)
         except ValueError as error:
             raise SystemExit(str(error)) from None
         _, problems = tools.module_answers(registry, organization_, describe(args.workspace)[2])

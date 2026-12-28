@@ -416,6 +416,7 @@ export function bbRuns(bb: BbPluginApi, o: { ownerThread(): string | undefined }
   const as = (t: Thread, kind: Recipient["kind"]) => ({ thread: t.id, provider: t.providerId ?? "?", kind });
   const chatOf = async (thread: string) => {
     const ctx = await chatContextOf(bb.sdk, thread);
+    if (ctx.moved) return undefined;   // another thread leads that conversation, for good: this one speaks for no chat
     if (ctx.silent) throw new Error("bridge_silent");   // where it belongs is not known: next minute
     return ctx.key.startsWith("tg:") ? ctx.key : undefined;
   };

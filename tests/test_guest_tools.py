@@ -111,10 +111,10 @@ class GuestTools(unittest.TestCase):
     def test_the_guard_reads_what_was_put(self):
         self.put()
         with patch.object(guard, "GUEST_SECRETS_DIR", str(self.etc)):
-            self.assertEqual(guard.organisation_tools(), TOOLS)
+            self.assertEqual(guard.organisation_tools(), {**TOOLS, "gitRemotes": []})
             self.assertEqual(guard.guest_secrets(), [])
         with patch.object(guard, "GUEST_SECRETS_DIR", str(self.top / "none")):
-            self.assertEqual(guard.organisation_tools(), {"commands": [], "sockets": [], "keyFiles": []})
+            self.assertEqual(guard.organisation_tools(), {"commands": [], "sockets": [], "keyFiles": [], "gitRemotes": []})
 
     @unittest.skipIf(os.getuid(), "the list belongs to root")
     def test_a_conversation_fed_by_another_program_is_a_guest_one_with_its_named_command_only(self):

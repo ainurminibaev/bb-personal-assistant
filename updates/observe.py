@@ -32,7 +32,7 @@ MODES = ("off", "observe", "ask", "auto")
 ROLES = ("assistant", "employee", "agents", "stand")
 VERSION = re.compile(r"\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?")
 PROFILE_FIELDS = {"format", "id", "name", "organization", "role", "kind", "ring", "timezone", "window", "mode", "account",
-                  "workspace", "dataDir", "runtimeDir", "bbCommand", "bbEnv", "backupStamp", "mailboxKeyFile", "local", "alert"}
+                  "workspace", "dataDir", "runtimeDir", "bbCommand", "bbEnv", "backupStamp", "mailboxKeyFile", "local", "alert", "skills"}
 # Row states against the release of the ring (update-architecture §6.2) and readiness codes (§6.3): closed lists.
 ROW_STATES = ("match", "behind", "ahead", "diverged", "absent", "unpinned", "not-in-release", "unknown", "excluded")
 READY_CODES = ("channel-unreachable", "channel-signature", "channel-schema", "channel-generation", "channel-expired",
@@ -50,6 +50,8 @@ def load_profile(path):
             problems.append(f"{key}: missing")
     if data.get("mode") not in MODES:
         problems.append("mode: off, observe, ask or auto")
+    if data.get("skills", "next") not in ("first", "next", "off"):
+        problems.append("skills: first, next or off")
     if data.get("role") not in ROLES:
         problems.append(f"role: one of {', '.join(ROLES)}")
     if data.get("ring") not in ch.RINGS:
@@ -115,9 +117,11 @@ class Runner:
                 return str(Path(folder) / program)
         return None
 
+    def command(self):
+        return [newest(part) for part in (self.profile.get("bbCommand") or ["bb"])]
+
     def bb(self, *args):
-        command = [newest(part) for part in (self.profile.get("bbCommand") or ["bb"])]
-        done = self.run(*command, *args, "--json", timeout=60)
+        done = self.run(*self.command(), *args, "--json", timeout=60)
         if done.returncode:
             raise RuntimeError(f"bb {' '.join(args)}: exit {done.returncode}")
         return json.loads(done.stdout) if done.stdout.strip() else {}
@@ -233,11 +237,15 @@ class Facts:
             return "?", "its own check fails"
         if probe.startswith("platform-file:"):
             installed = expand(tool.get("where", ""), self.profile, self.runner)
-            if tool.get("scope") == "account" and not installed.is_file():
+            if tool.get("scope") == "account" and (installed.parent.name == "bin" or not installed.is_file()):
                 # the installer puts an account's command where its agents find it: ~/.local/bin when that is on the
-                # PATH, else the folder of node (tools.user_bin_dir) — look it up the way the agents do
-                found = self.runner.which(installed.name)
-                installed = Path(found) if found else installed
+                # PATH, else the folder of node (tools.user_bin_dir) — look it up the way the agents do. A copy left in
+                # the other place does not work for anybody: it is named, not compared
+                found, left = self.runner.which(installed.name), installed
+                if found and Path(found) != left:
+                    fact, note = platform_file(Path(found))
+                    unused = f"unused copy: {left}" if left.is_file() and _sha(left) != fact else ""
+                    return fact, "; ".join(n for n in (note, unused) if n)
             return platform_file(installed)
         if probe == "platform":
             return self.platform_version(), "comes with the platform plugin"
@@ -445,6 +453,7 @@ def key_fingerprints(registry, decisions, runner):
 
 
 def installation_report(profile, server, registry, ring_state, now, local=None, facts=None, form=None, config=None):
+    from . import skills
     channel, release, history, channel_code = ring_state
     runner = facts.runner if facts else Runner(profile)
     facts = facts or Facts(profile, runner, registry)
@@ -454,7 +463,8 @@ def installation_report(profile, server, registry, ring_state, now, local=None, 
     for name, tool in registry.items():
         if tool.get("scope") == "server":
             continue
-        if not decisions.get(name):
+        apart = skills.apart(name, tool, facts.plugins or {}) if tool["kind"] == "plugin" else None
+        if not decisions.get(name) and not apart:
             continue
         fact, note = facts.probe(name, tool)
         wanted = (wanted_all.get(name) or {}).get("version") if release else None
@@ -465,9 +475,15 @@ def installation_report(profile, server, registry, ring_state, now, local=None, 
             row["behind"] = behind
         if note:
             row["note"] = note
+        differs = apart or skills.difference(tool, (facts.plugins or {}).get(tool.get("plugin_id", name)) or {}) \
+            if tool["kind"] == "plugin" else None
+        if differs:
+            row["watch"] = {"alerts": [apart or f"{name}: {differs}, обновления по списку не придут"]}
         rows.append(row)
         if tool["kind"] == "backup":
-            if fact is None:
+            if fact is None and refused(profile, registry, name):
+                row["note"] = "копии нет, решение владельца"
+            elif fact is None:
                 codes.append("no-backup")
             elif "age" in note and int(note.split()[1]) > tool.get("max_age_hours", 26):
                 codes.append("stale-backup")
@@ -724,6 +740,7 @@ def _pass(server, state_dir, config_dir, now, send, registry):
         report["ready"]["codes"] = sorted(set(codes), key=READY_CODES.index)
         report["ready"]["ok"] = not report["ready"]["codes"]
         _context_mode(profile, report, rings[profile["ring"]], now, state, state_dir, server.get("busyLocks") or [])
+        _skills(profile, report, registry, now, state, state_dir, server.get("busyLocks") or [])
         enqueue(state_dir, report)
         reports.append(report)
     srv = server_report(server, registry, now, server_local)
@@ -787,6 +804,41 @@ def _context_mode(profile, report, ring_state, now, state, state_dir, busy=()):
     _save_json(state_dir / "state.json", state)   # a version that failed is not tried again, even after a break
 
 
+def _skills(profile, report, registry, now, state, state_dir, busy=()):
+    """The plugins that only carry skills follow their tag (updates/skills.py), whatever the profile's mode."""
+    from . import skills
+    if "no-profile-account" in report["ready"]["codes"]:
+        return
+    runner = Runner(profile)
+    rows = {r["id"]: r for r in report["components"]}
+    lines = {n: registry[n] for n in rows if n in registry}
+
+    def send(text):
+        command = profile.get("alert")
+        return bool(command) and runner.run(*command, f"{profile['name']}: {text}").returncode == 0
+    # A missing backup or an unreachable channel is no reason to wait: the plugin keeps nothing, its tag is read directly.
+    ready = not {"low-disk", "low-memory"} & set(report["ready"]["codes"])
+    shared = state.setdefault("skills", {})
+    try:
+        said = skills.step(lambda name: skills.Place(profile, runner, name), lines, profile, ready, now, shared,
+                           shared.setdefault("told", {}).setdefault(profile["id"], {}), skills_journal(profile, state_dir),
+                           lambda: _installer_waits(busy, runner.uid), send)
+    except Exception as error:   # a journal that cannot be read: the pass of the others goes on
+        report["errors"] = [*report["errors"], f"skills: {type(error).__name__}"][:5]
+        return
+    for name, row in said.items():
+        if name in rows:
+            alerts = row.pop("alerts", [])
+            rows[name]["update"] = row
+            rows[name].setdefault("watch", {})["alerts"] = [*rows[name].get("watch", {}).get("alerts", []), *alerts]
+    _save_json(state_dir / "state.json", state)
+
+
+def skills_journal(profile, state_dir):
+    from . import apply
+    return apply.Journal(Path(state_dir) / f"skills-{profile['id']}.json")
+
+
 def journal_of(profile, state_dir):
     from . import apply
     return apply.Journal(Path(state_dir) / f"context-mode-{profile['id']}.json")
@@ -798,7 +850,28 @@ def recover(config_dir=CONFIG_DIR, wait=300):
     from . import apply
     server = json.loads((Path(config_dir) / "server.json").read_text(encoding="utf-8"))
     state_dir = Path(server.get("state", STATE_DIR))
-    left = [p for p in profiles(config_dir)[0] if (journal_of(p, state_dir).read() or {}).get("phase", "watching") != "watching"]
+    busy = server.get("busyLocks") or []
+
+    def context_mode(profile, runner, state):
+        own = state.setdefault("context-mode", {}).setdefault(profile["id"], {})
+        with _installer_waits(busy, runner.uid) as ours:
+            if not ours:
+                raise RuntimeError("an installation is going on")
+            return apply.recover(apply.Installation(profile, runner), journal_of(profile, state_dir), own)
+
+    def skill_plugin(profile, runner, state):
+        from . import skills
+        journal = skills_journal(profile, state_dir)
+        said = skills.finish(lambda name: skills.Place(profile, runner, name),
+                             {n: t for n, t in components.load().items() if t["kind"] == "plugin"},
+                             state.setdefault("skills", {}), journal, lambda: _installer_waits(busy, runner.uid))
+        if journal.read():
+            raise RuntimeError(said[2])
+        return said and f"{said[0]}: {said[2]}"
+    found = profiles(config_dir)[0]
+    left = [(p, context_mode) for p in found
+            if (journal_of(p, state_dir).read() or {}).get("phase", "watching") != "watching"]
+    left += [(p, skill_plugin) for p in found if skills_journal(p, state_dir).read()]
     if not left:
         return {}
     done = {}
@@ -806,16 +879,10 @@ def recover(config_dir=CONFIG_DIR, wait=300):
         fcntl.flock(handle, fcntl.LOCK_EX)
         state = _load_json(state_dir / "state.json", {})
         until = time.monotonic() + wait
-        for profile in left:
-            own = state.setdefault("context-mode", {}).setdefault(profile["id"], {})
+        for profile, finish in left:
             while True:
                 try:
-                    runner = Runner(profile)
-                    with _installer_waits(server.get("busyLocks") or [], runner.uid) as ours:
-                        if not ours:
-                            raise RuntimeError("an installation is going on")
-                        done[profile["name"]] = apply.recover(apply.Installation(profile, runner),
-                                                              journal_of(profile, state_dir), own)
+                    done[profile["name"]] = finish(profile, Runner(profile), state)
                     break
                 except Exception as error:   # the others are still brought to order
                     if time.monotonic() > until:
@@ -824,6 +891,23 @@ def recover(config_dir=CONFIG_DIR, wait=300):
                     time.sleep(5)
         _save_json(state_dir / "state.json", state)
     return done
+
+
+def refused(profile, registry, name):
+    """Has the owner refused this line in the installation's description?"""
+    workspace = Path(profile.get("workspace") or "/nonexistent")
+    if not workspace.is_dir():
+        return False
+    import sys
+    if str(components.PACKAGE) not in sys.path:
+        sys.path.insert(0, str(components.PACKAGE))
+    import tools
+    try:
+        _, _, organization, employee, _ = tools.describe_folder(workspace)
+        answer = tools.module_answers(registry, organization, employee)[0].get(name)
+    except (Exception, SystemExit):   # an unreadable description: the missing copy is said, as without the refusal
+        return False
+    return bool(answer and answer[0] == "no")
 
 
 def settings_check(profile):

@@ -157,14 +157,17 @@ exit 1
         over = ("cp -r in/. jobs/", "cp -r in/jobs .", "rsync -a in/ jobs/", "cp -t jobs in/sync.py", "git apply a.diff", "patch -p1 < a.diff", "tar -xf a.tar -C jobs",
                 "tar xf a.tar -C jobs", "unzip -o a.zip -d jobs", "find jobs -name '*.py' -exec sed -i s/a/b/ {} +", "find jobs -delete", "for f in jobs/*.py; do sed -i s/a/b/ $f; done", "d=jobs; echo x > $d/sync.py", "echo x > $HERE/sync.py")
         beside = ("rm -rf build", "mv build b2", "python3 jobs/sync.py --dry > $LOG", "p=$(mktemp -d /tmp/x.XXXX); cat jobs/sync.py > \"$p/sync.py\"; bin/job", "d=plain; echo x > $d/sync2.py",
-                  "cp -r in/. plain/", "tar -xf a.tar -C plain", "tar -xf a.tar", "unzip -o a.zip",
+                  "cp -r in/. plain/", "tar -xf a.tar -C plain", "unzip -o a.zip -d plain",
                   "find plain -name '*.py' -exec sed -i s/a/b/ {} +", "for f in plain/*.py; do sed -i s/a/b/ $f; done")
+        whole = ("git apply a.diff", "patch -p1 < a.diff")   # laid over the folder where the lists of connections are: for nobody here
         for refuses, code in ((OUTSIDER, 2), ("", 0)):
             with self.bridge(refuses):
                 for line in over:
-                    self.assertEqual(self.shell(line), code, line)
+                    self.assertEqual(self.shell(line), 2 if line in whole else code, line)
                 for line in beside:
                     self.assertEqual(self.shell(line), 0, line)
+                for line in ("tar -xf a.tar", "unzip -o a.zip"):
+                    self.assertEqual(self.shell(line), 2, line)
 
     def test_only_where_an_import_looks_and_what_the_wrapper_names(self):
         for folder in ("site", "data"):

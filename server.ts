@@ -11,6 +11,7 @@ import { refreshGuardCopies } from "./guard-refresh";
 import { checkWith, guestSettings } from "./guest-settings";
 import { conversationRefresh, REFRESH_USAGE } from "./conversation-refresh";
 import { conversationKind, kindLine, platformWorkingTools } from "./conversation-kind";
+import { asksOf, programConversation } from "./program-conversation";
 import { guestToolsWatch, listUnreadable } from "./guest-tools-alert";
 import { deliver, deliverScheduleAlerts } from "./schedule-alerts";
 import { ownRunsOf } from "./own-runs";
@@ -29,7 +30,7 @@ import { autoCases } from "./auto-case";
 import { formatRegistry, organizationOf, organizationPeople, registry } from "./team";
 import { formatUsage, usage } from "./usage";
 import { checkoutRule, organizationRoot, turnRules } from "./turn-rules";
-import { workingTools } from "./working-tools";
+import { hasBitrix, workingTools } from "./working-tools";
 import { registerServerSpeech } from "./server-speech";
 import { telegramClientConfig } from "./integrations/client-config.ts";
 import { registerTelegramIntegrationTools } from "./integrations/tools.ts";
@@ -111,6 +112,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
   // The team lead's helper (С93): only where the installation's settings turn it on.
   const teamLeadSkills = () => binding.teamLead === true ? ["team-lead"] : [];
   const googleSkills = () => existsSync(join(homedir(), ".secrets", "google-workspace")) ? ["google-workspace"] : [];
+  // С167: the creator of a Bitrix24 task is changed by the agent itself; the skill is there with the connection.
+  const bitrixSkills = (projectId: string) => hasBitrix(installationFor(projectId)) ? ["bitrix-change-creator"] : [];
   // С128: personal & shared Telegram integration skill where the vallis-tg service is enabled/present.
   const telegramIntegrationSkills = () => {
     try {
@@ -356,9 +359,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
   // The credentials store (С37): its skill only where the installer put vallis-secret on the PATH of this BB.
   bb.agents.configure(({project, thread, provider}) =>
     matches(project.id, thread.id)
-      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "recall-topic", "people-messages", "agent-mail", "voice-breakdown", ...storeSkills(), ...browserSkills(), ...googleSkills(), ...commitmentSkills(), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
+      ? { instructions: policy, skills: ["dispatch", "integrations", "task-tracking", "tell-person", "recall-topic", "people-messages", "agent-mail", "voice-breakdown", ...storeSkills(), ...browserSkills(), ...googleSkills(), ...bitrixSkills(project.id), ...commitmentSkills(), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
       // Every conversation keeps the tasks given in it, passes words to people (С90) and can get the agent's own mail: groups and people's chats too.
-      : { skills: ["task-tracking", "tell-person", "recall-topic", "people-messages", "agent-mail", "voice-breakdown", ...storeSkills(), ...browserSkills(), ...googleSkills(), ...commitmentSkills(false), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
+      : { skills: ["task-tracking", "tell-person", "recall-topic", "people-messages", "agent-mail", "voice-breakdown", ...storeSkills(), ...browserSkills(), ...googleSkills(), ...bitrixSkills(project.id), ...commitmentSkills(false), ...teamLeadSkills(), ...telegramIntegrationSkills()], tools: usesMcp(provider?.id, thread.id) ? [] : platformTools.names() }
   );
 
   // The built plugin runs from dist/; the guard ships next to it in the package root.
@@ -474,6 +477,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
       { name: "case", usage: CASE_USAGE, summary: "Case cards of tracked tasks on disk: open, set, deliver, close, show, list, find, check (this chat's cases)." },
       { name: "commitments", usage: COMMITMENTS_USAGE, summary: "Commitments between people and the daily digests: the work of vallis-commitments on the server's side, in the installation's folder." },
       { name: "tools", usage: "bb personal-assistant tools [--guest]", summary: "What this agent can use: tools and accesses from the installer's last check, in words, without values." },
+      { name: "program-conversation", usage: "bb personal-assistant program-conversation --automation <id> --run <id>", summary: "For whom a scheduled program that runs now works (for the platform's own programs)." },
       { name: "conversation", usage: "bb personal-assistant conversation", summary: "Whose conversation this is: owner or guest (for the platform's own programs)." },
       { name: "acceptance", usage: "bb personal-assistant acceptance", summary: "Acceptance by deed (С114): the installation's checks without a person — passed / failed and what to do." },
       { name: "accounts", usage: "bb personal-assistant accounts", summary: "What is connected and checked, what waits for the owner and which step (С110), without values." },
@@ -486,6 +490,13 @@ export default async function personalAssistant(bb: BbPluginApi) {
       let own = owner.current();
       const ownReady = owner.fresh().then(pair => (own = pair));
       const ownerOf = (project?: string, thread?: string) => isOwner(own, project, thread);
+      const kindOfThread = async (thread: string | undefined) => {
+        // the project as BB knows it for this conversation, not as the caller names it
+        const project = thread ? await bb.sdk.threads.get({ threadId: thread }).then(t => t.projectId, () => undefined) : undefined;
+        if (!project) return null;
+        if (!folders.has(project)) await refreshFolders().catch(() => {});
+        return ownerOf(project, thread) ? "owner" as const : conversationKind(guardPath(), folders.get(project), thread);
+      };
       const brief = () => Promise.race([ownReady, new Promise(resolve => setTimeout(resolve, 300))]);
       if (argv[0] !== "trace" && argv[0] !== "case" && argv[0] !== "watch") await ownReady; else await brief();
       if (argv[0] === "commitments") {
@@ -514,13 +525,12 @@ export default async function personalAssistant(bb: BbPluginApi) {
         return pause.command(argv[0] === "pause-status" ? "status" : argv[0], ctx.threadId, i > 0 ? argv[i + 1] : undefined);
       }
       if (argv[0] === "conversation" && argv.length === 1) {   // С152: the agent's own programs ask whose conversation this is
-        // the project as BB knows it for this conversation, not as the caller names it
-        const project = ctx.threadId ? await bb.sdk.threads.get({ threadId: ctx.threadId }).then(t => t.projectId, () => undefined) : undefined;
-        if (project && !folders.has(project)) await refreshFolders().catch(() => {});
-        const kind = !project ? null : ownerOf(project, ctx.threadId) ? "owner"
-          : conversationKind(guardPath(), folders.get(project), ctx.threadId);
+        const kind = await kindOfThread(ctx.threadId).catch(() => null);
         return kind ? { exitCode: 0, stdout: `${kind}\n` } : { exitCode: 1, stderr: "Whose conversation this is cannot be told now." };
       }
+      if (argv[0] === "program-conversation")   // the browser asks for whom a scheduled program works; a conversation asks for itself above
+        return programConversation(argv.slice(1), asksOf(bb, { kind: kindOfThread,
+          tools: thread => platformWorkingTools(guardPath(), pluginFolder ? join(pluginFolder, "../..") : process.env.BB_DATA_DIR, thread) }));
       if (argv[0] === "conversation" && argv.length === 2 && argv[1] === "--asked-by-owner") {   // С44: the guard asks before shared rules change
         return await askedByOwner(bb.sdk, ctx.threadId) ? { exitCode: 0, stdout: "yes\n" } : { exitCode: 1, stderr: "This turn is not the owner's own request." };
       }

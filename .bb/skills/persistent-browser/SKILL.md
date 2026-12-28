@@ -10,6 +10,10 @@ remembers you in later conversations, after a restart and after an update. It st
 stops by itself after 2 minutes without commands, so between tasks it takes no memory. Each conversation has its
 own tab; the sign-ins are shared by all your conversations and seen by no other agent.
 
+A program on a schedule uses the same commands. It works for the conversation that made its schedule, with the access of whoever
+asked for it at that very run, in a tab of its own. It is refused in words that say what to do when the access is taken away, the
+conversation is gone or it is not recorded who made the schedule: then the schedule is made again from the conversation that needs it.
+
 | Step | Command |
 |---|---|
 | Open a page (prints the page with `[refs]` of fields, buttons, links) | `vallis-browser open '<URL>'` |

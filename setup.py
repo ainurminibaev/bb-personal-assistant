@@ -360,13 +360,18 @@ LIMIT_WAIT_USUAL = "6 hours"
 
 def limit_wait_refusal(call=None):
     """Why the longer wait must not be set here, or an empty line."""
+    return bridge_refusal(LIMIT_WAIT_BRIDGE, call)
+
+
+def bridge_refusal(least, call=None):
+    """Why the bridge here does not do for what needs `least`, or an empty line."""
     try:
         bridge = next((p for p in (call or bb)("plugin", "list")["plugins"] if p["id"] == "telegram-projects"), {})
     except Exception as error:
         return f"the bridge is not known ({type(error).__name__})"
     version = bridge.get("version") or ""
-    if stable_version(version) < LIMIT_WAIT_BRIDGE:
-        return f"first the bridge 0.9.119 or newer (here {version or 'none'})"
+    if stable_version(version) < least:
+        return f"first the bridge {'.'.join(map(str, least))} or newer (here {version or 'none'})"
     return "" if bridge.get("status") == "running" else f"the bridge {version} does not run ({bridge.get('status') or 'no answer'})"
 
 
@@ -892,6 +897,9 @@ def _main():
         return
     if sys.argv[1:2] == ["acceptance"]:
         sys.exit(acceptance_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["connection-keys"]:
+        import connection_keys
+        sys.exit(connection_keys.main(sys.argv[2:]))
     if sys.argv[1:2] == ["server-modules"]:
         # С134, root: the shared services of the server for one installation's account, or a loud list of what is left.
         sys.exit(completeness.server_modules(sys.argv[2:]))
@@ -1056,6 +1064,12 @@ def _main():
         error = tools.install_tool(name, REGISTRY[name], None, {}, bb, {}, sources.get(name))
         if error:
             print(f"{name}: {error}. Setup goes on; the tools list at the end says what to do.", flush=True)
+            tool_errors[name] = error
+    for name, tool in REGISTRY.items():   # what stands follows the same line of the list as a new installation (С171)
+        plugin = installed.get(tools.plugin_id(name, tool)) if tool["kind"] == "plugin" and decisions[name][0] else None
+        error = tools.align_source(name, tool, plugin, bb, tools.bb_data_dir(bb)) if plugin and name not in sources else None
+        if error:
+            print(f"{name}: {error}", flush=True)
             tool_errors[name] = error
     if extra:
         tools.wait_for_plugins(bb, [tools.plugin_id(n, REGISTRY[n]) for n in extra if n not in tool_errors])

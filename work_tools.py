@@ -7,6 +7,7 @@ repository. Each has a name people understand and says what it is made of:
 
 The guard, the agent, the question about a chat's data access and the acceptance all read it. `service` — programs of the
 server that give no data of the organisation, or belong to another employee of the server. What is found on the server and written nowhere is named by the acceptance.
+`gitRemotes` — repositories git may reach over SSH in guest conversations; every other use of the server's SSH key is closed there.
 The flat lists `commands`, `sockets`, `keyFiles` of 0.4.61 still work, without names."""
 import json
 import os
@@ -16,7 +17,7 @@ import tomllib
 from pathlib import Path
 
 FILE = "guest-tools.json"
-KINDS = ("commands", "sockets", "keyFiles")
+KINDS = ("commands", "sockets", "keyFiles", "gitRemotes")
 FIELDS = {"name", "what", "connections", *KINDS}
 SERVER_FIELDS = {"workTools", "guestSecrets", "guestThreads"}   # of the guard's own file on the server
 
@@ -54,8 +55,9 @@ def read(path):
             raise ValueError(f"{path}: name — короткое название по-человечески, без адресов")
     flat_ = flat(data)
     if any(not re.fullmatch(r"[\w+-][\w.+-]*", n) for n in flat_["commands"]) \
-            or any(not re.fullmatch(r"/[^\0\n]*[^\0\n/]", n) for kind in ("sockets", "keyFiles") for n in flat_[kind]):
-        raise ValueError(f"{path}: команда — имя без пути, сокет и файл с ключом — полный путь")
+            or any(not re.fullmatch(r"/[^\0\n]*[^\0\n/]", n) for kind in ("sockets", "keyFiles") for n in flat_[kind]) \
+            or any(not re.fullmatch(r"[^\s-]\S*", n) for n in flat_["gitRemotes"]):
+        raise ValueError(f"{path}: команда — имя без пути, сокет и файл с ключом — полный путь, gitRemotes — адреса репозиториев")
     threads = data.get("guestThreads", {})
     if not isinstance(threads, dict) or not all(re.fullmatch(r"thr_[a-z0-9]+", k) and _strings(v) for k, v in threads.items()):
         raise ValueError(f"{path}: guestThreads — номер треда и список команд и подключений")

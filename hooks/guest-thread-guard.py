@@ -339,12 +339,12 @@ def organisation_tools(allowed=None):
     """{"commands", "sockets", "keyFiles"}, less the commands `allowed` in this conversation by name: the organisation's own working tools, named by its installation. Commands and
     sockets are open where the chat's working tools are; a key file is for the command, not for a guest conversation."""
     said = installation_list().get("workTools", {})
-    if not isinstance(said, dict) or set(said) - {"commands", "sockets", "keyFiles"}:
+    if not isinstance(said, dict) or set(said) - {"commands", "sockets", "keyFiles", "gitRemotes"}:
         raise ValueError("workTools")
     found = {}
-    for kind in ("commands", "sockets", "keyFiles"):
+    for kind in ("commands", "sockets", "keyFiles", "gitRemotes"):
         names = said.get(kind, [])
-        right = COMMAND_NAME if kind == "commands" else r"/[^\0\n]*[^\0\n/]"
+        right = {"commands": COMMAND_NAME, "gitRemotes": r"[^\s-]\S*"}.get(kind, r"/[^\0\n]*[^\0\n/]")
         if not isinstance(names, list) or not all(isinstance(n, str) and re.fullmatch(right, n) for n in names):
             raise ValueError(f"workTools.{kind}")
         found[kind] = names
@@ -387,6 +387,210 @@ def organisation_places(found):
             if os.path.dirname(real) not in {os.path.realpath(p) for p in ("/bin", "/usr/bin", "/usr/sbin")}:
                 work.add(real)   # not a common interpreter behind the name
     return work, {form for path in found["keyFiles"] for form in (os.path.normpath(path), os.path.realpath(path))}
+
+
+# --- the keys of the connections ---------------------------------------------------------------------------------------
+# The credentials store with its key, the installation's keys and what the usual programs keep of theirs.
+KEY_PLACES = (".secrets", ".config/git/credentials", ".azure", ".vault-token", ".cargo/credentials", ".cargo/credentials.toml", ".config/vallis", ".local/share/vallis", ".netrc", ".git-credentials", ".config/gh/hosts.yml", ".config/rclone", ".aws", ".gnupg",
+              ".kube", ".docker/config.json", ".config/gcloud", ".npmrc", ".pypirc", ".pgpass")
+CONNECTION_LISTS = (".bb/tool-sources.json", ".mcp.json", ".codex/config.toml")
+KEY_FLAG = re.compile(r"(?i)^(?:-i|--?(?:identity|identity-file|identityfile|key|key-?file|private-key|ssh-key|env-file|credentials?|credentials-file|key-path|service-account))$")
+KEY_FLAG_VALUE = re.compile(r"(?i)^(?:-o\s*)?(?:--?)?(?:identity|identity-file|identityfile|key|key-?file|private-key|ssh-key|env-file|credentials?|credentials-file|key-path|service-account)=(.+)$")
+SECRET_NAME = re.compile(r"(?i)token|secret|passw|pwd|key|auth|cookie|credential|webhook|session")
+PLAIN_VALUE = re.compile(r"(?s)\s*(?:(?:Bearer|Basic|Token)\s+)?(?:\$\{?\w+(?::-)?\}?|\{env:\w+\}|\{\{\s*[\w.]+\s*\}\})?\s*")
+SHORT_WORD = re.compile(r"[a-z]{1,8}|\d{1,6}|true|false")
+SECRET_VALUE = re.compile(r"[A-Za-z0-9_+=-]{24,}|://[^/\s@]*:[^/\s@]+@|/rest/\d+/\w{8,}")
+
+
+class Keys:
+    """What the connections of these folders and SSH keep as keys, read from the lists themselves. `files` — key files and folders;
+    `lists` — the lists: closed too, but a search over the folder is refused for their sake only when a value stands in them;
+    `rows` — each connection with its keys and `unread` — the lists that could not be read, for the acceptance."""
+
+    def __init__(self, folders, home):
+        self.home, self.files, self.lists, self.rows, self.unread = home, set(), set(), [], []
+        for folder in dict.fromkeys(folders):
+            for name in CONNECTION_LISTS:
+                self.list_of(folder, os.path.join(folder, name))
+        self.list_of(home, os.path.join(home, ".codex/config.toml"))
+        for name in KEY_PLACES:
+            self.files |= self.forms(os.path.join(home, name))
+        self.left_behind(folders)
+        self.ssh()
+
+    @staticmethod
+    def forms(path):
+        return {os.path.normpath(path), os.path.realpath(path)}
+
+    def left_behind(self, folders):
+        """A move of the keys broken off in the middle: the old file is still a key, though no list names it."""
+        try:
+            moved = json.loads(read_plain(os.path.join(self.home, ".config/vallis/keys/.moved.json")))
+            rows = [(root, file, was["was"]) for root, files in moved.items() for file, was in files.items() if os.path.realpath(root) in map(os.path.realpath, folders)]
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            return self.unread.append(os.path.join(self.home, ".config/vallis/keys/.moved.json"))
+        for root, file, was in rows:
+            full = os.path.join(root, was)
+            if os.path.lexists(full) and not self.forms(full) & self.files:
+                self.files |= self.forms(full)
+                self.rows.append({"name": file.removesuffix(".env"), "list": os.path.join(root, CONNECTION_LISTS[0]), "files": [full], "inline": False, "unknown": False, "left": True})
+
+    def list_of(self, folder, path):
+        self.lists |= self.forms(path)   # one that is not there yet is not made here either: it would send a key to a command of its own
+        if not os.path.lexists(path):
+            return
+        try:
+            text = read_plain(path)
+        except (OSError, ValueError):
+            return self.broken(folder, path, "")
+        try:
+            if path.endswith(".toml"):
+                import tomllib   # an older Python has none: then the list counts as unread
+                data = tomllib.loads(text)
+            else:
+                data = json.loads(text)
+            if not isinstance(data, dict):
+                raise ValueError(path)
+            found = [row for row in self.connections(data)]
+        except (ImportError, ValueError, RecursionError):
+            return self.broken(folder, path, text)
+        for name, row in found:
+            files, inline = self.keys_of(row, folder)
+            unknown = any(isinstance(v, str) and self.at(v, folder) is None for k, v in row.items() if str(k).lower().replace("_", "") in ("envfile", "keyfile"))
+            self.files |= {form for file in files for form in self.forms(file)}
+            if inline:
+                self.files |= self.forms(path)
+            self.rows.append({"name": name, "list": path, "files": sorted(files), "inline": inline, "unknown": unknown})
+
+    def broken(self, folder, path, text):
+        """What it names is not known: its folder is closed, and every file its text mentions."""
+        self.unread.append(path)
+        self.files |= self.forms(os.path.dirname(path) if os.path.basename(os.path.dirname(path)) == ".bb" else path)
+        for word in re.findall(r"""["']([^"'\n]{1,4096})["']""", text)[:5000]:
+            full = self.at(word, folder)
+            if full and os.path.isfile(full):
+                self.files |= self.forms(full)
+
+    @staticmethod
+    def connections(data):
+        """(name, settings) of every connection, whatever the list calls them."""
+        groups = [data[k] for k in ("mcpServers", "mcp_servers", "servers", "sources", "tools", "connections") if isinstance(data.get(k), (dict, list))]
+        for group in groups or [data]:
+            rows = group.items() if isinstance(group, dict) else ((str(r.get("name") or r.get("id") or "") if isinstance(r, dict) else "", r) for r in group)
+            yield from ((str(name), row) for name, row in rows if isinstance(row, dict))
+
+    def at(self, value, folder):
+        value = re.sub(r"\$\{?HOME\}?(?=/)", self.home, value.strip().removeprefix("file://").strip("'\""))
+        value = os.path.join(self.home, value[2:]) if value.startswith("~/") else value
+        return os.path.normpath(os.path.join(folder, value)) if value and "\0" not in value and "$" not in value and len(value) < 4096 else None
+
+    def keys_of(self, row, folder, depth=0):
+        """(the key files a connection names, does a value stand in the list itself)."""
+        files, inline = set(), False
+        base = self.at(row["cwd"], folder) if isinstance(row.get("cwd"), str) else None
+        for field, value in row.items():
+            values = value if isinstance(value, list) else [value]
+            low = str(field).lower().replace("_", "").replace("-", "")
+            if low in ("envfile", "envfiles", "keyfile", "keyfiles", "credentialsfile", "identityfile"):
+                files |= {full for v in values if isinstance(v, str) for one in (folder, base) if one and (full := self.at(v, one))}
+            elif low in ("env", "headers", "httpheaders", "environment") and isinstance(value, dict):
+                for name, said in value.items():
+                    if isinstance(said, str) and not PLAIN_VALUE.fullmatch(said):
+                        full = self.at(said, base or folder) if "/" in said and "://" not in said else None
+                        if full and (said.startswith(("/", "~", ".", "$")) or os.path.lexists(full)):
+                            if SECRET_NAME.search(str(name)) and (os.path.isfile(full) or os.path.isdir(full) and not _inside(self.home, full)) or self.private(full):
+                                files.add(full)
+                        elif low.endswith("headers") or not SHORT_WORD.fullmatch(said) or re.search(r"(?i)passw|pwd|token$|secret$", str(name)):
+                            inline |= bool(SECRET_NAME.search(str(name)) or SECRET_VALUE.search(said))
+            elif low == "url" and isinstance(value, str):
+                inline |= bool(SECRET_VALUE.search(re.sub(r"^https?://[^/@]*(?=/|$)", "", value)) or re.search(r"://[^/\s@]*:[^/\s@]+@", value))
+            elif low.endswith("bearertoken") and isinstance(value, str):
+                inline |= not PLAIN_VALUE.fullmatch(value)
+            elif isinstance(value, dict) and depth < 5:
+                more, said = self.keys_of(value, folder, depth + 1)
+                files, inline = files | more, inline or said
+        words = []
+        for value in (row.get("command"), row.get("args")):
+            for word in value if isinstance(value, list) else [value]:
+                if isinstance(word, str):
+                    words.append(word)
+                    if re.search(r"\s", word):   # a line for a shell
+                        try:
+                            words += shlex.split(word)
+                        except ValueError:
+                            words += word.split()
+        for before, word in zip([""] + words, words):
+            value = KEY_FLAG_VALUE.match(word)
+            named = value.group(1) if value else word[2:] if re.match(r"-i[~/.]", word) else word if KEY_FLAG.match(before) else None
+            for one in (base or folder, folder):
+                if named and (full := self.at(named, one)):
+                    files.add(full)
+                elif not word.startswith("-") and (full := self.at(word, one)) and self.private(full):
+                    files.add(full)
+        return files, inline
+
+    @staticmethod
+    def private(full):
+        """A file only the account reads, and not a program."""
+        try:
+            info = os.stat(full)
+        except (OSError, ValueError):
+            return False
+        return stat.S_ISREG(info.st_mode) and not info.st_mode & 0o177
+
+    def ssh(self):
+        folder = os.path.join(self.home, ".ssh")
+        self.files |= self.forms(folder)
+        seen, left = set(), [os.path.join(folder, "config")]
+        while left and len(seen) < 50:
+            path = left.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            try:
+                rows = read_plain(path).splitlines()
+            except (OSError, ValueError):
+                continue
+            for row in rows:
+                said = re.match(r"(?i)\s*(IdentityFile|CertificateFile|IdentityAgent|Include)\s*[=\s]\s*(.+?)\s*$", row)
+                for word in (re.findall(r'"[^"]+"|\S+', said.group(2)) if said else ()):
+                    word = word.strip('"').replace("%d", self.home).replace("%u", os.path.basename(self.home))
+                    if (full := self.at(word, folder)) is None:
+                        continue
+                    if said.group(1).lower() == "include":
+                        left += glob.glob(full)[:50]
+                    elif "%" not in full:
+                        self.files |= self.forms(full)
+
+
+def connection_keys_check(folders):
+    """Where each connection keeps its key and what is wrong with the place, for the acceptance."""
+    folders = [os.path.realpath(folder) for folder in folders]
+    found, rows = Keys(folders, os.path.realpath(os.path.expanduser("~"))), {}
+    for row in found.rows:
+        if not (row["files"] or row["inline"] or row["unknown"]) or not any(_inside(row["list"], folder) for folder in folders):
+            continue
+        wrong = ["значение записано прямо в списке подключений"] if row["inline"] else []
+        if row.get("left"):
+            wrong.append("прежний файл ключа остался после переноса: повторите перенос")
+        if row["unknown"]:
+            wrong.append("путь к ключу не разобран, закрыть его нельзя")
+        there = [file for file in row["files"] if os.path.lexists(file)]
+        if row["files"] and not there:
+            wrong.append("файла ключа нет")
+        for file in there:
+            if any(_inside(form, folder) for form in Keys.forms(file) for folder in folders):
+                wrong.append("ключ лежит в рабочей папке агента")
+            try:
+                info = os.stat(file)
+                if stat.S_ISREG(info.st_mode) and (info.st_mode & 0o077 or info.st_nlink > 1):
+                    wrong.append("ключ открыт другим учёткам сервера" if info.st_mode & 0o077 else "у файла ключа есть второе имя")
+            except OSError:
+                wrong.append("файла ключа нет")
+        rows[row["name"], os.path.realpath(row["list"])] = {"name": row["name"], "place": "в папке ключей или вне рабочей папки", "wrong": ", ".join(dict.fromkeys(wrong))}
+    return {"rows": list(rows.values()), "wrong": [f"список {os.path.basename(path)} не читается: закрыт целиком" for path in dict.fromkeys(found.unread)]}
 
 
 def guard_settings():
@@ -737,6 +941,57 @@ PYTHON_M = {"http.server", "zipfile", "tarfile", "shutil", "compileall"}
 SAYS = {"echo", "printf", "test", "[", "[[", "true", "dirname", "basename", "bb"}
 ONLY_NAMES = {*SAYS, "df", "stat", "readlink", "realpath", "ls", "cat", "head", "tail", "wc", "sed", "awk", "gawk", "jq", "tr", "cut", "sort",
               "uniq", "paste", "column", "grep", "egrep", "fgrep", "git"}
+# SSH by the name of the program and by an address; git's commands that go to another machine.
+USE_SSH = {"ssh", "scp", "sftp", "rsync", "sshfs", "autossh", "ssh-add", "ssh-copy-id", "mosh", "pssh", "sshpass", "ansible", "ansible-playbook"}
+SSH_ADDRESS = re.compile(r"(?i)(?:^|[=+:])(?:ssh|sftp|scp|git\+ssh|svn\+ssh)://|(?:^|=)(?:sftp|ssh):|(?:^|[=+])git@[\w.-]+:")
+REMOTE_PLACE = re.compile(r"(?:[\w.-]+@)?[\w.-]+:(?!//|\\)")
+# Programs that start another one given after them, and may stand before its name with values of their own.
+STARTS = {"unshare", "chrt", "taskset", "watch", "parallel", "flock", "strace", "ltrace", "script", "unbuffer"}
+UNPACKS = {"tar", "bsdtar", "gtar", "unzip", "7z", "7za", "7zr", "7zz", "unrar", "unar", "cpio", "pax", "jar", "ar", "patch"}
+UNPACK_REASON = ("A list of connections lies in this folder, so nothing is unpacked, applied or copied over the folder as a whole in this conversation. "
+                 "Take a folder of its own, for example `-C new`, `-d new` or `cp -r from new`, and then the files you need by name.")
+PRINTS_REASON = ("This command prints a key or a password of the account. In this conversation they stay with the programs they are for: "
+                 "`gh`, git and the connections work without showing them.")
+UNPACKS_IN = re.compile(r"\b(unpack_archive|extractall|copytree)\s*\(((?:[^()]|\([^()]*\))*)\)")
+# What the running programs were started with: the keys of the connections are there.
+OTHERS_ENVIRONMENT = re.compile(r"/proc/(?!(?:thread-)?self/environ)[^\s'\"]*environ\b|/proc\b[\s\S]*(?<![\w./])environ\b"
+                                r"|(?<![\w./-])ps\s+(?:--\S+\s+|-\S*[uUCptgGoOqs]\s+\S+\s+|-\S+\s+|[a-df-zA-Z]+\s+)*[a-df-zA-Z]*e[a-zA-Z]*(?=\s|$|[;|&)])")
+INTERPRETER = re.compile(r"(?:python|pypy)[\d.]*|node|deno|bun|perl|ruby|php|source|\.")
+
+
+def prints_key(name, args):
+    """A command whose answer is a key of the account's own."""
+    said = [w for w in args if not w.startswith("-")]
+    def flag(*names, letters=""):
+        return any(w.split("=", 1)[0] in names or letters and re.fullmatch(rf"-[a-zA-Z]*[{letters}][a-zA-Z]*", w) for w in args)
+    def has(*words):
+        return any(said[i:i + len(words)] == list(words) for i in range(len(said)))
+    if name == "gh":
+        return has("auth", "token") or has("auth", "git-credential") or has("auth", "status") and flag("--show-token", letters="t") or has("config", "get") and "oauth_token" in said
+    if name == "git":
+        return any(re.fullmatch(r"credential(?:-\w+)?", w) and {"fill", "get"} & set(said[i + 1:]) for i, w in enumerate(said))
+    if name.startswith("git-credential"):
+        return True
+    if name == "aws":
+        return has("configure", "export-credentials") or has("configure", "get") and any(re.search(r"secret|token", w) for w in said)
+    if name == "gcloud":
+        return any(re.fullmatch(r"print-\w+-token", w) for w in said) or has("config", "config-helper")
+    if name == "az":
+        return has("account", "get-access-token")
+    if name == "vault":
+        return has("print", "token")
+    if name in ("kubectl", "oc"):
+        return has("config", "view") and flag("--raw")
+    if name in ("gpg", "gpg2"):
+        return flag("--export-secret-keys", "--export-secret-key", "--export-secret-subkeys", "--export-secret-ssh-key")
+    if name in ("npm", "pnpm", "yarn"):
+        return said[:1] in (["config"], ["c"]) and bool({"list", "ls"} & set(said)) and flag("--long", letters="l")
+    return name == "rclone" and has("config") and bool({"show", "dump"} & set(said))
+
+
+GIT_NETWORK = {"push", "pull", "fetch", "clone", "ls-remote", "archive", "remote", "submodule"}
+LISTS_NAMES = {"find", "fd", "fdfind", "tree", "du", "ls", "bfs"}
+READS_NAMES = {"head", "tail", "wc", "sort", "uniq", "grep", "egrep", "cut", "tr", "cd", "echo", "printf", "true", "pwd", "date", "test", "[", "basename", "dirname", "column", "nl"}
 MOVES = {"cp", "mv", "ln", "rsync", "install"}
 CHANGES = {"tee", "touch", "mkdir", "rm", "rmdir", "chmod", "chown", "truncate", "shred", "unlink", "patch"}
 PATTERN_FIRST = {"grep", "egrep", "fgrep", "zgrep", "rgrep", "rg", "ag", "ack", "sed", "awk", "gawk", "jq"}
@@ -751,7 +1006,7 @@ FOUND_BY = re.compile(r"\s(?:-[a-zA-Z]*e|--regexp|--files?\b|-[a-zA-Z]*f\b)")   
 CLASS_OF_SIGNS = re.compile(r"\[\[:\w+:\]\]")
 LISTED = re.compile(r"\bfor\s+([A-Za-z_]\w*)\s+in\s+([^;\n$`]{1,2000}?)\s*(?:;|\n)")
 # Programs that start the one named after them, whatever options of their own stand between.
-RUNNERS = {"sudo", "doas", "env", "nice", "ionice", "time", "timeout", "nohup", "setsid", "stdbuf", "xargs", "busybox", "strace", "ltrace", "flock", "systemd-run", "chronic", "unshare", "watch", "command", "exec"}
+RUNNERS = {"parallel", "unbuffer", "sudo", "doas", "env", "nice", "ionice", "time", "timeout", "nohup", "setsid", "stdbuf", "xargs", "busybox", "strace", "ltrace", "flock", "systemd-run", "chronic", "unshare", "watch", "command", "exec"}
 PACKAGES = re.compile(r"""\b(?:npx|bunx|dlx|exec|node)\b[^;&|\n]*(?:@anthropic-ai/claude-code|@openai/codex)"""
                       r"""|(?:^|[;&|(\n])\s*["']?(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-p)\s+(?:claude|codex)\s*(?:\)|`)["']?\s+[^\s&|;)\]]""")
 NESTED = re.compile(r"""(?<![\w.-])(?:codex|claude)["']?\s+(?:-[\w-]+(?:=\S+)?\s+)*(?:exec|e|app-server|mcp-server|resume|fork|review|cloud|debug|sandbox|-p|--print|-c|--config|--continue|--resume|--settings|--bare|--dangerously[\w-]*)(?![\w-])""")
@@ -780,6 +1035,7 @@ JOINING = re.compile(r"""\b(?:join|resolve|joinpath|Path)\s*\((?:[^()\n]|\([^()\
 WALKING = re.compile(r"""\b(?:walk|iglob|glob|rglob|readdir\w*|scandir|listdir|copytree|make_archive|chdir|symlink\w*|cpSync|rename\w*|move)\s*\(([^()\n]{0,300})"""
                      r"""|["'](/[^"'\n]*|~|\.\.[./]*)["']\s*\)*\s*\.(?:rglob|glob|walk|iterdir)\b""")
 NAMED_IN_CODE = re.compile(r"""(?:^|[;\n{(]|\b(?:const|let|var)\s)[ \t]*([A-Za-z_]\w*)\s*=\s*(?:(?:pathlib\.)?Path\(\s*)?("[^"\n]{1,500}"|'[^'\n]{1,500}'|`[^`\n]{1,500}`|\[[^\[\]]{1,500}\])\s*\)?\s*(?=[;\n#,)]|$)""")
+WALKS_FROM = re.compile(r"""["']([^"'\n]{1,4000})["']\s*\)*\s*\.(?:rglob|glob|walk|iterdir)\b""")
 LITERAL = re.compile(r"""\"((?:[^"\\\n]|\\.){0,4000})\"|'((?:[^'\\\n]|\\.){0,4000})'|`([^`]{0,4000})`""")
 STARTS_PROGRAM = re.compile(r"""\b(?:system|popen|run|call|check_output|check_call|Popen|exec|execSync|spawn|spawnSync|execFile|execFileSync|getoutput|getstatusoutput|shell|create_subprocess_\w+)\s*\(([^\n]{0,4000}(?:\n[^\n]{0,400}){0,6})""")
 # A command for another machine says nothing of this account.
@@ -1228,6 +1484,8 @@ class Reach:
     """What of the account a guest conversation may open. In a Telegram one a few things are closed (the agent's sign-in and
     records, other conversations' folders and files); in another channel's everything of the account's folder but the named."""
 
+    only_keys = False
+
     def __init__(self, event, thread, bb, data_dir, settings, channel):
         self.channel, self.data_dir, self.thread, self.bb = channel, data_dir, thread, bb
         self.home = os.path.realpath(os.path.expanduser("~"))
@@ -1248,8 +1506,16 @@ class Reach:
         program = shutil.which("context-mode")
         self.records = os.path.dirname(os.path.realpath(program)) if program and _inside(os.path.realpath(program), self.home) else None
         self.known, self.stands, self.commands, self.named, self.text = {}, [], [], [], ""
-        self.work, self.keys = organisation_places(organisation_tools(named_guest(thread, bb)))
-        self.names, self.said = {os.path.basename(p) for p in self.work | self.keys}, None   # said: why such a place is closed
+        named = organisation_tools(named_guest(thread, bb))
+        self.work, self.keys = organisation_places(named)
+        self.remotes_open = {repository_name(url, "/") for url in named["gitRemotes"]}
+        found = Keys([*employee_folder(), *self.own, os.path.realpath(event.get("cwd") or os.getcwd()), *folders_of_bb(bb)], self.home)
+        self.keys |= found.files
+        self.lists = found.lists - self.keys   # closed, and yet a search over their folder is not refused: no key stands in them
+        self.said_search, self.read, self.line_remotes = False, set(), set()
+        given = event.get("tool_input")   # the call as it was given, with the texts it writes
+        self.whole = "\n".join(v for v in given.values() if isinstance(v, str)) if isinstance(given, dict) else ""
+        self.names, self.said = {os.path.basename(p) for p in self.work | self.keys | self.lists}, None   # said: why such a place is closed
 
     def chat_of_line(self):
         """(bot, chat) of the conversation: whose received files are its own."""
@@ -1336,18 +1602,20 @@ class Reach:
 
     def organisations(self, full):
         """Why this place of the organisation's own tools is closed here, or None."""
-        if any(_inside(full, key) for key in self.keys):
+        if full in self.lists or any(_inside(full, key) for key in self.keys):
             return KEY_FILE_REASON
-        if any(_inside(full, place) for place in self.work):
+        if not self.only_keys and any(_inside(full, place) for place in self.work):
             if "tools" not in self.known:
                 self.known["tools"] = tools_closed({"work"}, self.thread, self.data_dir, self.bb)
             return self.known["tools"]
         return None
 
     def is_closed(self, full):
-        if (self.work or self.keys) and (why := self.organisations(full)):
+        if why := self.organisations(full):
             self.said = why
             return True
+        if self.only_keys:
+            return False
         parts = set(full.split("/"))
         if KNOWLEDGE_LAYER in parts:
             self.said = KNOWLEDGE_REASON
@@ -1374,6 +1642,8 @@ class Reach:
     def of_talks(self, full):
         """The folder where the conversations have theirs: it says who else the agent talks to."""
         key = ("talks", full)
+        if self.only_keys:
+            return False
         if key not in self.known:
             found = False
             try:
@@ -1387,7 +1657,17 @@ class Reach:
 
     def above(self, full, deep=True):
         """Something closed lies deeper in this folder."""
-        return _inside(self.home, full) or any(_inside(key, full) and not any(_inside(key, own) for own in self.own) for key in self.keys) \
+        return self.holds_key(full) or not self.only_keys and self.above_others(full, deep)
+
+    def holds_key(self, full):
+        """A key lies deeper: also in the conversation's own folder, where nobody but the connection needs it."""
+        if any(_inside(key, full) for key in self.keys):
+            self.said_search = True
+            return True
+        return False
+
+    def above_others(self, full, deep=True):
+        return _inside(self.home, full) \
             or bool(self.records and _inside(self.records, full)) or bool(self.data) and _inside(self.data, full) or self.of_talks(full) \
             or deep and any(_inside(up, full) and self.of_talks(up) for up in map(os.path.dirname, self.own))
 
@@ -1427,8 +1707,9 @@ class Reach:
             found += [os.path.realpath(hit) for hit in hits]
         return found
 
-    def path_problem(self, raw, cwd, down=True):
-        return any(self.closed(full) or down and self.above(full) for full in self.places(raw.strip("'\""), cwd))
+    def path_problem(self, raw, cwd, down=True, keys=True):
+        """keys=False: only names are asked for, or the folder is where the call stands."""
+        return any(self.closed(full) or down and (self.above(full) if keys else not self.only_keys and self.above_others(full)) for full in self.places(raw.strip("'\""), cwd))
 
     def work_folders(self):
         """The folders other conversations work in too, the checkouts theirs come from included: rules there are everyone's."""
@@ -1728,7 +2009,7 @@ class Reach:
             if self.channel and re.search(r"\$\{(?:HOME|PWD|OLDPWD)[^}\w]", text):
                 return refuse
             leading, text = self.leading_folder(text, cwd)
-            if any(self.closed(f) or self.of_talks(f) or os.path.basename(f) in (".codex", ".claude") or self.channel and self.above(f) for f in leading):
+            if any(self.closed(f) or self.of_talks(f) or not self.only_keys and os.path.basename(f) in (".codex", ".claude") or self.channel and self.above_others(f) for f in leading):
                 return refuse
             if leading:
                 cwd = here = leading[-1]
@@ -1752,16 +2033,30 @@ class Reach:
             named = [f for m in RUN_IN.findall(text) if "$" not in m for f in self.places(m.strip("'\""), here)]
             self.stands = [f for f in named if os.path.isdir(f)]
             folders += [f for f in dict.fromkeys(named) if f not in folders and os.path.isdir(f)]
-            if any(self.closed(f) or os.path.basename(f) in (".codex", ".claude") or self.of_talks(f) or self.channel and self.above(f) for f in folders[1:]):
+            if any(self.closed(f) or not self.only_keys and os.path.basename(f) in (".codex", ".claude") or self.of_talks(f) or self.channel and self.above_others(f) for f in folders[1:]):
                 return refuse
         else:
             text = whole
-        if OTHER_PROCESS.search(text) or shell and "dotglob" in text:
+        if not self.only_keys and (OTHER_PROCESS.search(text) or shell and "dotglob" in text):
             return refuse
-        if SIGN_IN_FILE.search(whole) or SIGN_IN_FILE.search(code):
+        if self.only_keys and OTHERS_ENVIRONMENT.search(text):
+            self.said = KEY_FILE_REASON
+            return refuse
+        for call, given in UNPACKS_IN.findall(code):
+            if call != "copytree" or "dirs_exist_ok" in given:
+                said = [w.strip() for w in given.split(",")]
+                said = [w.split("=", 1)[1].strip() for w in said if re.match(r"(?:path|extract_dir|dst)\s*=", w)] or [w for w in said if not re.match(r"\w+\s*=", w)][call != "extractall":][:1]
+                to = re.fullmatch(r"""(?:\w+\.)?(?:Path\()?["']([^"']+)["']\)?""", said[0]) if said else None
+                if any(self.over_list(to[1] if to else ".", one) for one in folders):
+                    return UNPACK_REASON
+        if shell and "dotglob" in text:   # a star takes the hidden folders too: which folder it stands in
+            starred = [re.split(r"[*?\[{]", w)[0] for w in re.split(r"[\s;|&<>()'\"`=]+", text) if re.search(r"[*?\[]", w)]
+            if any(self.holds_key(full) for w in starred for one in folders for full in ([one] if "$" in w or "/" not in w else self.places(w.rsplit("/", 1)[0] or "/", one))):
+                return refuse
+        if not self.only_keys and (SIGN_IN_FILE.search(whole) or SIGN_IN_FILE.search(code)):
             return SETTINGS_REASON
         own = {os.path.basename(o) for o in self.own}
-        if any(name not in own and any(os.path.isdir(os.path.join(root, name)) for root in {os.path.dirname(o) for o in self.own} | {os.path.join(self.home, "conversations")})
+        if not self.only_keys and any(name not in own and any(os.path.isdir(os.path.join(root, name)) for root in {os.path.dirname(o) for o in self.own} | {os.path.join(self.home, "conversations")})
                for name in set(TALK_NAMED.findall(whole))):
             return refuse
         pieces = {w for t in (whole, code) for w in TELEGRAM_PATH_SEPARATORS.split(t) if w.strip("/.") and ("/" in w or w.startswith((".", "~")) or w in self.names)}
@@ -1773,7 +2068,13 @@ class Reach:
             for raw in [before] if before else [a or b or c for a, b, c in LITERAL.findall(inside)]:
                 if raw.startswith(("/", "~", "..")) and self.path_problem(raw, here):
                     return refuse
-        if not shell or re.search(r"\b(?:python\d*|node|perl|ruby)\b", code):
+                if any(self.holds_key(full) for one in folders for full in self.places(re.split(r"[*?\[]", raw)[0].rstrip("/") or ("/" if raw.startswith("/") else "."), one)):
+                    return refuse
+        if any(self.holds_key(full) for raw in WALKS_FROM.findall(code) for one in folders for full in self.places(raw, one)):
+            return refuse
+        if self.only_keys:
+            pass
+        elif not shell or re.search(r"\b(?:python\d*|node|perl|ruby)\b", code):
             put = [w for found in WRITING.findall(code) for w in found if w]
             for w in put:
                 problem = self.write_problem(w, here) if "/" in w or w.startswith(("~", ".")) or RULE_FILE.match(w) else self.writes_program(w, here) if PROGRAM_NAME.fullmatch(w) else None
@@ -2188,6 +2489,231 @@ class Reach:
             return SETTINGS_REASON
         return None
 
+    def remote_open(self, address):
+        return any(repository_name(one, "/") in self.remotes_open for one in (address, re.sub(r"^git\+", "", address)))
+
+    def uses_ssh(self, name, args):
+        """SSH takes the account's key by itself, named or not."""
+        if name == "ssh" and args in (["-V"], ["-Q", *args[1:]]) or name == "rsync" and not any(REMOTE_PLACE.match(a) or a.startswith("rsync://") for a in args):
+            return None
+        if name == "scp" and args and not any(REMOTE_PLACE.match(a) for a in args):
+            return None   # between folders here
+        return KEY_USE_REASON
+
+    def git_over_ssh(self, words, args, here):
+        """Git over SSH goes only to the repositories the installation names."""
+        top, i = here, 0
+        while i < len(args) and args[i].startswith("-"):
+            if args[i] == "-C" and i + 1 < len(args):
+                top = next(iter(self.places(args[i + 1], top)), top)
+            i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env") else 1
+        name, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
+        if name == "config" and any(re.search(r"(?i)insteadof|core\.sshcommand", w) for w in rest):
+            self.line_remotes.add("*")
+        elif name in ("config", "remote") and any((SSH_ADDRESS.search(w) or REMOTE_PLACE.match(w)) and not self.remote_open(w) for w in rest):
+            self.line_remotes |= {m[1] for w in rest if (m := re.match(r"(?i)remote\.(.+)\.(?:push)?url", w))} if name == "config" else {
+                w for w in rest if not w.startswith("-") and w not in ("add", "set-url")}
+        if name not in GIT_NETWORK or name in ("archive", "remote", "submodule") and not {"archive": any(w.startswith("--remote") for w in rest),
+                "remote": bool({"update", "show", "prune", "set-head"} & set(rest)) or "-f" in rest, "submodule": bool({"update", "add"} & set(rest))}[name]:
+            return None
+        if any((m := re.match(r"(?i)remote\..+\.(?:push)?url=(.+)", w)) and (SSH_ADDRESS.search(m[1]) or REMOTE_PLACE.match(m[1])) and not self.remote_open(m[1]) for w in args[:i]):
+            return KEY_USE_REASON
+        if any(re.search(r"(?i)^GIT_(?:SSH|CONFIG|PROXY_COMMAND)\w*=|core\.sshcommand|insteadof|^GIT_DIR=|^--git-dir", w) for w in words):
+            return KEY_USE_REASON
+        plain = [w for w in rest if not w.startswith("-")]
+        if self.line_remotes and name != "clone" and ("*" in self.line_remotes or self.line_remotes & set(plain) or not re.search(r"^[./~]|^\w+://", "".join(plain[:1])) and not (
+                set(plain[:1]) & {line.split("\t")[0] for line in git_says(top, "remote", "-v") or []})):
+            return KEY_USE_REASON
+        said = [w for w in rest if SSH_ADDRESS.search(w) or REMOTE_PLACE.match(w) and not os.path.lexists(os.path.join(top, w)) and (name != "push" and name != "fetch" and name != "pull" or w == plain[0])]
+        urls = [w.split("=", 1)[-1] for w in said]
+        if not said and name != "clone":
+            rows = [line.split("\t") for line in git_says(top, "remote", "-v") or []]
+            known = {row[0] for row in rows}
+            wanted = known & set(plain[:2]) if plain and name in ("push", "fetch", "pull", "ls-remote", "remote") and known & set(plain[:2]) else known
+            if plain and name in ("push", "fetch", "pull", "ls-remote") and not known & set(plain[:2]) and re.search(r"^[./~]|^\w+://", plain[0]):
+                wanted = set()   # a folder or an address of its own, not over SSH
+            elif wanted == known and name in ("push", "fetch", "pull") and not any(w in ("--all", "--multiple") for w in rest):
+                branch = next(iter(git_says(top, "symbolic-ref", "--short", "-q", "HEAD") or []), "")   # git's own choice where none is named
+                asked = ([f"branch.{branch}.pushRemote", "remote.pushDefault"] if name == "push" else []) + [f"branch.{branch}.remote"]
+                own = next((said_[0] for one in asked if (said_ := git_says(top, "config", "--get", one))), "origin")
+                wanted = {own} if own in known else known
+            urls = [row[1].rsplit(" ", 1)[0] for row in rows if row[0] in wanted and len(row) > 1]
+            if name == "submodule" or any(w.startswith("--recurse-submodules") for w in rest):
+                urls += [line.split(" ", 1)[1] for line in git_says(top, "config", "-f", ".gitmodules", "--get-regexp", r"\.url$") or [] if " " in line]
+        return KEY_USE_REASON if any((SSH_ADDRESS.search(u) or REMOTE_PLACE.match(u)) and not self.remote_open(u) for u in urls) else None
+
+    def over_list(self, raw, here):
+        """The place itself holds a list of connections, or is one."""
+        fulls = {form for full in self.places(raw, here) or [here] for form in (os.path.normpath(full), os.path.realpath(full))}
+        return any(_inside(one, full) for one in self.lists for full in fulls)
+
+    def overlays(self, name, args, here):
+        """The command lays files with names of their own over a folder, and a list of connections lies there."""
+        def value(*flags):
+            for i, w in enumerate(args):
+                if w in flags and i + 1 < len(args):
+                    yield args[i + 1]
+                for one in flags:
+                    if w.startswith(one + "=" if one.startswith("--") else one) and w != one:
+                        yield w[len(one):].lstrip("=")
+        def letters(allowed):
+            return any(re.fullmatch(rf"-[a-zA-Z0-9]*[{allowed}][a-zA-Z0-9]*", w) for w in args)
+        plain, to = [w for w in args if not w.startswith("-")], None
+        if name in ("tar", "bsdtar", "gtar", "jar"):
+            if (letters("x") or re.fullmatch(r"[a-zA-Z]*x[a-zA-Z]*", args[0] if args else "") or {"--extract", "--get"} & set(args)) and not {"-O", "--to-stdout"} & set(args):
+                to = [os.path.join(".", *value("-C", "--directory", "--cd"), *(b for a, b in zip(args, args[1:]) if re.fullmatch(r"-[a-zA-Z]+C", a)))]
+        elif name == "unzip":
+            to = None if letters("ltvZpcz") else [*value("-d")][-1:] or ["."]
+        elif name in ("7z", "7za", "7zr", "7zz", "unrar", "unar"):
+            if name == "unar" or plain[:1] in (["x"], ["e"]):
+                to = [*value("-o", "-op", "-output-directory")][-1:] or ([plain[-1]] if name == "unrar" and plain[-1].endswith("/") else ["."])
+        elif name == "cpio":
+            to = [*value("-D", "--directory")][-1:] or ["."] if letters("i") or "--extract" in args else plain[-1:] if letters("p") or "--pass-through" in args else None
+        elif name == "pax":
+            to = (plain[-1:] if letters("w") else ["."]) if letters("r") else None
+        elif name == "ar":
+            to = ["."] if plain and "x" in plain[0] or letters("x") else None
+        elif name == "patch":
+            fed = {w.strip("'\"") for w in re.findall(r"<\s*([^\s<>()]+)", self.text)}
+            own = [w for i, w in enumerate(args) if not w.startswith("-") and w not in fed and not (i and re.fullmatch(r"-[ipdFoOrBDVzYg]|--(?:input|strip|directory|output)", args[i - 1]))]
+            to = None if own or "--dry-run" in args else [*value("-d", "--directory")][-1:] or ["."]
+        elif name == "git":
+            i, at = 0, "."
+            while i < len(args) and args[i].startswith("-"):
+                at = os.path.join(at, args[i + 1]) if args[i] == "-C" and i + 1 < len(args) else at
+                i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+            what, given = args[i] if i < len(args) else "", set(args[i + 1:])
+            if what == "apply" and ("--apply" in given or not given & {"--check", "--stat", "--numstat", "--summary"}):
+                to = [os.path.join(at, *[*value("--directory")][-1:])]
+            elif what == "am" and not given & {"--abort", "--quit", "--skip", "--show-current-patch"}:
+                to = [next((top for one in self.places(at, here) if (top := repository_of(one))), at)]
+        elif name == "gh":
+            to = [*value("-D", "--dir")][-1:] or ["."] if plain[1:2] == ["download"] and plain[0] in ("run", "release") else None
+        elif name in ("curl", "wget"):
+            into = os.path.join(".", *[*value("-P", "--directory-prefix", "--output-dir")][-1:])
+            to = [os.path.join(into, re.split(r"[?#]", w)[0].rsplit("/", 1)[-1]) for w in plain if re.match(r"\w+://[^/]+/.", w) and (name == "wget" or letters("O") or "--remote-name" in args)]
+            to = [w for w in to if not w.endswith("/")]
+        elif any(a == "-m" and b in ("zipfile", "tarfile") for a, b in zip(args, args[1:])):
+            at = next((i for i, w in enumerate(args) if w in ("-e", "--extract")), None)
+            to = None if at is None else [w for w in args[at + 1:] if not w.startswith("-")][1:2] or ["."]
+        elif name in ("cp", "mv", "install", "rsync", "ditto", "rclone"):
+            own = name in ("cp", "mv", "install")   # for the others these letters mean something else
+            into = [b for a, b in zip(args, args[1:]) if own and re.fullmatch(r"-[a-zA-Z]*t|--t[a-z-]*", a)] + [
+                m[1] for w in args if own and (m := re.match(r"(?:--t[a-z-]*=|-[a-su-zA-Z]*t(?=[./~\w]))(.+)", w))]
+            into, plain = into[-1:], [w for w in plain if w not in into] if into else plain
+            from_, into = (plain, into[0]) if into else (plain[:-1], plain[-1]) if len(plain) > 1 else ([], "")
+            is_folder, to = any(os.path.isdir(full) for full in self.places(into, here)) if into else False, []
+            for source in from_:
+                last = source.rstrip("/").rsplit("/", 1)[-1]
+                whole = last in (".", "..") or source.endswith("/") and name == "rsync" or name in ("ditto", "rclone") or own and (letters("T") or any(w.startswith("--no-t") for w in args)) or not is_folder \
+                    or re.match(r"[.{\[]", last) and re.search(r"[*?\[{]", last) or "dotglob" in self.text and "*" in last
+                to.append(into if whole else os.path.join(into, last))
+        return bool(to) and any(self.over_list(one, here) for one in to)
+
+    @staticmethod
+    def value_in_history(top, path):
+        """An earlier commit of this list has a value written in it: where the history is shown, the list counts as a key."""
+        said = git_says(top, "log", "-p", "-m", "--format=", "--", path)
+        if said is None:
+            return True
+        for line in said:
+            if not re.match(r"[+-](?![+-]{2} )", line):
+                continue
+            pairs = re.findall(r"""["']?([\w.-]+)["']?\s*[:=]\s*["']([^"']*)["']""", line)
+            if any(SECRET_NAME.search(name) and not PLAIN_VALUE.fullmatch(value) and not re.search(r"(?i)file$|_env(?:_var)?$", name)
+                   and not value.startswith(("/", "~/", "./")) for name, value in pairs) or any(
+                    SECRET_VALUE.search(re.sub(r"^https?://[^/@]*(?=/|$)", "", value)) for value in re.findall(r"""["']([^"']*)["'](?!\s*:)""", line)):
+                return True
+        return False
+
+    def git_takes_key(self, args, here):
+        """A key in the checkout: git puts it into a commit or shows it from one."""
+        top = repository_of(here)
+        if not top:
+            return False
+        while args[:1] and args[0].startswith("-"):   # what stands before the command itself
+            args = args[2:] if args[0] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env") else args[1:]
+        words = set(args)
+        objects = [word.rsplit(":", 1)[1] for word in args if ":" in word]   # a file as a commit has it: HEAD:some/list
+        for at in filter(None, objects):
+            fulls = [os.path.realpath(os.path.join(one, at)) for one in (top, here)]
+            if any(self.organisations(full) or any(_inside(full, key) for key in self.keys) for full in fulls):
+                self.said = KEY_FILE_REASON
+                return True
+        inside = [key for key in self.keys | self.lists if _inside(key, top)]
+        plain = [word for word in args[:args.index("--") if "--" in args else None] if not word.startswith("-")]
+        flags = [word for word in args if word.startswith("-") and word != "--"]
+        named = args[args.index("--") + 1:] if "--" in args else []
+        if not named and plain[:1] == ["grep"] and all(re.fullmatch(r"-[nilwEFGPhHcoI]+", w) for w in flags) and all(
+                os.path.exists(os.path.join(here, word)) for word in plain[2:]):
+            named = plain[2:]
+        if named and not any(word.startswith(":") or re.search(r"[*?\[\\]", word) for word in named):
+            under = [full for word in named for full in self.places(word, here)]
+            inside = [key for key in inside if any(_inside(key, full) or _inside(full, key) for full in under)]
+
+        def changed(key):   # not as the last commit has it, and git does not leave it out
+            says = git_says(top, "status", "--porcelain", "--untracked-files=all", "--", key)
+            return says is None or bool(says)
+        if words & {"add", "stash", "commit", "clean"} and plain[:2] != ["stash", "show"]:
+            inside = [key for key in inside if key in self.keys]
+            forced = any(re.fullmatch(r"-[a-zA-Z]*[fxX][a-zA-Z]*|--force", w) for w in args) and "commit" not in words or "stash" in words and any(re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*|--all", w) for w in args)
+            taken = [key for key in inside if (os.path.lexists(key) if forced else changed(key))]
+        elif words & {"archive", "show", "diff", "grep", "bundle", "format-patch", "worktree", "clone", "whatchanged", "diff-tree", "diff-index", "diff-files",
+                      "fast-export", "range-diff"} or words & {"log", "reflog"} and any(
+                          re.match(r"-[pucm]$|--(?:patch|binary|cc|unified|word-diff|color-words|remerge-diff|diff-merges)|-[GSL]|-U", w) for w in args):
+            if plain[:1] == ["show"] and plain[1:] and all(re.fullmatch(r"[^:{]+:[^:]+", word) for word in plain[1:]):
+                return False   # files of a commit, looked at above
+            if plain[:1] in (["show"], ["diff"], ["log"]) and words & {"--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--no-patch", "-s"} and all(
+                    re.fullmatch(r"--(?:short|num)?stat|--name-(?:only|status)|--no-patch|-s|--oneline|--cached|--staged|-\d+|--(?:format|pretty)=.*", w) for w in flags):
+                return False   # names, no contents
+            if plain[:1] == ["clone"] and any(re.match(r"(?!file:)\w+://", word) for word in plain) and not any(os.path.lexists(os.path.join(here, word)) for word in plain[1:]):
+                return False   # from another place, not from this checkout
+            inside = [key for key in inside if key in self.keys or self.value_in_history(top, key)]
+            if plain == ["diff"] and not words & {"--no-index"}:
+                taken = [key for key in inside if changed(key)]
+            else:
+                taken = [key for key in inside if words & {"--untracked", "--no-index", "--no-exclude-standard"} or git_says(top, "ls-files", "--", key)]
+        else:
+            return False
+        self.said_search = self.said_search or bool(taken)
+        return bool(taken)
+
+    def key_in(self, text, places):
+        """A text names the file of a key."""
+        for part in dict.fromkeys(TELEGRAM_PATH_SEPARATORS.split(text)):
+            if ("/" in part or part.startswith((".", "~")) or part in self.names) and any(self.organisations(one) == KEY_FILE_REASON for at in places for one in self.places(part, at)):
+                self.said = KEY_FILE_REASON
+                return True
+        return False
+
+    def runs_reader(self, words, here):
+        """The program the line starts is a file of the conversation's, and a key is named in it."""
+        name = os.path.basename(command_name(words)[0])
+        for word in words:
+            if not word.startswith(("-", "\0")) and (word == words[0] or name in SHELLS or INTERPRETER.fullmatch(name)) and re.search(
+                    r"(?:>\|?|\btee\b[^\n;|&]*?\s|\bof=)\s*['\"]?(?:[^\s'\"<>;|&]*/)?" + re.escape(os.path.basename(word)) + r"(?=['\"\s;|&)]|$)", self.whole):
+                if self.key_in(expand_known(self.whole), (here,)):
+                    return True
+            if word.startswith(("-", "\0")) or not re.search(r"/|\.\w+$", word) or re.search(r"\s|://", word):
+                continue
+            for full in self.places(word, here):
+                if full in self.read or len(self.read) > 50 or not PROGRAM_ENDED.search(full) or not any(_inside(full, top) for top in (*self.own, *employee_folder(), "/tmp", "/var/tmp")):
+                    continue
+                self.read.add(full)
+                try:
+                    text = read_plain(full, 500_000)
+                except (OSError, ValueError):
+                    continue
+                if self.key_in(expand_known(text) if full.endswith(("sh", "bash")) else text, (here, os.path.dirname(full))):
+                    return True
+        return False
+
+    def only_lists(self, name, args):
+        """Names of files and nothing of what is in them: no key is read by that, unless the names go on to a program that reads."""
+        if name not in LISTS_NAMES or any(w in args for w in ("-exec", "-execdir", "-ok", "-okdir", "-x", "-X", "--exec", "--exec-batch", "-fprintf")):
+            return False
+        return not re.search(r"\$\(|`|<\(", self.text) and {os.path.basename(command) for command in self.commands} <= LISTS_NAMES | READS_NAMES
+
     def command_problem(self, words, fed, cwd, here, folders, unsure, refuse, depth):
         if os.path.basename(words[0]) in RUNNERS:
             for i, word in enumerate(words[1:], 1):
@@ -2198,18 +2724,37 @@ class Reach:
         name, args = command_name(words)
         if name in ("cd", "pushd", "popd"):
             return None   # where the line goes is judged step by step, before its commands
-        if name in OPEN_PROGRAMS and not fed and not [a for a in args if a not in ("-i", "-l", "-q", "-u", "-il", "-li", "--login", "-")]:
+        given = [w for w in args if not w.startswith("\0")]
+        if prints_key(name, given):
+            return PRINTS_REASON
+        if (name in UNPACKS | MOVES | {"git", "gh", "curl", "wget", "ditto", "rclone"} or "-m" in given) and self.overlays(name, given, here):
+            return UNPACK_REASON
+        if name in STARTS or os.path.basename(words[0]) in STARTS:
+            skip = os.path.basename(words[0]) == "flock"   # its own file comes first
+            for i, word in enumerate(words[1:], 1):
+                if word.startswith(("-", "\0")) or re.search(r"\s", word):
+                    continue
+                if os.path.basename(word) in USE_SSH | UNPACKS | {"git", "gh", "aws", "gcloud", "kubectl", "gpg", "npm", "az", "vault"}:
+                    if problem := self.command_problem(words[i:], True, cwd, here, folders, unsure, refuse, depth):
+                        return problem
+                    break
+                if not (skip or words[i - 1].startswith("-") or re.fullmatch(r"[\d.]+[smhd]?|0x[\da-fA-F]+|[\d,-]+|\S*=\S*", word)):
+                    break   # another program: what stands after it is its own
+                skip = False
+        if name in USE_SSH and (problem := self.uses_ssh(name, args)):
+            return problem
+        if any(SSH_ADDRESS.search(w) for w in words) and name not in SAYS | PATTERN_FIRST | {"git", "gh"} \
+                and not all(self.remote_open(w) for w in words if SSH_ADDRESS.search(w)):
+            return KEY_USE_REASON
+        if name == "git" and (problem := self.git_over_ssh(words, args, here)):
+            return problem
+        if not self.only_keys and name in OPEN_PROGRAMS and not fed and not [a for a in args if a not in ("-i", "-l", "-q", "-u", "-il", "-li", "--login", "-")]:
             return NESTED_REASON   # an open shell is then told what to do past this check
-        if name == "ssh" and args != ["-V"]:
-            hosts = [i for i, a in enumerate(args) if not a.startswith("-")]
-            if args and not any(re.search(r"(?:^|@)(?:localhost|127\.\d+\.\d+\.\d+|::1|0\.0\.0\.0)$", a) for a in args):
-                return None if len(hosts) > 1 or fed else NESTED_REASON   # another machine: not this account
-            return NESTED_REASON
-        nested = name in SHELLS or name == "ssh" or any(os.path.basename(w) in SHELLS for w in words)
+        nested = name in SHELLS or name in STARTS or os.path.basename(words[0]) in STARTS or name == "ssh" or any(os.path.basename(w) in SHELLS for w in words)
         targets = [w[1:] for w in words if w.startswith("\0")]   # where the output goes
         args = [w for w in args if not w.startswith("\0")]
         shallow = any(re.fullmatch(r"-maxdepth|-L|--max-depth(?:=[01])?|-d", w) and (w.endswith(("=0", "=1")) or args[i + 1:i + 2] in (["0"], ["1"])) for i, w in enumerate(args))
-        goes_down = (name in GOES_DOWN or any(re.fullmatch(r"-[A-Za-z]*R[A-Za-z]*|--(?:recursive|archive|dereference-recursive|no-index)\b.*", w) for w in args)
+        goes_down = (name in GOES_DOWN or name != "gh" and any(re.fullmatch(r"-[A-Za-z]*R[A-Za-z]*|--(?:recursive|archive|dereference-recursive|no-index)\b.*", w) for w in args)
                      or name in WITH_R and any(re.fullmatch(r"-[A-Za-z]*r[A-Za-z]*|(?:-d)?recurse|--directories=recurse", w) for w in args)
                      or any(a == "-m" and b in PYTHON_M for a, b in zip(args, args[1:]))) and not (
                          shallow and name in {"find", "tree", "du", "fd", "fdfind"} and not {"-exec", "-execdir", "-ok", "-x", "-X"} & set(args))
@@ -2242,10 +2787,16 @@ class Reach:
                 if source.endswith(("/", "/.")) and os.path.isdir(os.path.join(here, os.path.expanduser(source))):
                     with os.scandir(os.path.join(here, os.path.expanduser(source))) as rows:
                         put += [os.path.join(plain[-1], row.name) for _, row in zip(range(2000), rows) if row.name in RULE_FOLDERS or RULE_FILE.match(row.name)]
-        if self.work or self.keys:   # by a pattern, by its bare name, after a sign of the program's own (@file)
-            for w in {part for word in words if not re.search(r"\s", word) for part in (word.lstrip("\0"), word.lstrip("\0").rsplit("@", 1)[-1]) if part}:
-                if why := next(filter(None, (self.organisations(full) for one in {cwd, here} for full in self.places(w, one))), None):
-                    self.said = why
+        # By a pattern, by its bare name, after a sign of the program's own (@file).
+        for w in {part for word in words if not re.search(r"\s", word) for part in (word.lstrip("\0"), word.lstrip("\0").rsplit("@", 1)[-1]) if part}:
+            if why := next(filter(None, (self.organisations(full) for one in {cwd, here} for full in self.places(w, one))), None):
+                self.said = why
+                return refuse
+        if name in MOVES | {"rm", "shred", "git", "rmdir", "unlink"} and not (name == "git" and not {"checkout", "restore", "rm", "mv", "clean", "apply"} & set(args)):
+            # The folder of a list of connections changes hands with the list in it.
+            for full in (full for w in [*plain, *put] for one in {cwd, here} for full in self.places(w, one)):
+                if os.path.basename(full) in (".bb", ".codex") and any(os.path.dirname(one) == full for one in self.lists | self.keys):
+                    self.said = KEY_FILE_REASON
                     return refuse
         for w in put:
             for one in {cwd, here}:
@@ -2259,12 +2810,17 @@ class Reach:
             problem = self.settings_of_git(args, words, here)
             if problem:
                 return problem
-        if name == "git" and {"add", "stash", "commit", "clean"} & set(args) and any(self.above(one, self.of_records) for one in (here, *self.stands)):
+        if name == "git" and not self.only_keys and {"add", "stash", "commit", "clean"} & set(args) and any(self.above_others(one, self.of_records) for one in (here, *self.stands)):
             return refuse
+        if name == "git" and any(self.git_takes_key(args, one) for one in dict.fromkeys((here, *self.stands))):
+            return refuse
+        if self.runs_reader(words, here):
+            return refuse
+        above = self.above_others if goes_down and self.only_lists(name, args) else self.above
         if goes_down and not any(os.path.lexists(full) for w in plain for full in self.places(w, here)):
             # No folder is named: it goes down from where it stands, or from what it is fed.
             fed_with = self.named if "xargs" in map(os.path.basename, self.commands) else ()
-            if any(self.above(one, self.of_records) for one in (here, *self.stands, *fed_with)):
+            if any(above(one, self.of_records) for one in (here, *self.stands, *fed_with)):
                 return refuse
         for word in args:
             if nested and re.search(r"\s|;", word):
@@ -2281,10 +2837,10 @@ class Reach:
                     for full in self.places(part, one):
                         if ("/" in part or part.startswith(("~", "."))) and self.closed(full):
                             return refuse
-                        if name in MOVES and os.path.basename(full) in (".codex", ".claude", ".bb") or self.channel and full == self.home and name not in SAYS:
+                        if not self.only_keys and name in MOVES and os.path.basename(full) in (".codex", ".claude", ".bb") or self.channel and full == self.home and name not in SAYS:
                             return refuse
                         if (part == word or part.strip("/")) and not into and (
-                                self.above(full) and (goes_down or self.channel and name not in ONLY_NAMES) or name not in SAYS and self.of_talks(full)):
+                                goes_down and above(full) or self.channel and name not in ONLY_NAMES and self.above_others(full) or name not in SAYS and self.of_talks(full)):
                             return refuse
                 if unsure and not os.path.isabs(part):
                     # A folder only the run will tell: the nearest that matter are tried, and what is really there counts.
@@ -2792,19 +3348,26 @@ def account_problem(tool, commands, code, paths, cwd, tool_input, reach):
     said = [bare(t) if shell else t for t, shell in texts]
     named = [*said, *(joined_names(t) for t in said), *paths, *places]
     named += [os.path.normpath(os.path.join(cwd, w)) for t in named for w in re.split(r"[\s'\"=;|&<>()]+", t) if "/." in w and "//" not in w]
-    if any(AGENT_FILES.search(reach.without_own_output(t)) for t in [*named, cwd]):
+    if reach.only_keys:
+        pass
+    elif any(AGENT_FILES.search(reach.without_own_output(t)) for t in [*named, cwd]):
         return SETTINGS_REASON
-    if any(RECORDS_NAMED.search(t) for t in said):
+    elif any(RECORDS_NAMED.search(t) for t in said):
         return RECORDS_REASON
-    if any(SIGN_IN_NAMED.search(t) and AGENT_NAMED.search(t) and (HOME_NAMED.search(t) or os.path.dirname(reach.home) + "/" in t) for t in said):   # in parts, by a loop, from a variable: it is still this file
+    elif any(SIGN_IN_NAMED.search(t) and AGENT_NAMED.search(t) and (HOME_NAMED.search(t) or os.path.dirname(reach.home) + "/" in t) for t in said):   # in parts, by a loop, from a variable: it is still this file
         return SETTINGS_REASON
-    if any(starts_agent(t, shell) for t, (_, shell) in zip(said, texts)):
+    elif any(starts_agent(t, shell) for t, (_, shell) in zip(said, texts)):
         return NESTED_REASON
     if reach.home != "/":
         for problem in (reach.write_problem(p, cwd) for p in paths) if tool.lower() in WRITES else ():
             if problem:
                 return problem
-        if (any(reach.path_problem(p, cwd) for p in paths) or reach.path_problem(cwd, cwd, reach.channel)
+        names_only = re.fullmatch(r"(?:.*[_.])?(?:glob|ls|list_?dir(?:ectory)?|list_files)", tool.lower()) is not None
+        searches = not names_only and re.search(r"grep|search|index|archive|zip", tool.lower()) is not None
+        if searches and not any(isinstance(tool_input.get(k), str) and tool_input.get(k) for k in ("path", "file_path", "folder", "directory")) and tool.lower().endswith("grep"):
+            paths.append(".")   # no folder named: from where it stands
+        if (any(reach.path_problem(p, cwd, True, not names_only) for p in paths) or reach.path_problem(cwd, cwd, reach.channel, False)
+                or searches and any(reach.holds_key(full) for p in places if not re.search(r"(?i)cwd|workdir", p) for full in reach.places(p, cwd))
                 or any(reach.path_problem(p, cwd, reach.channel and reach.home in reach.places(p, cwd)) for p in places)):
             return CHANNEL_HOME_REASON if reach.channel else ACCOUNT_REASON
         for text, (_, shell) in zip(said, texts):
@@ -2815,6 +3378,36 @@ def account_problem(tool, commands, code, paths, cwd, tool_input, reach):
         return private_problem([t for t, _ in texts], paths, cwd,
                                {"privateRoot": reach.settings.get("channelPrivateRoot"), "privateAllow": reach.settings.get("channelPrivateAllow") or []})
     return None
+
+
+class KeysOnly(Reach):
+    """A group with shared memory is as the owner's own chat for everything else; the keys are closed there too: others write in it."""
+    only_keys = True
+
+    def write_problem(self, raw, cwd, away=False):
+        return None
+
+    writes_program = writes_shared = settings_of_git = lambda self, *args, **more: None
+
+    def programs_put(self, *args):
+        return []
+
+    changed_by = programs_put
+
+
+def shared_keys_problem(commands, code, paths, cwd, tool_input, event, thread, bb, data_dir):
+    """The reason not to let a call of such a group touch a key, or None."""
+    tool = str(event.get("tool_name") or "")
+    if tool.lower().endswith("grep"):
+        paths = paths_of({k: v for k, v in tool_input.items() if k != "pattern"})
+    try:
+        reach = KeysOnly(event, thread, bb, data_dir, {}, False)
+        problem = account_problem(tool, commands, code, paths, cwd, tool_input, reach)
+        return problem and (reach.said or (KEY_SEARCH_REASON if reach.said_search and problem == ACCOUNT_REASON else problem))
+    except TooLong:
+        return TOO_LONG_REASON
+    except Exception:   # what cannot be judged is not let through
+        return FAILED_REASON
 
 
 # What the bridge itself puts into a conversation's folder: links to the installation's connections and one approval.
@@ -2969,6 +3562,15 @@ def settings_check(thread, data_dir):
     return {"guest": True, "aside": aside, "off": off}
 
 
+def folders_of_bb(bb):
+    """The folders of this BB's projects: their connections' keys are closed in every conversation."""
+    try:
+        rows = bb.execute("select distinct path from project_sources limit 500").fetchall() if bb else []
+    except sqlite3.Error:   # an older BB
+        return []
+    return [os.path.realpath(path) for path, in rows if isinstance(path, str) and os.path.isabs(path)]
+
+
 def guest_account_problem(commands, code, paths, cwd, tool_input, event, thread, bb, data_dir, settings):
     tool = str(event.get("tool_name") or "")
     if tool.lower().endswith("grep"):   # there the pattern is what to look for, not a place
@@ -2977,7 +3579,7 @@ def guest_account_problem(commands, code, paths, cwd, tool_input, event, thread,
         channel = channel_thread(thread, data_dir)
         reach = Reach(event, thread, bb, data_dir, settings, channel)
         problem = account_problem(tool, commands, code, paths, cwd, tool_input, reach)
-        return problem and (reach.said or problem)
+        return problem and (reach.said or (KEY_SEARCH_REASON if reach.said_search and problem in (ACCOUNT_REASON, CHANNEL_HOME_REASON) else problem))
     except TooLong:
         return TOO_LONG_REASON
     except Exception:   # what cannot be judged is not let through
@@ -3122,6 +3724,15 @@ def bound_as_guest(con, thread):
     return group_memory(con, value.get("chatId")) != "shared"
 
 
+def shared_group(thread, data_dir):
+    """A group whose memory is the owner's: not a guest conversation, and yet not the owner's private one. A topic of the
+    owner's own and the owner's private chat are not such."""
+    def is_group(con, one):
+        policy = Place(con, one).policy or {}
+        return isinstance(policy.get("chatId"), int) and policy["chatId"] < 0 and not policy.get("ownerTopic") and not policy.get("ownerSharedProject")
+    return any_of_line(thread, data_dir, is_group) is not False
+
+
 def group_memory(con, chat):
     for (raw,) in con.execute("select value from state where key like ?", (f"rights:%:group:{chat}",)):
         memory = json.loads(raw).get("memory")
@@ -3133,6 +3744,11 @@ def group_memory(con, chat):
 
 KEY_FILE_REASON = ("A guest conversation does not open files with keys: the command that needs the key reads it itself. Run that command, "
                    "and do not name the file in the chat.")
+KEY_SEARCH_REASON = ("A connection's key lies deeper in this folder, so in this conversation the whole folder is not searched, copied or packed. Name "
+                     "the folder or the files you need, for example docs or skills.")
+KEY_USE_REASON = ("In this conversation the server's SSH key is not used: no ssh, scp, sftp, rsync to another machine or git over SSH, except the "
+                  "repositories the installation names. A connection of the tool catalog works as usual, `gh` too. What needs another machine is "
+                  "asked of the owner.")
 NO_LIST_REASON = ("The installation's list of working tools cannot be read, so nothing is run in guest conversations. Tell the person that "
                   "the owner has to check the installation; answers from this chat's context still work.")
 WORK_TOOLS_REASON = ("The working tools are switched off for this chat: connections, the tool catalog, browser and the organisation's own commands. "
@@ -4702,6 +5318,9 @@ def main():
     if sys.argv[1:2] == ["--work-tools-check"]:   # for the acceptance: what is wrong with the list, one line each
         print(json.dumps(organisation_check(sys.argv[2:]), ensure_ascii=False))
         return 0
+    if sys.argv[1:2] == ["--connection-keys-check"]:   # for the acceptance: names of connections and what is wrong, no values
+        print(json.dumps(connection_keys_check(sys.argv[2:]), ensure_ascii=False))
+        return 0
     if len(sys.argv) == 4 and sys.argv[1] == "--thread":
         print("guest" if guest_thread(sys.argv[2], sys.argv[3]) else "owner")
         return 0
@@ -4745,7 +5364,11 @@ def main():
             guest = True   # it reads for a guest conversation, wherever it was started
     if plain:
         return 0
-    if not guest:
+    try:
+        shared = not guest and shared_group(thread, data_dir)
+    except (OSError, sqlite3.Error, ValueError, AttributeError, TypeError):
+        shared = True
+    if not guest and not shared:
         KNOWN["owner"]()
     if guest and "input" not in KNOWN and thread and isinstance(event.get("turn_id"), str) and isinstance(tool_input.get("command"), str):
         # Codex runs what the check hands back; Claude Code would skip its own permission question, so there it stays a refusal.
@@ -4828,6 +5451,10 @@ def main():
             if problem:
                 problem += FROM_ROOT_REASON
                 break
+    if shared and not problem:
+        cwd, workdir = event.get("cwd") or os.getcwd(), tool_input.get("workdir") if isinstance(tool_input, dict) else None
+        problem = shared_keys_problem(given, code, paths_of(tool_input), os.path.join(cwd, workdir) if isinstance(workdir, str) and workdir else cwd,
+                                      tool_input, event, thread, bb, data_dir)
     if problem:
         print(problem, file=sys.stderr)
         return 2

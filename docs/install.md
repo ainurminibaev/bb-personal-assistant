@@ -321,6 +321,30 @@ checks the list before writing and replaces the file as a whole. A list that can
 conversations until it is corrected: the owner gets one line about it within a minute, and `setup.py acceptance` names
 what is wrong.
 
+### The keys of the connections
+
+A connection's key is for the connection. The guard finds the key files itself in the lists of connections
+(`.bb/tool-sources.json`, `.mcp.json`, `.codex/config.toml`) and keeps them, the lists, the account's SSH folder and its stores
+of credentials closed in every conversation but the owner's private one. `keyFiles` above adds what no list names. Values belong
+in a file, not in the list. A key file in the agent's working folder also closes a search over the whole folder: keep it outside.
+For the catalog's sources, as the agent's account:
+
+```sh
+python3 setup.py connection-keys --root <the agent's folder> --dry-run   # what will move
+python3 setup.py connection-keys --root <the agent's folder>             # to ~/.config/vallis/keys; --back undoes it
+```
+
+The order is Tool Catalog 0.4.3, the platform, then the keys; going back, the keys first. Commit the changed list. The acceptance
+row `connection_keys` names every connection and what is wrong with the place of its key.
+
+Git in a guest conversation reaches a repository over SSH only if the organisation names it in `guest-tools.json`:
+`"gitRemotes": ["git@git.example:team/handbook.git"]`. Repositories over HTTPS and local ones need nothing. An older guard does not
+know this field and closes the guest conversations, so update first and add it after; going back, take it out first.
+
+A program in the agent's folder that reads a key itself is not started from a guest conversation: name it among the working
+commands of `guest-tools.json` or make it a connection. An archive, a patch or a copied folder goes into a folder of its own
+there (`-C new`, `-d new`), not over the folder where the lists of connections lie.
+
 ## A second employee on the same server
 
 - `deploy/server-setup.sh <user> <port>` with a free port pair: `<port>` for the server, `<port>+1` for BB's host

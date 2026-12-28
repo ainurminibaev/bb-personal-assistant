@@ -775,7 +775,9 @@ test("review 11 · item 2: a bridge silent from the start — the conversation's
   const out = await trace("person", "add", "--what", "Готово по TST-171", "--done");
   let took = Date.now() - started;
   assert.ok(took >= 3500 && took < 6000, `took ${took} ms`);
-  assert.ok(out.stdout.endsWith(NEUTRAL), out.stdout);
+  // С160: whose conversation this is, is not known — a trace is not written on a place that does not exist.
+  assert.equal(out.exitCode, 1);
+  assert.match(out.stderr, /Мост не отвечает.*след не записан/);
   assert.ok(calls.includes("conversationOf"), calls.join());
   // Not knowing the conversation, a case command says so and does not answer «no cases».
   started = Date.now();
@@ -783,8 +785,8 @@ test("review 11 · item 2: a bridge silent from the start — the conversation's
   took = Date.now() - started;
   assert.ok(took < 6000, `took ${took} ms`);
   assert.equal(list.exitCode, 1);
-  assert.match(list.stderr, /Мост не ответил вовремя.*Это не «дел нет»/);
-  assert.match((await trace("team", "find", "TST-171")).stdout, /Мост не ответил вовремя.*не значит «нет»/);
+  assert.match(list.stderr, /Мост не отвечает.*Это не «дел нет»/);
+  assert.match((await trace("team", "find", "TST-171")).stdout, /Мост не отвечает.*не значит «нет»/);
 });
 
 // Review 12 (of 69773b5): with a working bridge everything is as in 4ad55eb. Only when the bridge is silent, the
@@ -821,10 +823,10 @@ test("review 12: a silent bridge — the coordinator thread reads every case wit
     [() => trace("owner", "add", "--what", "ещё", "--done"), "trace add"]]) {
     const r = await run();
     assert.equal(r.exitCode, 1, label);
-    assert.match(r.stderr, /Мост не ответил вовремя/, label);
+    assert.match(r.stderr, /Мост не отвечает/, label);
   }
   // Another conversation: the refusal of review 11.
-  assert.match((await kase("team", "show", group)).stderr, /Мост не ответил вовремя.*Это не «дел нет»/);
+  assert.match((await kase("team", "show", group)).stderr, /Мост не отвечает.*Это не «дел нет»/);
   assert.equal(JSON.stringify(files()), before);
 });
 

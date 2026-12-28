@@ -164,13 +164,14 @@ test("a key in the output does not go into the event; a program with its own env
 
 test("5: up to the first conversation of a chat, then the same chat and topic, then the owner — without the error line", async () => {
   const alive = new Set(), chat = { thr_sub: "tg:-5:7", thr_group: "tg:-5:7", thr_other: "tg:-5:8", thr_new: "tg:-5:7", thr_owner: "tg:1:0" }, sent = [];
-  let silent = false;
+  let silent = false; const moved = new Set();
   const one = { id: ID, projectId: "p", name: "x", enabled: false, createdByThreadId: "thr_sub", lastRunAt: Date.now() - MIN, lastRunStatus: "failed", trigger: { triggerType: "once" }, execution: { mode: "script" } };
   const plugin = async ({ method, input }) => {
     if (method === "automations_list") return [one];
     if (method === "automations_runs") return { runs: [{ id: "arun_1", status: "failed", startedAt: one.lastRunAt, error: "Script exited with code 1: boom", exitCode: 1 }] };
-    if (method === "conversationOf") { if (silent) return new Promise(() => {}); const [, c, t] = (chat[input.threadId] || "").split(":"); return c ? { chatId: Number(c), topicId: Number(t), kind: Number(c) < 0 ? "group" : "private" } : null; }
-    throw new Error("no such method");
+    if (method === "conversationOf") { if (silent) return new Promise(() => {});
+      if (moved.has(input.threadId)) throw Object.assign(new Error("HTTP 500: conversation_moved"), { code: "handler_error" }); const [, c, t] = (chat[input.threadId] || "").split(":"); return c ? { chatId: Number(c), topicId: Number(t), kind: Number(c) < 0 ? "group" : "private" } : null; }
+    throw Object.assign(new Error("no such method"), { code: "unknown_method" });
   };
   const go = async (...ids) => {
     alive.clear(); ids.forEach(i => alive.add(i)); sent.length = 0; const kv = new Map();
@@ -188,6 +189,13 @@ test("5: up to the first conversation of a chat, then the same chat and topic, t
   got = await go("thr_other", "thr_owner"); assert.equal(got[0], "thr_owner"); assert.doesNotMatch(got[1], /boom/); assert.match(got[1], /чей разговор уже закрыт/);
   assert.match(got[1], /сам её не чини, не запускай и не останавливай.*спроси владельца/s); assert.doesNotMatch(got[1], /Разберись|Менял программу/);
   got = await go(); assert.equal(got[0], "line");
+  // С160: another thread leads the maker's conversation (/new) — for good, so nobody waits for the bridge: the owner hears.
+  moved.add("thr_sub");
+  got = await go("thr_new", "thr_owner"); assert.equal(got?.[0], "thr_owner"); assert.doesNotMatch(got[1], /boom/);
+  // A former thread of some other conversation, still there, does not stand in the way of the one that answers now.
+  moved.clear(); moved.add("thr_other"); chat.thr_zz = chat.thr_new; delete chat.thr_new;
+  got = await go("thr_other", "thr_zz", "thr_owner"); assert.equal(got?.[0], "thr_zz");
+  moved.clear();
   chat.thr_sub = "";   // another channel (Bitrix): no Telegram chat is known for it, and above it stands the owner's conversation
   got = await go("thr_group", "thr_owner"); assert.equal(got[0], "thr_owner"); assert.doesNotMatch(got[1], /boom/);
 });

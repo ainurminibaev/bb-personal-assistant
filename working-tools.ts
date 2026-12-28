@@ -44,6 +44,16 @@ export function connections(folder: string | undefined, home = homedir(), codexH
   ])];
 }
 
+/** The project's own sources of the tool catalog; one switched off there is not connected. */
+export function catalogSources(folder: string | undefined) {
+  const all = folder ? json(join(folder, ".bb", "tool-sources.json"))?.mcpServers ?? {} : {};
+  return Object.keys(all).filter(name => all[name]?.enabled !== false);
+}
+
+/** Is the agent connected to Bitrix24 — by a tool of its own or through the catalog? */
+export const hasBitrix = (folder: string | undefined, home?: string, codexHome?: string) =>
+  [...connections(folder, home, codexHome), ...catalogSources(folder)].some(name => /bitrix/i.test(name));
+
 type Recorded = { name: string; what?: string; commands: string[]; connections: string[] };
 /** С36: the tools the organisation wrote down for this employee (guest-tools.json, work_tools.py checks it). */
 export function recordedTools(folder: string | undefined): Recorded[] {

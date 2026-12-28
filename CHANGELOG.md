@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.4.66
+
+Needs bridge 0.9.120 and Tool Catalog 0.4.3: install the bridge first, then the catalog, then this, then move the key files; going back, the other
+way round. Without that bridge a program gets no browser, as in 0.4.63 and 0.4.64; the acceptance says so in its first row. 0.4.65 was not released
+by itself: what it brought is here.
+
+- The keys of the connections are for the connections. The guard reads by itself which files the lists of connections name and keeps them, the
+  account's SSH folder and its stores of credentials closed in every conversation but the owner's private one. A list that cannot be read is closed
+  together with what it names. A connection of the tool catalog works as before.
+- A program in the agent's folder that reads a key itself needs a name among the working commands (`guest-tools.json`) or a connection of its own.
+- An archive or a patch goes into a folder of its own in such conversations, not over the folder where the lists of connections lie.
+- `python3 setup.py connection-keys --root <the agent's folder>` moves the key files of the catalog's sources into `~/.config/vallis/keys` and names
+  the new place in the list; `--back` undoes it.
+- The acceptance names each connection and whether its key is where it should be.
+- `gitRemotes` in `guest-tools.json` — repositories git may reach over SSH in guest conversations. Put the new version in before the new field.
+- A case is opened and changed only when the bridge says whose conversation this is (С160). An error of the bridge, its restart or a plugin that
+  is still loading used to read as «a conversation without a chat», and the case went to a place of its own, out of sight of the chat that gave it.
+  Now nothing is written, the command says that the bridge does not answer and asks to repeat it; the same for a trace and for the case of a new
+  schedule, which waits for the bridge. A sub-thread of the thread that led the conversation before `/new` hears that another one leads it now. The owner still reads every case, with a line that the place is not known.
+- The test set fails on a build older than the sources (С165).
+- A plugin of ours that only carries skills follows its tag by itself (С171): one installation takes a new version first, the others when it works
+  there or 12 hours later, while no turn is running. What «only skills» means is decided by the files of both versions, not by a name; a plugin
+  with code, dependencies, settings or records waits for a person, as the bridge, the platform and the guard do. A skill that does not open brings
+  the previous version back. The profile's `skills`: `first`, `next` (the default) or `off`; the mode `auto` stays about context-mode only.
+- The Bitrix24 channel of the bridge is a line of the list (С170): installed where the organization chooses it, `bitrix-channel: yes` in modules. A
+  channel and a bridge from different releases are named with both versions by `tools status`, the acceptance and the report, also where the channel
+  was put by hand.
+- The agent changes the creator of a Bitrix24 task by itself (С167): the skill `bitrix-change-creator` comes with a connection to Bitrix24. No rights of
+  a portal administrator are needed. Every other field is read again and compared, and after a failure halfway the assignee is put back.
+- The observation looks at the copy of a program the agent really runs, the first on its PATH; a copy of an earlier release left in another folder is
+  named and no longer reported as the installation being behind.
+- The daily backup (С169, first part): a copy that already stands is taken as it is, by the mark of its last good run, and the module needs no «later» any
+  more; a last copy older than 26 hours is a failed line of the acceptance. The owner may refuse a backup: `setup.py answer backup no --by owner --why …`; the
+  installation is complete then, the acceptance says «копии нет, решение владельца» and the report no longer asks for one. No other required module can be refused.
+- `setup.py` brings the source of such a plugin to the list. Any other plugin with a source that is not the list's is named by `tools status`, the
+  acceptance and the report: it works, but the next version would not reach it.
+- A program on a schedule opens the agent's browser again (С166). Since 0.4.63 `vallis-browser` worked only under an agent's command, and programs
+  that had used it before failed at every run. Now such a program works for the conversation that made its schedule, by its rights at that very run,
+  in a tab of its own. BB itself is asked: the program must be running right now, started by BB, and the program names no conversation. Access taken
+  away, a conversation that is gone or no record of who made the schedule — a refusal that says what to do; no answer — nothing is opened.
+- The acceptance compares programs before and after the update by the journal of BB (С166): one that worked and fails now is named, so is one that
+  failed before and fails now for another cause; one that has not run since is named as not checked. And by deed: a program opens a page in the browser.
+
 ## 0.4.64
 
 Needs bridge 0.9.119 — install it first. With an older one a turn begun by a schedule's failure has no rights, and a turn carried on after the limit is not delivered.

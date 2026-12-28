@@ -453,6 +453,28 @@ class GuestGuard(unittest.TestCase):
         os.chmod(os.path.join(self.dir, "bb"), 0o700)
         return patch.dict(os.environ, {"PATH": self.dir + os.pathsep + os.environ.get("PATH", "")})
 
+    def test_what_a_connection_needs_stays_with_the_connection(self):
+        """The files a source of the catalog names and the account's SSH are for the connection; the rest of the folder is as before."""
+        home = os.path.join(self.dir, "home"); role = home + "/work/one"
+        for folder in ("/.bb", "/docs"):
+            os.makedirs(role + folder)
+        for path, text in ((role + "/.bb/demo.env", "A=1\n"), (role + "/docs/a.md", "text\n"),
+                           (role + "/.bb/tool-sources.json", json.dumps({"sources": {"demo": {"command": "x", "envFile": ".bb/demo.env"}}}))):
+            with open(path, "w") as f:
+                f.write(text)
+        self.bridge_rows({"rights:5:group:-100": {"memory": "separate", "workingTools": True, "data": "internal"}})
+        def code(session, command):
+            return self.hook_result(session, {"command": command}, cwd=role, extra_env={"HOME": home}).returncode
+        for command, want in (("cat .bb/demo.env", 2), ("grep -r A .", 2), ("ssh host.example id", 2), ("tar xf /tmp/new.tgz", 2), ("tar xf /tmp/new.tgz -C docs", 0),
+                              ("unzip /tmp/new.zip -d docs/new", 0), ("cp docs/a.md docs/b.md", 0), ("watch ssh host.example id", 2), ("gh auth status", 0), ("gh auth token", 2), ("cat docs/a.md", 0), ("grep -r text docs", 0), ("ls", 0), ("find . -name '*.md'", 0)):
+            for session in ("s-group", "s-person", "s-ownergroup"):
+                self.assertEqual(code(session, command), want, (session, command))
+            self.assertEqual(code("s-owner", command), 0, command)
+        os.rename(role + "/.bb/demo.env", home + "/demo.env")
+        with open(role + "/.bb/tool-sources.json", "w") as f:
+            json.dump({"sources": {"demo": {"command": "x", "envFile": home + "/demo.env"}}}, f)
+        self.assertEqual((code("s-group", "grep -r A ."), code("s-group", f"cat {home}/demo.env")), (0, 2))
+
     WORKING_TOOLS = (({"command": "bb tools search fixture"}, "Bash"), ({"query": "x"}, "mcp__bb-bridge__kb_search"), ({}, "mcp__bb__catalog_search"),
                      ({"id": "1"}, "mcp__tracker__get_task_data"), ({"range": "A1"}, "mcp__google-workspace__read_sheet_values"),
                      ({}, "mcp__codex_apps__github_fetch_file"), ({}, "mcp__claude_ai_Google_Drive__search"), ({}, "mcp__connected_tomorrow__do"),
@@ -588,8 +610,9 @@ class GuestGuard(unittest.TestCase):
                          "git pull --rebase origin code && git push origin code", "git pull origin code && git push", "git fetch origin && git rebase origin/code && git push",
                          "git fetch && git merge origin/code && git push origin code", "git checkout plain && git pull origin plain && git push", "git fetch origin main:fresh && git push origin fresh",
                          "git fetch origin '+refs/heads/*:refs/remotes/origin/*'", "git fetch origin theirs:refs/remotes/origin/theirs", "git fetch origin theirs:remotes/origin/theirs", "git fetch origin theirs", "git update-ref refs/heads/plain code && git push origin plain",
-                         "git remote set-head origin -a", "git remote set-head origin main", "git remote -v", "git fetch --all --prune && git push origin code", "gh pr checkout 6 && git push origin HEAD:side"):
+                         "git remote set-head origin -a", "git remote set-head origin main", "git remote -v", "git fetch --prune origin && git push origin code", "gh pr checkout 6 && git push origin HEAD:side"):
                 judged(code, line, 0)
+            judged(code, "git fetch --all --prune", 2, "one of them is reached with the account's own SSH key")
             for line in ("git checkout -b mine || git checkout mine", "git branch mine; git merge mine", "git branch --contains mine && git merge mine", "git branch --merged mine; git checkout mine"):
                 judged(work, line, 2, "it is there already")
             for line in ("git checkout -b plain 2>/dev/null || git checkout plain", "git stash 2>&1; git pull 2>&1; git stash pop 2>&1", "git checkout -B plain main"):

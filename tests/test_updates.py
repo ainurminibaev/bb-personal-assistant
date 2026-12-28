@@ -599,6 +599,17 @@ class FirstEmployee(unittest.TestCase):
         tool = tools.load(described=True)["secrets-store"]
         fact, _ = facts.probe("secrets-store", tool)
         self.assertEqual(fact, observe.release_value("secrets-store", tool))
+        # A copy of an earlier release left in ~/.local/bin works for nobody: it is named, the line still matches.
+        left = folder / "home" / ".local" / "bin" / "vallis-secret"
+        left.parent.mkdir(parents=True)
+        left.write_text("old\n")
+        facts.runner.home = folder / "home"
+        fact, note = facts.probe("secrets-store", tool)
+        self.assertEqual((fact, note), (observe.release_value("secrets-store", tool), f"unused copy: {left}"))
+        # Where ~/.local/bin is what the agents use, that copy is the line.
+        facts.runner.path = f"{left.parent}:{facts.runner.path}"
+        left.chmod(0o755)
+        self.assertEqual(facts.probe("secrets-store", tool)[0], observe._sha(left))
 
     def test_the_newest_cli_of_a_versioned_bb(self):
         folder = Path(tempfile.mkdtemp())
