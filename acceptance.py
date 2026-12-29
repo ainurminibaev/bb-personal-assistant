@@ -20,6 +20,7 @@ from pathlib import Path
 
 import codex_requirements
 import organization
+import rule_values
 import work_tools
 
 OK, FAIL, OWNER, UNCHECKED = "прошло", "не прошло", "решение владельца", "не проверено"
@@ -33,6 +34,9 @@ def _row(check, state, text, action=""):
 
 
 GUARD = Path(__file__).resolve().parent / "hooks" / "guest-thread-guard.py"
+
+
+ANY_FOLDER = "/"   # outside every project: what is in force there is the account's own
 
 
 def package_guard():
@@ -98,8 +102,9 @@ def claude_to_guard(root, folders, home):
     return bad
 
 
-def check_guest_guard(root, data_dir, home, run=subprocess.run):
-    """The guard of this release is in place and allowed for every conversation with guests: Claude Code and Codex."""
+def check_guest_guard(root, data_dir, home, run=subprocess.run, employee=False):
+    """The guard of this release is in place and allowed for every conversation with guests: Claude Code and Codex.
+    An employee's one stands for the whole account: a folder that is made later is covered too."""
     def failed(text, action="setup.py guest-guard --workspace <папка проекта>; для разговоров в других папках ещё --account"):
         return _row("guest_guard", FAIL, text, action)
 
@@ -114,6 +119,8 @@ def check_guest_guard(root, data_dir, home, run=subprocess.run):
         if installed.read_bytes() != GUARD.read_bytes():
             return failed("файл защиты гостевых разговоров не совпадает с этим выпуском")
         folders = guest_folders(root, data_dir)
+        if employee:
+            folders.append(ANY_FOLDER)
         bad = claude_to_guard(root, folders, home)
         if bad:
             return failed("защиту гостевых разговоров надо поставить для Claude Code, папки: " + ", ".join(bad)[:400])
@@ -130,7 +137,7 @@ def check_guest_guard(root, data_dir, home, run=subprocess.run):
     except Exception as error:  # an unreadable base or a changed one: no guess that all is well
         return failed(f"не удалось проверить защиту гостевых разговоров ({type(error).__name__})", "проверить вручную")
     where = f"Claude Code и Codex ({codex_home})" if codex else "Claude Code, Codex не установлен"
-    return _row("guest_guard", OK, f"защита гостевых разговоров стоит и разрешена: {where}, папок {len(folders)}")
+    return _row("guest_guard", OK, f"защита гостевых разговоров стоит и разрешена: {where}, папок {len(folders) - employee}" + (", и для новых папок учётки" if employee else ""))
 
 
 def check_guest_tools(root, data_dir, run=subprocess.run, lists=Path("/etc/vallis-guest-guard")):
@@ -261,6 +268,25 @@ def check_org_copy(clone, run=subprocess.run):
         return _row("org_copy", FAIL, f"копия описания организации отстала на {behind} коммит(ов){more}",
                     "обновить копию: rules-update run, а если обновление правил не включено — запустить установку ещё раз")
     return _row("org_copy", OK, "копия описания организации совпадает с зеркалом")
+
+
+def check_role_values(root, clone):
+    """С177: what stands in these files comes to conversations by itself. Names the file and the line, never the value."""
+    found, unread = [], []
+    for file, name in ((root / "AGENTS.md", "AGENTS.md роли"), (root / "local/agents-custom.md", "заметки local/agents-custom.md"),
+                       *([(clone / "shared/AGENTS.md", "shared/AGENTS.md")] if clone else [])):
+        try:
+            found += [f"{name}, строка {n}" for n in rule_values.lines(file.read_text(errors="replace"))]
+        except FileNotFoundError:
+            continue
+        except OSError:
+            unread.append(name)
+    if unread:
+        return _row("role_values", FAIL, "правила не прочитались: " + ", ".join(unread), "проверить файл и права на него")
+    if found:
+        return _row("role_values", FAIL, "похоже на ключ или пароль в правилах, а их текст приходит в разговоры: " + "; ".join(found)[:500],
+                    "значение убрать в хранилище, в правилах оставить название; сам ключ или пароль заменить")
+    return _row("role_values", OK, "в правилах роли и организации похожего на ключи и пароли не найдено")
 
 
 def login_fingerprint(home):
@@ -591,7 +617,7 @@ def daily_cases_row(bb, project_id, status):
                     "проверить, что расписания BB работают: bb automation list")
 
 
-PAIR_BRIDGE = (0, 9, 120)   # the bridge this release goes with
+PAIR_BRIDGE = (0, 9, 121)   # the bridge this release goes with
 
 
 def check_bridge_pair(bb):
@@ -627,6 +653,36 @@ def check_limit_wait(bb):
 def plugin_folders(bb):
     found = bb("plugin", "list")
     return [p.get("rootDir") for p in (found if isinstance(found, list) else found.get("plugins", [])) if p.get("id") in ("telegram-projects", "personal-assistant")]
+
+
+def check_program_authors(data_dir):
+    """С61, С162: who asked for a program made in a conversation with people is written down in the bridge. Without that the
+    agent can neither run the program again nor finish it for that person."""
+    import sqlite3
+    schedules, bridge = (Path(data_dir) / "plugins" / name / "data.db" for name in ("automations", "telegram-projects"))
+    if not schedules.is_file():
+        return _row("program_authors", OK, "программ по расписанию нет")
+    try:
+        if not bridge.is_file():
+            raise FileNotFoundError("bridge")
+        guard = package_guard()
+        con = sqlite3.connect(f"file:{schedules}?mode=ro", uri=True)
+        try:
+            rows = con.execute("select id, name, created_by_thread_id, execution from automations "
+                               "where enabled and created_by_thread_id is not null order by created_at").fetchall()
+        finally:
+            con.close()
+        nobody = [f"«{name or 'без названия'}» ({one})" for one, name, thread, execution in rows
+                  if json.loads(execution or "{}").get("mode") == "script" and guard.guest_thread(thread, str(data_dir))
+                  and not any(guard.set_by(str(data_dir), [one]))]
+    except Exception as error:   # the other rows must be reported all the same
+        return _row("program_authors", UNCHECKED, f"кто поставил программы по расписанию, прочитать не удалось: {type(error).__name__}",
+                    "проверить: bb automation list")
+    if nobody:
+        return _row("program_authors", OWNER, "программа из разговора без поставившего: " + ", ".join(nobody),
+                    "агент не запустит её повторно по просьбе человека. Владелец решает, чья она: bb telegram-projects allow-schedule "
+                    "--automation <номер> --project <проект> --by <Telegram ID человека с доступом>")
+    return _row("program_authors", OK, "у программ из разговоров с людьми записано, кто их поставил")
 
 
 def programs_row(bb, folders):
@@ -689,9 +745,10 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_files(values, machine),
         check_access(description, status.get("owner"), approved),
         check_org_copy(clone, run),
-        check_guest_guard(root, data_dir, home, run),
+        check_guest_guard(root, data_dir, home, run, employee=clone is not None),
         check_guest_tools(root, data_dir, run),
         check_connection_keys(root, data_dir, run),
+        check_role_values(root, clone),
         check_unrecorded(root, home, description, employee) if clone else None,
         check_codex_hooks(home) if clone else None,
         check_login(login_fingerprint(home), others if others is not None else exchange_prints(root.name, login_fingerprint(home))),
@@ -699,6 +756,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_idle(bb("settings", "show")),
         daily_cases_row(bb, project.get("id"), status),
         programs_row(bb, plugin_folders(bb)),
+        check_program_authors(data_dir),
         program_browser_row(bb, project.get("id"), owner_thread_of(status, (bb("plugin", "config", "personal-assistant") or {}).get("values", {}))),
         check_limit_wait(bb) if clone else None,
         check_cost_rule(bb, project.get("id")),

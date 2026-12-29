@@ -17,6 +17,7 @@ import tempfile
 from migrate_bridge import LEGACY, TRACKING
 import capabilities
 import completeness
+import homes
 import organization
 import tools
 
@@ -40,6 +41,7 @@ def supports_coordinator_handoff(version):
 
 
 GUARD = Path("hooks") / "guest-thread-guard.py"
+WHOLE_ACCOUNT = "Agents started under this account outside BB now count as guests too: they get no BB control and no keys."
 VOICE_ROUTER = Path("/usr/local/bin/voice-to-text")   # the server's speech service router
 
 
@@ -69,7 +71,7 @@ def conversation_folders(kind, root, clone, home=None):
 
     An employee: ~/conversations of its account, apart from the organization copy. An assistant: next to its
     workspace, where the owner keeps projects. Rules: the employee's role (AGENTS.md of its folder)."""
-    home = Path(home or Path.home())
+    home = homes.account_home(home)
     folders = home / "conversations" if kind == "employee" else root.parent / (root.name + "-conversations")
     rules = root / "AGENTS.md" if kind == "employee" and (root / "AGENTS.md").is_file() else None
     # What a conversation folder reaches by a link (the bridge links these from the owner's folder): rules, skills, MCP
@@ -136,7 +138,7 @@ def guest_guard_main(argv):
     print("The guest guard covers " + ("the whole account." if args.account else "the project folder."))
     print("An open conversation keeps the old settings: `bb thread stop <thread>` when it is idle, its context stays.")
     if args.account:
-        print("Agents started under this account outside BB now count as guests too: they get no BB control and no keys.")
+        print(WHOLE_ACCOUNT)
 
 
 def write_settings(path, data):
@@ -151,10 +153,10 @@ def write_settings(path, data):
 def guard_account_off(root, home=None):
     """Only this installation's entry leaves the account's settings; the project folder keeps its guard. Returns the guard
     entries that stay: of a moved installation or written by hand."""
-    home = Path(home or Path.home())
+    home = homes.account_home(home)
     command = f"python3 {root / '.bb' / 'hooks' / GUARD.name}"
     own = [(root / name).resolve() for name in (".codex/hooks.json", ".claude/settings.json")]
-    configs = [c for c in (Path(os.environ.get("CODEX_HOME") or home / ".codex") / "hooks.json", home / ".claude" / "settings.json")
+    configs = [c for c in (homes.codex_home(home) / "hooks.json", home / ".claude" / "settings.json")
                if c.resolve() not in own]  # the project in the home folder itself: this is the project's own guard
     for config in configs:
         if config.is_symlink():
@@ -197,7 +199,7 @@ def channel_folders_main(argv):
     install_guest_guard(package, root, bb("status")["dataDir"], (root, allow), user_level=True, channel=True)
     subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root), str(folders)], check=True)
     print(f'The guest guard covers the whole account. In the channel\'s entry of the bridge\'s channels setting: "folders": "{folders}"')
-    print("Agents started under this account outside BB now count as guests too: they get no BB control and no keys.")
+    print(WHOLE_ACCOUNT)
 
 
 def configure_bridge(kind, inbox, machine=None, in_copy=False):
@@ -585,6 +587,8 @@ def remember_agent(project_id, provider, model):
 def install_guest_guard(package, root, data_dir, private=None, user_level=False, home=None, channel=False):
     """Guest thread guard for Codex and Claude Code: threads with groups and other people keep
     every tool but do not manage BB. Codex runs a new or changed hook only after the owner allows it."""
+    if user_level:
+        homes.spare_account(root, home)
     target = root / ".bb" / "hooks" / GUARD.name
     target.parent.mkdir(parents=True, exist_ok=True)
     source = (package / GUARD).read_bytes()
@@ -621,8 +625,8 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
     entry = {"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 30}]}
     configs = [root / ".codex" / "hooks.json", root / ".claude" / "settings.json"]
     if user_level:  # conversations in their own folders are outside the workspace: the account's settings reach them
-        home = Path(home or Path.home())
-        codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+        home = homes.account_home(home)
+        codex_home = homes.codex_home(home)
         configs += [codex_home / "hooks.json", home / ".claude" / "settings.json"]
     for config in configs:
         if config.is_symlink():
@@ -726,7 +730,7 @@ def configure_codex_vallis(*, remove=False, workspace=None):
         return "No change: editing the Vallis guest MCP policy needs Python 3.11 or later."
     import tomllib
 
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    home = homes.codex_home()
     if not remove:
         version = subprocess.run(["bb", "--version"], check=True, capture_output=True, text=True).stdout.strip()
         if stable_version(version) < (0, 52, 0):
@@ -799,7 +803,7 @@ def codex_apps_off(path, *, remove=False):
 def configure_codex_apps(*, remove=False):
     if sys.version_info < (3, 11):
         return "No change: editing the Codex settings needs Python 3.11 or later."
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    home = homes.codex_home()
     if not remove and not shutil.which("codex") and not (home / "config.toml").exists():
         return "No change: Codex is not installed for this account."
     changed = codex_apps_off(home / "config.toml", remove=remove)
@@ -823,7 +827,7 @@ def telegram_host_setup(*args, elevate=False):
 
 def apply_egress(setting, home=None):
     """С132: organization.yml / employee.yml `egress` into the account's setting; false removes it, absent keeps it."""
-    home = home or Path.home()
+    home = homes.account_home(home)
     if setting is None:
         return []
     if setting is False:
@@ -954,6 +958,7 @@ def _main():
     root = args.workspace.expanduser().resolve()
     if root == package or package in root.parents:
         raise SystemExit("Choose a workspace outside the extracted release directory.")
+    homes.spare_account(root)
     if bool(args.organization) != bool(args.employee):
         raise SystemExit("--organization and --employee go together.")
     if args.organization and args.workspace_repo:
@@ -1122,7 +1127,7 @@ def _main():
     folders, rules, allow = conversation_folders(args.kind, root, clone)
     own_folders = args.own_conversation_folders and configure_conversation_folders(folders, rules)
     install_guest_guard(package, root, bb("status")["dataDir"], (root, allow) if own_folders else None,
-                        user_level=own_folders)
+                        user_level=bool(own_folders) or clone is not None)   # an employee's account is guarded whole: a code worktree is outside too
     if args.allow_guest_guard:
         subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root),
                         *([str(folders)] if own_folders else [])], check=True)
@@ -1130,6 +1135,8 @@ def _main():
     else:
         print("Guest thread guard installed; the guard must be allowed in Codex. Allow it once: the \"Codex hooks\" "
               f"card in BB, or setup.py guest-guard --workspace {root}. The acceptance checks it.")
+    if own_folders or clone is not None:
+        print(WHOLE_ACCOUNT)
     project = projects[0] if projects else bb(
         "project", "create", "--name", args.employee if clone is not None and args.name == "Personal Assistant" else args.name, "--root", str(root),
         "--machine", args.machine

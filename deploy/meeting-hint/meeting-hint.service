@@ -1,0 +1,50 @@
+[Unit]
+Description=Hint in new Bitrix24 meetings
+Requires=meeting-hint.socket
+After=network-online.target meeting-hint.socket
+Wants=network-online.target
+
+[Service]
+User=meeting-hint
+Group=meeting-hint
+ExecStart=/usr/bin/python3 -I /opt/meeting-hint/meeting_hint.py serve
+StateDirectory=meeting-hint
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+MemoryMax=128M
+MemorySwapMax=0
+TasksMax=48
+CPUQuota=25%
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+# the agent's folders, copies and the state of the other services are not there for it at all
+InaccessiblePaths=-/srv -/var/backups
+TemporaryFileSystem=/var/lib:ro
+BindPaths=/var/lib/meeting-hint
+ProtectProc=invisible
+ProcSubset=pid
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# out to the portal only through the network: nothing of this server but its resolver
+IPAddressDeny=localhost link-local
+IPAddressAllow=127.0.0.53
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

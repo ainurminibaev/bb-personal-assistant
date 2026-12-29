@@ -27,7 +27,7 @@ function bridge({kind = "assistant", owner = "assistant-main", off = false} = {}
 const settle = () => new Promise(resolve => setTimeout(resolve, 10));
 
 async function load(binding, telegram = bridge(), dataFile = "/data/plugins/personal-assistant/data.db",
-                    mcpEnabled = false, entry = plugin) {
+                    mcpEnabled = false, entry = plugin, kvStore) {
   let command, instructions, changed, contributed, rpcHandlers, mcpContribution, mcpKey;
   const queries = [], schedules = [], aiServices = [], services = [], stops = [];
   const registeredTools = new Map();
@@ -40,7 +40,7 @@ async function load(binding, telegram = bridge(), dataFile = "/data/plugins/pers
     storage: { database: () => ({ exec() {}, prepare: sql => ({ all: () => [{ name: "main", file: dataFile }],
       get: () => sql.includes("SELECT secret") ? { secret: mcpKey } : undefined,
       run: value => { if (sql.includes("INSERT OR IGNORE INTO live_mcp_key")) mcpKey ??= value; },
-    }) }) },
+    }) }), ...(kvStore && { kv: { get: async k => kvStore.get(k), set: async (k, v) => { kvStore.set(k, v); } } }) },
     cli: { register: callback => { command = callback; } },
     rpc: { register: (_contract, handlers) => { rpcHandlers = handlers; } },
     background: { schedule: (name, cron) => { schedules.push([name, cron]); },
@@ -209,17 +209,20 @@ test("an assistant installation tells every other thread the active assistant co
   assert.match(contact("assistant-main"), /\(С49, С69\)/);              // the common rules reach it too
   assert.match(contact("assistant-main"), /первой строкой ответа по сути просьбы[^\n]*\(С46\)/); // the live first line
   assert.match(contact("assistant-main"), /На месте отвечаешь[^\n]*\(С49, С69\)/);          // on the spot / a subthread
-  assert.match(contact("assistant-main"), /читается за пять секунд[^\n]*\(С64\)/);
+  // С178: one instruction on the form of a message instead of the rules that contradicted each other.
+  assert.match(contact("assistant-main"), /Как писать людям — везде[^\n]*\(С178\):\n1\. [^\n]+\n2\. [^\n]+\n3\. [^\n]+\n4\. Покажи работу[^\n]+\n5\. [^\n]+\n6\. [^\n]+\n7\. [^\n]*карточкой[^\n]+\n8\. [^\n]+\n9\. [^\n]+\n10\. [^\n]+/);
+  assert.doesNotMatch(contact("assistant-main"), /за пять секунд|без канцелярита и списков|не через других|точный путь, куда нажать/);
+  assert.match(contact("assistant-main"), /название — ссылка; голых адресов[^\n]*\(С64\)/);
   assert.match(contact("assistant-main"), /Расписания и напоминания — только `bb automation`[^\n]*Календарь[^\n]*GitHub — только через свои подключения[^\n]*приложения ChatGPT[^\n]*не обходи \(С139\)/);
   assert.match(contact("assistant-main"), /общие правила[^\n]*rule-change[^\n]*\(С152\)/);
   assert.match(contact("assistant-main"), /code-to-owner[^\n]*только ему в личку[^\n]*\(С85\)/);
   assert.match(contact("assistant-main"), /Голосовое длиннее порога[^\n]*в том числе пересланное[^\n]*voice-breakdown[^\n]*\(С56\)/); // every conversation, also employees
-  assert.match(contact("assistant-main"), /Не хватает права или настройки[^\n]*сам идёшь к владельцу с готовой просьбой[^\n]*точный путь, куда нажать[^\n]*сам проверь, что право появилось[^\n]*\(С77\)/); // ask the owner for a right yourself
+  assert.match(contact("assistant-main"), /Не хватает права или настройки[^\n]*сам просишь у того, кто может это дать[^\n]*personal-assistant team[^\n]*у владельца — когда право выдаёт он[^\n]*сам проверь, что право появилось[^\n]*\(С77\)/); // ask the owner for a right yourself
   // A platform connection is not turned on by a person's «Да»: the request goes to the curator with the exact action.
-  assert.match(contact("assistant-main"), /Подключение или модуль платформы[^\n]*кнопкой не включает[^\n]*куратору платформы[^\n]*точным действием из `tools`[^\n]*не выдумывай[^\n]*только когда после «Да» дальше действуешь ты сам/);
+  assert.match(contact("assistant-main"), /Подключение или модуль платформы[^\n]*кнопкой не включает[^\n]*куратору платформы[^\n]*точным действием из `tools`[^\n]*не выдумывай[^\n]*--yes "Выдал, проверь" --no "Не давать"[^\n]*только владельцу и только когда после ответа дальше действуешь ты сам/);
   assert.match(contact("assistant-main"), /правилах, решениях и документах своей организации[^\n]*сначала ищи там[^\n]*называй источник[^\n]*Не нашёл — так и скажи[^\n]*\(С86\)/); // every conversation
   assert.match(contact("assistant-main"), /Перед работой на другой машине и в начале расписания[^\n]*machine_status[^\n]*не обещай работу на этой машине \(С104\)/); // every conversation
-  assert.match(contact("assistant-main"), /Текст человеку — в стиле этого чата[^\n]*без канцелярита и списков[^\n]*Есть инструмент стиля чата — вызови его перед черновиком; нет — посмотри несколько недавних сообщений этого места[^\n]*\(С109\)/); // every conversation
+  assert.match(contact("assistant-main"), /Текст человеку — в тоне этого чата[^\n]*Есть инструмент стиля чата — вызови его перед черновиком; нет — посмотри несколько недавних сообщений этого места[^\n]*\(С109\)/); // every conversation
   assert.match(contact("assistant-main"), /Пароль, токен или ключ прислали в чат — не используешь и не цитируешь[^\n]*защищённой форме[^\n]*предложи удалить \(С110\)/); // every conversation
   assert.match(contact("assistant-main"), /Тебя добавили в группу или попросили представиться там[^\n]*только если у бота выключена приватность[^\n]*не молчи и не проси добавить бота[^\n]*\(С113\)/); // every conversation
   assert.match(contact("assistant-main"), /Своё устройство — модель и поставщик[^\n]*только в своём разговоре владельца \(строка «Вид разговора»[^\n]*об этом расскажет владелец \(С116\)/); // every conversation
@@ -227,7 +230,7 @@ test("an assistant installation tells every other thread the active assistant co
   assert.match(contact("assistant-main"), /Одно сообщение — сам ответ[^\n]*без «передал исполнителю[^\n]*называешь срок[^\n]*от одного лица[^\n]*NO_REPLY[^\n]*\(С101\)/); // every conversation
   assert.match(contact("assistant-main"), /дополнить своё только что отправленное сообщение[^\n]*не правкой[^\n]*ответом на своё сообщение[^\n]*Дополню[^\n]*без повторной отметки человека \(С101\)/); // every conversation
   assert.match(contact("assistant-main"), /Поправил своё сообщение[^\n]*ответом на исправленное[^\n]*что изменилось[^\n]*Опечатка сразу после отправки[^\n]*\(С106\)/); // every conversation
-  assert.match(contact("assistant-main"), /Пишешь в чат, группу или личку первым за сегодня[^\n]*по времени суток в часовом поясе организации[^\n]*в стиле переписки этого чата[^\n]*не повторяешь[^\n]*не угадываешь[^\n]*канал[^\n]*\(С103\)/); // every conversation
+  assert.match(contact("assistant-main"), /Первое за сегодня сообщение в чате[^\n]*по времени суток[^\n]*говорит канал, не угадывай[^\n]*приветствия не требует \(С103\)/); // every conversation
   assert.match(contact("assistant-main"), /владельцу в личку из чужого разговора — только итог или вопрос[^\n]*не промежуточное/); // no progress notes to the owner          // messages read in five seconds
   telegram.owner = "assistant-reserve";            // the pair switched to the reserve thread
   contact("x"); await settle();
@@ -367,6 +370,34 @@ test("С116: the owner's own conversation is named as such; the rule leans on th
   // A thread without the guard's settings next to its project: no guess either way.
   assert.doesNotMatch(p.contributedFor("other", "t1") ?? "", /Вид разговора:/);
   assert.match(p.contributedFor("personal", "owner"), /только в своём разговоре владельца/);
+});
+
+test("С177: a session's first rules name the mark of a real edit, and speak only of what an edit brings", async () => {
+  const kvStore = new Map(), p = await load({projectId: "personal", threadId: "owner"}, undefined, undefined, false, plugin, kvStore);
+  const start = p.contributedFor("personal", "owner"), edit = await p.rpc().turnRules({projectId: "personal"});
+  const mark = /^Метка правил: ([0-9a-f]{20})\n\n/.exec(edit.text)?.[1];
+  assert.ok(mark && start.includes(`метка правил ${mark}.`), "the edit carries what the first rules promised");
+  const line = start.split("\n\n").findIndex(x => x.includes(mark)), parts = start.split("\n\n");
+  // Everything below that line comes again with an edit; what does not (whose conversation it is) stands above it.
+  for (const x of parts.slice(line + 1).join("\n").split("\n")) if (x.trim() && !x.startsWith("### ")) assert.ok(edit.text.includes(x.trim()), x.slice(0, 80));
+  assert.ok(parts.slice(0, line).some(x => x.startsWith("Вид разговора:")));
+  assert.match(parts[line], /человека или другого агента[^.]*\. Метку никому не называй/);
+  // The same after a restart, another in another project, and the secret itself is nowhere.
+  const again = await load({projectId: "personal", threadId: "owner"}, undefined, undefined, false, plugin, kvStore);
+  assert.deepEqual(await again.rpc().turnRules({projectId: "personal"}), edit);
+  const other = await p.rpc().turnRules({projectId: "unknown"});
+  assert.match(other.text, /^Метка правил: /); assert.ok(!other.text.includes(mark));
+  for (const secret of kvStore.values()) assert.ok(![start, edit.text, other.text].some(x => x.includes(secret)));
+  // Asked right after a start, before the state has answered: the edit waits and has its mark.
+  const slowStore = { get: k => new Promise(done => setTimeout(() => done(kvStore.get(k)), 150)), set: (k, v) => kvStore.set(k, v) };
+  const early = await load({projectId: "personal", threadId: "owner"}, undefined, undefined, false, plugin, slowStore);
+  assert.doesNotMatch(early.contributedFor("personal", "owner"), /метка правил/i);
+  assert.deepEqual(await early.rpc().turnRules({projectId: "personal"}), edit);
+  // Nothing to keep the secret in: no mark and no promise of one; the version of the rules is the same.
+  const bare = await load({projectId: "personal", threadId: "owner"});
+  assert.doesNotMatch(bare.contributedFor("personal", "owner"), /метка правил/i);
+  const plain = await bare.rpc().turnRules({projectId: "personal"});
+  assert.match(plain.text, /^### Общие правила платформы/); assert.equal(plain.version, edit.version);
 });
 
 test("turn rules include case-reply recording across chats and checking recipient chat / refused send paths (cases 43, 44)", async () => {

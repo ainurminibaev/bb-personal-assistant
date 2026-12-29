@@ -3,6 +3,7 @@ npm and node as scripts); BB is a double that remembers the limit, the turns and
 import hashlib
 import json
 import os
+import pwd
 import shutil
 import sqlite3
 import subprocess
@@ -637,7 +638,7 @@ class OnlyThisLine(unittest.TestCase):
         real, apply.step = apply.step, lambda *a, **k: (called.append(a[1]["id"]), ({"alerts": []}, None))[1]
         self.addCleanup(setattr, apply, "step", real)
         release = {"components": {n: {"version": "9.9.9", "artifact": "sha256:" + "a" * 64} for n in ("codex-cli", "context-mode")}}
-        profile = {"id": "i", "name": "kit", "account": "root", "mode": "auto"}
+        profile = {"id": "i", "name": "kit", "account": pwd.getpwuid(os.getuid()).pw_name, "mode": "auto"}
         with tempfile.TemporaryDirectory() as folder:
             for ids in (["codex-cli"], ["codex-cli", "context-mode"]):
                 report = {"ready": {"ok": True}, "components": [{"id": i, "state": "behind", "fact": "1.0.0"} for i in ids]}

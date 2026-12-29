@@ -398,11 +398,17 @@ exit 1
         with self.bridge(stalled=["auto_ours", "auto_theirs"]):
             self.assertEqual(self.write("jobs/both.py").returncode, 2)
 
-    def test_what_stood_in_the_program_before_does_not_close_its_mending(self):
+    def test_a_program_that_did_closed_things_is_left_to_the_owner(self):
         other = os.path.join(self.data, "thread-storage", "thr_owner", "notes.md")
-        self.file("jobs/sync.py", f"print(open('{other}').read())\nprint('old')\n")
-        with self.bridge(stalled=["auto_sync"]):
-            self.assertEqual(self.write("jobs/sync.py", f"print(open('{other}').read())\nprint('new')\n").returncode, 0)
+        old = f"text = open('{other}').read()\nplace = 'a'\nprint('old')\n"
+        for new in (old.replace("'old'", "'new'"), old.replace("'a'", "'b'"), "print('new')\n"):
+            self.file("jobs/sync.py", old)
+            with self.subTest(new), self.bridge(stalled=["auto_sync"]):
+                done = self.write("jobs/sync.py", new)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("only the owner's conversation changes it", done.stderr)
+        with self.bridge():   # not a failure: a person with access asks, as before
+            self.assertEqual(self.write("jobs/sync.py", old.replace("'old'", "'new'")).returncode, 0)
 
     def test_a_patch_is_judged_by_the_same_rule(self):
         path = os.path.join(self.work, "jobs/sync.py")
@@ -457,6 +463,33 @@ exit 1
             self.assertEqual(self.shell("bb automation show auto_sync"), 2)
         with self.bridge(stalled=[]):
             self.assertEqual(self.shell(line), 2)
+
+    def test_acceptance_names_a_program_nobody_is_written_down_for(self):
+        import acceptance
+        store = os.path.join(self.data, "plugins", "automations", "data.db")
+        bridge = os.path.join(self.data, "plugins", "telegram-projects", "data.db")
+        with sqlite3.connect(store) as con:
+            con.execute("alter table automations add column name text")
+            con.execute("update automations set name='Move'")
+        seen = lambda: acceptance.check_program_authors(self.data)
+        self.assertEqual(seen()["state"], acceptance.OK)                      # both programs have their person
+        with sqlite3.connect(bridge) as con:
+            con.execute("delete from state where key like 'schedule:req:%auto_move'")
+        self.assertEqual(seen()["state"], acceptance.OWNER)
+        self.assertIn("«Move» (auto_move)", seen()["text"])
+        self.assertNotIn("auto_sync", seen()["text"])
+        for change in ("created_by_thread_id='thr_owner'", "created_by_thread_id=null", "enabled=0", "execution='{\"mode\":\"agent\"}'"):
+            with self.subTest(change), sqlite3.connect(store) as con:         # the owner's own, a switched off one, an agent's one
+                kept = con.execute("select created_by_thread_id, enabled, execution from automations where id='auto_move'").fetchone()
+                con.execute(f"update automations set {change} where id='auto_move'")
+                con.commit()
+                self.assertEqual(seen()["state"], acceptance.OK)
+                con.execute("update automations set created_by_thread_id=?, enabled=?, execution=? where id='auto_move'", kept)
+        with sqlite3.connect(bridge) as con:
+            con.execute("insert into state values('schedule:req:5:script:auto_move', '123')")
+        self.assertEqual(seen()["state"], acceptance.OK)
+        os.remove(bridge)
+        self.assertEqual(seen()["state"], acceptance.UNCHECKED)
 
 
 if __name__ == "__main__":

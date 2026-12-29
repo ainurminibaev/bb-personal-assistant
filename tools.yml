@@ -490,6 +490,23 @@ tools:
     state_file: /var/lib/bb-decide/state.json   # пишет служба: state, reason (какой провайдер действует или чего нет)
     install: служба сервера — deploy/decide/install.sh; провайдеру нужен ключ OpenAI или собственный вход службы
     installs: [assistant, employee, agents]
+  meeting-hint:
+    what: Подсказка «добавьте помощника в приглашённые» в новых встречах Bitrix24 — своя служба с приложением портала; ставится отдельно, по решению организации
+    class: choice
+    question: Присылать в новые встречи портала подсказку «добавьте помощника в приглашённые»?
+    recommended: false
+    preconditions: [root]
+    scope: server
+    where: /opt/meeting-hint
+    latest: platform
+    probe: service
+    update: script:deploy/meeting-hint/install.sh
+    units: [meeting-hint.socket, meeting-hint.service]
+    rollback: none
+    approval: admin
+    kind: service
+    check_units: [meeting-hint.socket]
+    installs: []
   vpn-egress:
     what: Выход сервера в сеть через VPN-подписку — для серверов, откуда закрыты Telegram, OpenAI или GitHub; живой узел подписки выбирается сам, при обрыве — запасной прокси
     class: choice

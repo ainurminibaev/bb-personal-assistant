@@ -133,9 +133,9 @@ class GuardAllowed(unittest.TestCase):
         rule.start()
         self.addCleanup(rule.stop)
 
-    def look(self):
+    def look(self, **kind):
         with patch.dict(os.environ, {"CODEX_HOME": str(self.home / ".codex")}):
-            return acceptance.check_guest_guard(self.root, self.dir, self.home)
+            return acceptance.check_guest_guard(self.root, self.dir, self.home, **kind)
 
     def failed(self, *words):
         row = self.look()
@@ -160,6 +160,23 @@ class GuardAllowed(unittest.TestCase):
         self.failed(self.copy)
         (self.dir / "bb.db").write_text("not a base")
         self.failed("не удалось")
+
+    def test_an_employee_is_guarded_in_folders_that_are_not_there_yet(self):
+        self.install()
+        with sqlite3.connect(self.dir / "bb.db") as db:
+            db.execute("delete from threads")
+        db.close()
+        look = lambda: self.look(employee=True)
+        self.codex(trust=[self.root, "account"], blind=["/"], account=True)
+        self.assertEqual(look()["state"], acceptance.OK, look())
+        self.assertIn("папок 1, и для новых", look()["text"])
+        self.codex(trust=[self.root], blind=["/"])
+        self.assertEqual(look()["state"], acceptance.FAIL)             # Codex: the project's own entry only
+        self.codex(trust=[self.root, "account"], blind=["/"], account=True)
+        (self.root / ".claude").mkdir(exist_ok=True)
+        (self.home / ".claude/settings.json").rename(self.root / ".claude/settings.json")
+        self.assertEqual(look()["state"], acceptance.FAIL)             # Claude Code: the same
+        self.assertEqual(self.look()["state"], acceptance.OK)          # not an employee: the folders there are
 
     def test_the_installed_file_is_the_one_of_the_release(self):
         self.install()

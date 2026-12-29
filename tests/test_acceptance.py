@@ -12,6 +12,25 @@ MEM_OK = "MemTotal: 32000000 kB\nMemAvailable: 20000000 kB\nSwapTotal: 8000000 k
 
 
 class Checks(unittest.TestCase):
+    def test_role_values(self):
+        """С177: the rules come to every conversation — a value of a key has no place there; the row never repeats it."""
+        with tempfile.TemporaryDirectory() as d:
+            clone, root = Path(d), Path(d) / "employees" / "bot"
+            (root / "local").mkdir(parents=True), (clone / "shared").mkdir()
+            self.assertEqual(a.check_role_values(root, clone)["state"], a.OK)
+            for file, name in ((root / "AGENTS.md", "AGENTS.md роли, строка 2"), (clone / "shared/AGENTS.md", "shared/AGENTS.md, строка 2"),
+                               (root / "local/agents-custom.md", "local/agents-custom.md, строка 2")):
+                file.write_text("# Правила\nпароль — Qwerty12345\n")
+                said = a.check_role_values(root, clone)
+                self.assertEqual(said["state"], a.FAIL)
+                self.assertIn(name, said["text"])
+                self.assertNotIn("Qwerty12345", said["text"] + said["action"])
+                file.write_text("# Правила\nКлюч в хранилище: vallis-secret get crm-key\n")
+            said = a.check_role_values(root, clone)
+            self.assertEqual((said["state"], "не найдено" in said["text"]), (a.OK, True))
+            (root / "AGENTS.md").unlink(), (root / "AGENTS.md").mkdir()
+            self.assertEqual(a.check_role_values(root, clone)["state"], a.FAIL)
+
     def test_limit_wait(self):
         """С158: an employee's BB keeps the repeats for as long as the limit is closed."""
         import setup
@@ -39,11 +58,11 @@ class Checks(unittest.TestCase):
             self.assertIn("поставить мост", a.check_limit_wait(bb)["action"])
         self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.10.0")[0])["state"], a.OK)
         # The bridge of the release before: long limits are waited for, but it is not the pair of this one.
-        before = world("6 hours", bridge="0.9.119")[0]
+        before = world("6 hours", bridge="0.9.120")[0]
         self.assertEqual(setup.limit_wait_refusal(before), "")
         self.assertEqual(a.check_bridge_pair(before)["state"], a.FAIL)
-        self.assertIn("0.9.120", a.check_bridge_pair(before)["action"])
-        self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.9.120")[0])["state"], a.OK)
+        self.assertIn("0.9.121", a.check_bridge_pair(before)["action"])
+        self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.9.121")[0])["state"], a.OK)
         # The bridge goes back: first BB's own wait.
         bb, calls = world("No limit", bridge="0.9.118")
         self.assertIn("limit-wait --off", a.check_limit_wait(bb)["action"])

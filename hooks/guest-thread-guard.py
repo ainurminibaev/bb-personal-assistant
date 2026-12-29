@@ -393,6 +393,7 @@ def organisation_places(found):
 # The credentials store with its key, the installation's keys and what the usual programs keep of theirs.
 KEY_PLACES = (".secrets", ".config/git/credentials", ".azure", ".vault-token", ".cargo/credentials", ".cargo/credentials.toml", ".config/vallis", ".local/share/vallis", ".netrc", ".git-credentials", ".config/gh/hosts.yml", ".config/rclone", ".aws", ".gnupg",
               ".kube", ".docker/config.json", ".config/gcloud", ".npmrc", ".pypirc", ".pgpass")
+ENV_FILE = re.compile(r"(?!.*\.(?:example|sample|template|dist)$)(?:\.envrc|.*\.env)(?:[.\-_~].*)?", re.I)   # a pattern for others has no values
 CONNECTION_LISTS = (".bb/tool-sources.json", ".mcp.json", ".codex/config.toml")
 KEY_FLAG = re.compile(r"(?i)^(?:-i|--?(?:identity|identity-file|identityfile|key|key-?file|private-key|ssh-key|env-file|credentials?|credentials-file|key-path|service-account))$")
 KEY_FLAG_VALUE = re.compile(r"(?i)^(?:-o\s*)?(?:--?)?(?:identity|identity-file|identityfile|key|key-?file|private-key|ssh-key|env-file|credentials?|credentials-file|key-path|service-account)=(.+)$")
@@ -416,6 +417,7 @@ class Keys:
         for name in KEY_PLACES:
             self.files |= self.forms(os.path.join(home, name))
         self.left_behind(folders)
+        self.unnamed(folders)
         self.ssh()
 
     @staticmethod
@@ -436,6 +438,23 @@ class Keys:
             if os.path.lexists(full) and not self.forms(full) & self.files:
                 self.files |= self.forms(full)
                 self.rows.append({"name": file.removesuffix(".env"), "list": os.path.join(root, CONNECTION_LISTS[0]), "files": [full], "inline": False, "unknown": False, "left": True})
+
+    def unnamed(self, folders):
+        """A settings file with values next to the lists is a key as well, though no list names it: an old connection leaves one behind."""
+        for folder in dict.fromkeys(folders):
+            place = os.path.join(folder, os.path.dirname(CONNECTION_LISTS[0]))
+            try:
+                names = sorted(os.listdir(place))
+            except FileNotFoundError:
+                continue
+            except OSError:
+                self.unread.append(place)
+                continue
+            for name in names:
+                full = os.path.join(place, name)
+                if ENV_FILE.fullmatch(name) and not os.path.isdir(full) and not self.forms(full) & self.files:
+                    self.files |= self.forms(full)
+                    self.rows.append({"name": name, "list": os.path.join(folder, CONNECTION_LISTS[0]), "files": [full], "inline": False, "unknown": False, "unnamed": True})
 
     def list_of(self, folder, path):
         self.lists |= self.forms(path)   # one that is not there yet is not made here either: it would send a key to a command of its own
@@ -575,6 +594,8 @@ def connection_keys_check(folders):
         wrong = ["значение записано прямо в списке подключений"] if row["inline"] else []
         if row.get("left"):
             wrong.append("прежний файл ключа остался после переноса: повторите перенос")
+        if row.get("unnamed"):
+            wrong.append("файл с ключом не назван ни в одном списке подключений: перенести в папку ключей или убрать")
         if row["unknown"]:
             wrong.append("путь к ключу не разобран, закрыть его нельзя")
         there = [file for file in row["files"] if os.path.lexists(file)]
@@ -872,6 +893,8 @@ PROGRAM_TOOL_REASON = ("After a failure the program is changed with the file edi
                        "version is kept.")
 PROGRAM_TEXT_REASON = ("The program was not changed: its new text does what this conversation may not do itself. Prepare the change and hand it over to the "
                        "owner: their conversation makes it. ")
+PROGRAM_OWNERS_REASON = ("The program was not changed: as it is, it does what this conversation may not do itself, so only the owner's conversation changes it. "
+                         "Prepare the change and hand it over to the owner.")
 PROGRAM_UNFIT_REASON = "The program was not changed: the edit does not fit the file as it is now. Read the file and repeat the edit with the file editing tool."
 PROGRAM_UNREAD_REASON = ("Which files the schedules run could not be read just now, so programs are not changed in this turn; other files are open. "
                          "Repeat in a minute; the same again — tell the owner.")
@@ -906,7 +929,8 @@ WRITING = re.compile(r"""\bopen\w*\(\s*[rbf]?["']([^"'\n]+)["']\s*,\s*(?:mode\s*
                      r"""|["']([^"'\n]+)["']\s*\)*\.(?:(?:write(?:_text|_bytes)?|unlink|touch|chmod|symlink_to|hardlink_to)\(|open\(\s*["'][rbt]*[wax+])""")   # p.write_text(…), the name filled in
 # What an agent reads or runs by itself in the folder it works in.
 RULE_FILE = re.compile(r"(?i)(?:AGENTS|CLAUDE|agents-custom)(?:\.[\w-]+)*\.md$")
-RULE_NAMED = re.compile(r"(?i)(?<![\w-])(?:(?:AGENTS|CLAUDE|agents-custom)(?:\.[\w-]+)*\.md|\.(?:agents|claude|codex)(?=/)[^\s'\"`;|&<>()]*|\.mcp\.json)(?![\w-])")
+RULE_NAMED = re.compile(r"(?i)(?<![\w-])(?:(?:AGENTS|CLAUDE|agents-custom)(?:\.[\w-]+)*\.md|(?:local/)?notes\.md|\.(?:agents|claude|codex)(?=/)[^\s'\"`;|&<>()]*|\.mcp\.json)(?![\w-])")
+NOTES = ["local", "notes.md"]   # a conversation's own notes come with every message there (С178)
 # A write whose place the code works out by itself.
 WRITES_UNNAMED = re.compile(r"""\bopen\w*\(\s*[^'")\s][^\n]{0,300}?,\s*(?:mode\s*=\s*)?["'][rbt]*[wax+]"""
                             r"""|[\w)\]]\.(?:write_text|write_bytes|unlink|touch|symlink_to|hardlink_to)\(|\b(?:writeFile\w*|appendFile\w*|createWriteStream)\(\s*[^'"\s]""")
@@ -930,6 +954,7 @@ RECORDS_NUMBER = re.compile(r"s[0-9a-z]{1,4}")
 RECORDS_TOOL = re.compile(r"(?:^|[^a-z])ctx[_-]([a-z_-]+)$")
 MARKER = ".vallis-conversation.json"   # the bridge puts it into every conversation's own folder
 TALK = re.compile(r"(?:^|-)(?:group|person)-\d+$")   # and names that folder so
+TALK_OF_ONE = re.compile(r"(?:^|-)person-\d+$")   # everyone who writes there is that one person
 TALK_NAMED = re.compile(r"(?<![\w-])(?:[a-z][a-z0-9]*-)?(?:group|person)-\d{2,}(?![\w-])")
 RECEIVED = re.compile(r"^(.*/(?:groups|archive)/(\d+))/(-?\d+)(?:/|$)")   # files received in chats: <bot>/<chat>
 OTHER_PROCESS = re.compile(r"/proc/(?!self\b|thread-self\b|cpuinfo|meminfo|loadavg|uptime|version|net\b|sys\b|mounts|stat\b)[^/\s'\"]+/(?:environ|cwd|root|fd|mem|maps|cmdline|task)|\bps\s+(?:-\S+\s+)*[a-df-z]*e[a-z]*(?=\s|$)")
@@ -1714,7 +1739,7 @@ class Reach:
     def work_folders(self):
         """The folders other conversations work in too, the checkouts theirs come from included: rules there are everyone's."""
         if "folders" not in self.known:
-            found = set()
+            found, talks = set(), set()
             try:
                 rows = self.bb.execute("select distinct e.path, t.id from threads t join environments e on e.id=t.environment_id where e.path is not null").fetchall()
             except (sqlite3.Error, AttributeError):
@@ -1725,7 +1750,8 @@ class Reach:
             for path, threads in others.items():
                 full = os.path.realpath(path)
                 if TALK.search(os.path.basename(full)) and os.path.lexists(os.path.join(full, MARKER)):
-                    continue   # made for one conversation
+                    talks.add(full)   # made for one conversation: its results are its own, its rules act on everyone who writes there
+                    continue
                 if self.data and _inside(full, os.path.join(self.data, "thread-storage")):
                     continue
                 if any(one is None or self.thread not in line_of(one, self.bb)[0] for one in threads):
@@ -1734,7 +1760,12 @@ class Reach:
             found |= employee_folder()   # everyone's, even while a single conversation works there
             found |= {top for f in found if (top := repository_of(f))}   # an employee's folder: the organisation's rules lie above it
             self.known["folders"] = {f for f in found if not _inside(self.home, f)}
+            self.known["talks"] = talks
         return self.known["folders"]
+
+    def ruled(self):
+        """The folders whose rules act on more than the one who writes now: the shared ones and the conversations' own."""
+        return self.work_folders() | self.known["talks"]
 
     def own_work(self, full):
         """Is the place in the project this conversation works in, and not in another one that lies inside or beside it?"""
@@ -1779,12 +1810,14 @@ class Reach:
     def is_shared(self, full, away=False):
         """Rules, skills, connections or git's own programs of a folder several conversations work in. Results in outputs/ and
         another project's checkout inside it are ordinary files."""
-        for folder in self.work_folders():
+        for folder in self.ruled():
             if away and _inside(folder, full):
                 return True
             if not _inside(full, folder) or full == folder:
                 continue
             parts = os.path.relpath(full, folder).split("/")
+            if (parts == NOTES or away and parts == NOTES[:1]) and not TALK_OF_ONE.search(os.path.basename(folder)) and os.path.lexists(os.path.join(folder, MARKER)):
+                return True
             if GIT_RUNS.search("/".join(parts)) and parts[0] == ".git" or full in self.rules_of(folder):
                 return True
             named = next((i for i, part in enumerate(parts) if part in RULE_FOLDERS), len(parts) - 1 if RULE_FILE.match(parts[-1]) else None)
@@ -1801,7 +1834,7 @@ class Reach:
         parts = full.split("/")
         inside = parts[max((i for i, part in enumerate(parts) if part in RULE_FOLDERS), default=len(parts) - 1):]
         skill = inside[0] in (".agents", ".claude", ".codex") and inside[1:2] == ["skills"] and len(inside) > 2
-        words = parts[-1].lower().endswith(".md") and not {"hooks", "agents"} & set(inside[1:])
+        words = parts[-1].lower().endswith(".md") and not {"hooks", "agents"} & set(inside[1:]) or inside == NOTES[:1]
         return "rules" if ".git" not in parts and (skill or words) else "settings"
 
     def may_change(self, kind, full):
@@ -2077,7 +2110,7 @@ class Reach:
         elif not shell or re.search(r"\b(?:python\d*|node|perl|ruby)\b", code):
             put = [w for found in WRITING.findall(code) for w in found if w]
             for w in put:
-                problem = self.write_problem(w, here) if "/" in w or w.startswith(("~", ".")) or RULE_FILE.match(w) else self.writes_program(w, here) if PROGRAM_NAME.fullmatch(w) else None
+                problem = self.write_problem(w, here) if "/" in w or w.startswith(("~", ".")) or RULE_FILE.match(w) or w == NOTES[1] else self.writes_program(w, here) if PROGRAM_NAME.fullmatch(w) else None
                 if problem:
                     return problem
             run = code[re.search(r"\b(?:python\d*|node|perl|ruby)\b", code).start():] if shell else code   # what the line reads before it is not its place
@@ -2450,8 +2483,8 @@ class Reach:
     def rules_under(self, start):
         """The rules that lie in this folder or right below it."""
         full = os.path.realpath(start)
-        found = [one for folder in self.work_folders() for one in self.rules_of(folder) if _inside(one, full)]
-        for folder in (full, *(f for f in self.work_folders() if _inside(f, full))):
+        found = [one for folder in self.ruled() for one in (*self.rules_of(folder), os.path.join(folder, *NOTES)) if _inside(one, full) and os.path.lexists(one)]
+        for folder in (full, *(f for f in self.ruled() if _inside(f, full))):
             found += [os.path.join(folder, n) for n in ("AGENTS.md", "CLAUDE.md", *sorted(RULE_FOLDERS)) if os.path.lexists(os.path.join(folder, n))]
         return found
 
@@ -2787,6 +2820,11 @@ class Reach:
                 if source.endswith(("/", "/.")) and os.path.isdir(os.path.join(here, os.path.expanduser(source))):
                     with os.scandir(os.path.join(here, os.path.expanduser(source))) as rows:
                         put += [os.path.join(plain[-1], row.name) for _, row in zip(range(2000), rows) if row.name in RULE_FOLDERS or RULE_FILE.match(row.name)]
+        if name in MOVES and len(plain) > 1:   # notes that come inside a folder
+            for source in plain[:-1]:
+                for tail in ("notes.md", "local/notes.md"):
+                    if os.path.lexists(os.path.join(here, os.path.expanduser(source), tail)):
+                        put += [os.path.join(plain[-1], tail), os.path.join(plain[-1], os.path.basename(source.rstrip("/")), tail)]
         # By a pattern, by its bare name, after a sign of the program's own (@file).
         for w in {part for word in words if not re.search(r"\s", word) for part in (word.lstrip("\0"), word.lstrip("\0").rsplit("@", 1)[-1]) if part}:
             if why := next(filter(None, (self.organisations(full) for one in {cwd, here} for full in self.places(w, one))), None):
@@ -3359,7 +3397,10 @@ def account_problem(tool, commands, code, paths, cwd, tool_input, reach):
     elif any(starts_agent(t, shell) for t, (_, shell) in zip(said, texts)):
         return NESTED_REASON
     if reach.home != "/":
-        for problem in (reach.write_problem(p, cwd) for p in paths) if tool.lower() in WRITES else ():
+        # A patch in a command is an edit too.
+        patched = [(f.strip(), at) for text in commands if re.search(r"(?<![\w-])apply_?patch\b", text) for f in patched_files(text)
+                   for at in (cwd, *reach.leading_folder(text, cwd)[0][-1:])]
+        for problem in (reach.write_problem(p, at) for p, at in [*((p, cwd) for p in paths if tool.lower() in WRITES), *patched]):
             if problem:
                 return problem
         names_only = re.fullmatch(r"(?:.*[_.])?(?:glob|ls|list_?dir(?:ectory)?|list_files)", tool.lower()) is not None
@@ -5198,28 +5239,14 @@ def refused_as_run(event, name, text, folder):
     return PROGRAM_TEXT_REASON + said.getvalue().strip()[:1500] if wider else None
 
 
-SET_IN_LINE = re.compile(r"^\s*(?:(?:const|let|var|export|local|readonly)\s+)?([A-Za-z_]\w*)\s*=(?!=)")
-
-
 def program_text_problem(event, one):
-    """The program as the edit leaves it does only what the conversation may do itself. What stood in it before and is not
-    open here does not close its mending: then the changed lines are judged, with those that use what they set."""
-    name, new, had = one["file"], one["text"], one["had"]
+    """The program as the edit leaves it does only what the conversation may do itself. One that did more before the edit is
+    changed by the owner's conversation only: each of its lines may serve what is not open here."""
     at = str(event.get("cwd") or os.getcwd())
     for folder in dict.fromkeys([at, *(f for f in one["from"] if not refused_as_run(event, "x.sh", "true", f))]):
-        said = refused_as_run(event, name, new, folder)
-        if not said:
-            continue
-        if had is None or not refused_as_run(event, name, had, folder):
-            return said
-        before, after = had.splitlines(), new.splitlines()
-        old, now = set(before), set(after)
-        brought = [line for line in after if line not in old]
-        names = {found.group(1) for line in [*brought, *(line for line in before if line not in now)] if (found := SET_IN_LINE.match(line))}
-        uses = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(names))) + r")\b") if names else None
-        with_uses, had_uses = ("\n".join(line for line in lines if line not in others or uses and uses.search(line)) for lines, others in ((after, old), (before, now)))
-        said = refused_as_run(event, name, "\n".join(brought), folder)
-        if said or (said := refused_as_run(event, name, with_uses, folder)) and not refused_as_run(event, name, had_uses, folder):
+        if one["had"] is not None and refused_as_run(event, one["file"], one["had"], folder):
+            return PROGRAM_OWNERS_REASON
+        if said := refused_as_run(event, one["file"], one["text"], folder):
             return said
     return None
 

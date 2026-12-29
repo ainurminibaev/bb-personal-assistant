@@ -1,0 +1,15 @@
+[Unit]
+Description=Hint in new Bitrix24 meetings: the socket for Caddy
+
+[Socket]
+# A folder of root: while the service is stopped nobody else can take this place
+ListenStream=/run/meeting-hint/hint.sock
+SocketUser=root
+SocketGroup=caddy
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+Backlog=16
+
+[Install]
+WantedBy=sockets.target

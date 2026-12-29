@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.4.67
+
+Needs bridge 0.9.121 and Tool Catalog 0.4.3: the bridge first. Keep keys outside the role's folder; the acceptance names those left in it. After
+the update renew the conversations going on with Codex (`bb personal-assistant refresh-conversation --thread <id> --apply`, when
+nobody waits there): they began with the rules as they were. What a rollback means for conversations is in `docs/install.md`.
+
+- The acceptance names key files that lie among the connection lists.
+- The role reaches every conversation whole. Before, only the sections with four known headings came with a message; the rest was left out
+  without a word, and an edit there did not reach a conversation that was going on.
+- What a conversation starts with says that a later edit of the rules replaces them, and how a real edit is told from the same words in a
+  message: before, a Codex conversation went on by the old copy.
+- With several employees in one BB, a conversation outside their folders gets the platform's rules and no one's role.
+- The acceptance looks for what is like a key or a password in the role, the notes and the shared rules (row `role_values`), and says the file and the line.
+- The acceptance names a program made in a conversation with people when nobody is written down as the one who asked for it (row
+  `program_authors`): the agent cannot run it again for that person until the owner says whose it is.
+- For an employee the acceptance row `guest_guard` asks for the guard of the whole account in Claude Code and Codex, for folders made later too.
+  A new employee is installed that way.
+- The tests run in a home folder of their own, and the installer refuses to write to the real one from a test.
+- How to write to people: one instruction of ten lines for every conversation and channel. It replaces the rules on the form of a
+  message that asked for opposite things. A message shows what was done, what the conclusion stands on and what was not checked; a request
+  for a right names everything needed to decide and goes to the person who can give it.
+- A question to the owner has buttons named by the action (`send --ask --yes … --no …`). Needs Telegram Bridge 0.9.121.
+- A person or a group can ask to be written to differently. A conversation with a folder of its own keeps the request in its notes; in a
+  shared folder it holds while the conversation goes on, and the agent says so.
+- A conversation with a folder of its own reads its notes also where the installation is not inside an organization's copy.
+- The rules and the notes of a conversation's own folder change when a person with access asks, as the shared rules do. In a person's own chat
+  the notes are that person's.
+- A hint in new Bitrix24 meetings, off by default (`deploy/meeting-hint`, `docs/meeting-hint.md`): a service of its own with a local application of
+  the portal writes «add the assistant to the invited» into the chat of a meeting with two or more people, once. The key the portal sends with an
+  event stays in the memory of one request, and only seven methods named in the code are ever called. The service listens on a socket. One command switches it off.
+
 ## 0.4.66
 
 Needs bridge 0.9.120 and Tool Catalog 0.4.3: install the bridge first, then the catalog, then this, then move the key files; going back, the other

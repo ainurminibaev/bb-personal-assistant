@@ -15,6 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import homes
+
 LIST = ".bb/tool-sources.json"
 FOLDER = ".config/vallis/keys"
 RECORD = ".moved.json"
@@ -175,7 +177,7 @@ def main(argv, run=subprocess.run, home=None):
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--back", action="store_true")
     args = parser.parse_args(argv)
-    home = Path(home or Path.home())
+    home = homes.account_home(home)
     if not args.back and not args.dry_run and (refusal := _catalog_refusal(run)):
         print(f"Ничего не менял: {refusal}", file=sys.stderr)
         return 1

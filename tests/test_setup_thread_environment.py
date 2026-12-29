@@ -15,7 +15,7 @@ class ThreadEnvironment(unittest.TestCase):
             calls.append(args)
             return {"values": dict(values)} if args == ("plugin", "config", "telegram-projects") else {}
         with tempfile.TemporaryDirectory() as d, patch.object(setup, "bb", bb), \
-                patch.object(setup, "VOICE_ROUTER", Path("/nonexistent")):
+                patch.object(setup, "VOICE_ROUTER", Path("/nonexistent/no/such/file")):
             setup.configure_bridge(kind, Path(d) / "inbox", "host_a", in_copy=in_copy)
         return [c[4:] for c in calls if c[:4] == ("plugin", "config", "telegram-projects", "set")]
 

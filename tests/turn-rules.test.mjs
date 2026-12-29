@@ -1,10 +1,10 @@
 import "./host-isolation.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
+import { linkSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkoutRule, organizationRoot, roleEssence, turnRules } from "../turn-rules.ts";
+import { checkoutRule, organizationRoot, rulesSecret, turnRules } from "../turn-rules.ts";
 
 function org() {
   const root = mkdtempSync(join(tmpdir(), "org-"));
@@ -18,7 +18,7 @@ function org() {
   return { root, folder };
 }
 
-test("the rules in force: platform, organization, role essence and the employee's notes, with a fingerprint", () => {
+test("the rules in force: platform, organization, the whole role and the employee's notes, with a fingerprint", () => {
   const { root, folder } = org();
   assert.equal(organizationRoot(folder), root);
   const r = turnRules(folder, "Поручение владельца выполняешь там, где оно дано (С44).");
@@ -26,7 +26,8 @@ test("the rules in force: platform, organization, role essence and the employee'
   assert.match(r.text, /Общие правила платформы[\s\S]*С44/);
   assert.match(r.text, /Делай там, где просят/);
   assert.match(r.text, /## Как работаешь[\s\S]*## Не делаешь/);
-  assert.doesNotMatch(r.text, /длинная карта|секретно не тут/, "maps and accounts stay in the file");
+  assert.match(r.text, /### Твоя роль \(AGENTS\.md проекта, целиком\)\n# Роль\n## Карта проекта\nдлинная карта/, "С177: a section comes whatever its heading");
+  assert.match(r.text, /## Мои учётки/);
   assert.match(r.text, /сроки — у исполнителей/);
   assert.match(r.version, /^[a-f0-9]{12}$/);
 });
@@ -41,6 +42,25 @@ test("an edit of any part changes the fingerprint; no edit keeps it", () => {
   const b = turnRules(folder, "x");
   assert.notEqual(b.version, a.version);
   assert.match(b.text, /новая строка/);
+  const role = join(folder, "AGENTS.md");
+  writeFileSync(role, "# Роль\n## Карта проекта\nдругая карта\n## Как работаешь\n- коротко\n");
+  utimesSync(role, new Date(), new Date(Date.now() + 6000));
+  const c = turnRules(folder, "x");
+  assert.notEqual(c.version, b.version, "С177: an edit under any heading reaches a conversation that is going on");
+  assert.match(c.text, /другая карта/);
+  assert.doesNotMatch(c.text, /длинная карта|лишнего/, "what was taken out of the role is not in the text any more");
+});
+
+test("С177: an empty, missing or unreadable role — the platform's and the organization's rules still go", () => {
+  const { folder } = org();
+  const role = join(folder, "AGENTS.md");
+  const without = text => { assert.match(text, /### Общие правила платформы\nОбщее\./); assert.match(text, /Делай там, где просят/); assert.doesNotMatch(text, /### Твоя роль/); };
+  writeFileSync(role, "\n"); utimesSync(role, new Date(), new Date(Date.now() + 5000));
+  without(turnRules(folder, "Общее.").text);
+  rmSync(role);
+  without(turnRules(folder, "Общее.").text);
+  mkdirSync(role);
+  without(turnRules(folder, "Общее.").text);
 });
 
 test("outside an organization (the assistant, a conversation in a folder of its own) the platform's rules still go", () => {
@@ -50,7 +70,6 @@ test("outside an organization (the assistant, a conversation in a folder of its 
   assert.equal(turnRules(undefined, "Поручение со сроком — сразу дело.").version, r.version);
   assert.notEqual(turnRules(plain, "другое правило").version, r.version);   // an edit of the platform's rules reaches it
   assert.equal(turnRules(plain, ""), null);
-  assert.equal(roleEssence("# Роль\n## Как пишешь в Telegram\nпросто\n## Инструменты\nсписок"), "## Как пишешь в Telegram\nпросто");
 });
 
 test("a conversation's project outside the organization's copy gets the organization's rules and the role from the installation", () => {
@@ -58,7 +77,7 @@ test("a conversation's project outside the organization's copy gets the organiza
   const old = mkdtempSync(join(tmpdir(), "botsman-team-"));     // an older project of a group, outside the copy
   const r = turnRules(old, "Общее правило.", folder);
   assert.match(r.text, /### Общие правила организации \(shared\/AGENTS\.md\)\n# Правила/);
-  assert.match(r.text, /### Роль — суть[\s\S]*## Как работаешь/);
+  assert.match(r.text, /### Твоя роль[\s\S]*## Как работаешь/);
   assert.doesNotMatch(r.text, /Заметка: сроки — у исполнителей/);       // the employee's own notes never reach a group
   mkdirSync(join(old, "local"), { recursive: true });
   writeFileSync(join(old, "local", "notes.md"), "В этой группе отчёт по пятницам.\n");
@@ -93,4 +112,54 @@ test("С135: an employee inside the organization's copy is told to make subthrea
   assert.equal(checkoutRule(root), null);                       // the organization's own folder: nothing to say
   assert.equal(checkoutRule(mkdtempSync(join(tmpdir(), "solo-"))), null);   // not an organization: as before
   assert.equal(checkoutRule(undefined), null);
+});
+
+// С76, С178: an assistant lives outside an organization's copy. A conversation it moved into a folder of its own still
+// reads its own notes; the assistant's own folder and its notes stay out of it.
+test("a conversation folder of an installation outside an organization reads its own notes only", () => {
+  const home = mkdtempSync(join(tmpdir(), "assistant-"));
+  mkdirSync(join(home, "local"));
+  writeFileSync(join(home, "AGENTS.md"), "# Роль\nЛичное владельца.\n");
+  writeFileSync(join(home, "local", "agents-custom.md"), "Заметка из лички.\n");
+  const conv = mkdtempSync(join(tmpdir(), "group-"));
+  mkdirSync(join(conv, "local"));
+  writeFileSync(join(conv, ".vallis-conversation.json"), JSON.stringify({ installation: home }));
+  writeFileSync(join(conv, "local", "notes.md"), "Отвечай здесь таблицей.\n");
+  const text = turnRules(conv, "правила").text;
+  assert.match(text, /### Твои постоянные заметки \(local\/notes\.md этого разговора\)\nОтвечай здесь таблицей/);
+  assert.doesNotMatch(text, /Личное владельца|Заметка из лички/);
+  assert.doesNotMatch(turnRules(home, "правила").text, /Заметка из лички/);
+});
+
+test("a conversation's own notes are a plain file inside its folder", () => {
+  const home = mkdtempSync(join(tmpdir(), "assistant-"));
+  mkdirSync(join(home, "local"));
+  for (const f of ["agents-custom.md", "notes.md"]) writeFileSync(join(home, "local", f), "Заметка из лички.\n");
+  const conversation = make => {
+    const conv = mkdtempSync(join(tmpdir(), "group-"));
+    writeFileSync(join(conv, ".vallis-conversation.json"), JSON.stringify({ installation: home }));
+    make(conv);
+    return turnRules(conv, "правила").text;
+  };
+  const inLocal = make => conversation(conv => { mkdirSync(join(conv, "local")); make(join(conv, "local", "notes.md")); });
+  assert.match(inLocal(p => writeFileSync(p, "Своя заметка.\n")), /Своя заметка/);
+  for (const text of [
+    inLocal(p => symlinkSync(join(home, "local", "agents-custom.md"), p)),
+    inLocal(p => linkSync(join(home, "local", "agents-custom.md"), p)),
+    conversation(conv => symlinkSync(join(home, "local"), join(conv, "local"))),
+  ]) assert.doesNotMatch(text, /Заметка из лички|постоянные заметки/);
+});
+
+test("С177: an edit waits for the mark's secret; a failed reading is read again and never makes a second secret", async () => {
+  const later = ms => new Promise(done => setTimeout(done, ms));
+  const store = new Map(); let fails = 0, writes = 0;
+  const kv = { get: async k => { await later(20); if (fails > 0) { fails--; throw new Error("busy"); } return store.get(k); },
+    set: async (k, v) => { writes++; await later(5); store.set(k, v); } };
+  const slow = rulesSecret(kv); assert.equal(slow.known(), undefined);
+  const [a, b] = await Promise.all([slow.get(), slow.get()]);
+  assert.match(a, /^[0-9a-f]{64}$/); assert.equal(a, b); assert.equal(slow.known(), a); assert.equal(writes, 1);
+  fails = 1; assert.equal(await rulesSecret(kv).get(), a);                       // refused once: the same call has it
+  const twice = rulesSecret(kv); fails = 2; assert.equal(await twice.get(), undefined); assert.equal(await twice.get(), a);
+  assert.equal(writes, 1);                                                       // what could not be read is not replaced
+  assert.equal(await rulesSecret(undefined).get(), undefined);
 });

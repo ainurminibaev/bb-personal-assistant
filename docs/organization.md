@@ -176,6 +176,14 @@ Optional files in `employees/<name>/presentation/` replace parts of the assemble
 - Codex reads `AGENTS.md` from the repository root down to the project folder; Claude Code reads `CLAUDE.md` from the
   project folder up. The root `AGENTS.md` links to `shared/AGENTS.md`, so both agents get the shared rules together
   with the employee's own `AGENTS.md`.
+- Both read those files once, when a session starts. So the platform also brings the text itself: the shared rules and the
+  employee's `AGENTS.md`, whole, to every conversation, also one in a folder of its own, and again with the next message
+  after an edit. A BB with several employees brings no role to a conversation outside their folders.
+- What is in `AGENTS.md` and `shared/AGENTS.md` can be told to anyone who talks to the employee. Names of accounts may
+  stand there, values of keys may not: the acceptance row `role_values` names the file and the line of what looks like one
+  (a value of letters only it does not tell from a word). What only the owner
+  may hear stands in neither, nor in the notes (`local/agents-custom.md`): those reach every conversation that works in
+  the employee's own folder, though not one with a folder of its own.
 - Skills of `shared/skills/` and `employees/<name>/skills/` are linked into `.claude/skills/` and `.agents/skills/` of
   the employee folder. An employee's own skill wins over a shared one with the same name. Links follow every update.
 - Installation files (`local/`, `projects.md`, hooks and agent settings written by the installer, the skill links) are

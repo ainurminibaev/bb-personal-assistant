@@ -241,6 +241,8 @@ class Organization(unittest.TestCase):
         self.assertIn(str(root), created[0])
         self.assertIn("alpha", created[0])
         self.assertTrue((root / ".codex" / "hooks.json").is_file())
+        for config in (self.tmp / "codex-home" / "hooks.json", Path.home() / ".claude" / "settings.json"):   # the whole account is guarded
+            self.assertIn(f"python3 {root / '.bb/hooks/guest-thread-guard.py'}", config.read_text(encoding="utf-8"))
         self.assertIn("employee.yml model: m1; installation: m2", out.getvalue())
         self.assertEqual(general, [("idleProviderSessionTimeoutMinutes", "10")])
         self.assertIn("1 difference(s)", out.getvalue())

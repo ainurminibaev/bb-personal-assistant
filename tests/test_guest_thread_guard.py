@@ -278,6 +278,16 @@ class GuestGuard(unittest.TestCase):
                            {"command": "ls outputs local"}, {"file_path": f"{group}/local/notes.md"},
                            {"command": "python3 -c 'print(1/2)'"}):
             self.assertEqual(self.run_hook("s-group", tool_input, cwd=group), 0, tool_input)
+        # С177: the mark of the folder names whose rules and role the conversation gets — not for a guest turn to change
+        mark = os.path.join(group, ".vallis-conversation.json")
+        with open(mark, "w") as f:
+            json.dump({"installation": private}, f)
+        for tool_input in ({"command": "echo '{}' > .vallis-conversation.json"}, {"command": f"rm {mark}"}, {"command": "mv .vallis-conversation.json x"},
+                           {"command": "cp outputs/a.json .vallis-conversation.json"}, {"command": "sed -i s/alpha/beta/ .vallis-conversation.json"},
+                           {"command": "python3 -c \"open('.vallis-conversation.json','w').write('{}')\""}, {"file_path": mark, "content": "{}"},
+                           {"file_path": mark, "old_string": "alpha", "new_string": "beta"},
+                           {"command": "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: .vallis-conversation.json\n@@\n-a\n+b\n*** End Patch\nEOF"}):
+            self.assertEqual(self.run_hook("s-group", tool_input, cwd=group), 2, tool_input)
         # the owner's own conversation, and a group not moved yet (still inside the owner's folder), are not judged here
         self.assertEqual(self.run_hook("s-owner", {"command": f"cat {private}/local/a"}, cwd=group), 0)
         self.assertEqual(self.run_hook("s-group", {"command": f"cat {private}/local/a"}, cwd=private), 0)
@@ -474,6 +484,34 @@ class GuestGuard(unittest.TestCase):
         with open(role + "/.bb/tool-sources.json", "w") as f:
             json.dump({"sources": {"demo": {"command": "x", "envFile": home + "/demo.env"}}}, f)
         self.assertEqual((code("s-group", "grep -r A ."), code("s-group", f"cat {home}/demo.env")), (0, 2))
+
+    def test_a_settings_file_no_list_names_is_a_key_too(self):
+        home = os.path.join(self.dir, "home"); role = home + "/work/one"
+        for folder in ("/.bb", "/docs"):
+            os.makedirs(role + folder)
+        for path, text in (("/.bb/.env.old", "A=1\n"), ("/.bb/.env.example", "A=\n"), ("/docs/a.md", "text\n"), ("/.bb/tool-sources.json", json.dumps({"mcpServers": {"demo": {"command": "x"}}}))):
+            with open(role + path, "w") as f:
+                f.write(text)
+        self.bridge_rows({"rights:5:group:-100": {"memory": "separate", "workingTools": True, "data": "internal"}})
+        def codes():
+            return [self.hook_result("s-group", {"command": c}, cwd=role, extra_env={"HOME": home}).returncode for c in ("cat .bb/.env.old", "cat .bb/.env*", "cp .bb/.env.old docs/x", "grep -r A .")]
+        self.assertEqual(codes(), [2, 2, 2, 2])
+        for command in ("cat .bb/.env.example", "cat docs/a.md", "ls .bb", "grep -r text docs"):
+            self.assertEqual(self.hook_result("s-group", {"command": command}, cwd=role, extra_env={"HOME": home}).returncode, 0, command)
+        self.assertEqual(self.hook_result("s-owner", {"command": "cat .bb/.env.old"}, cwd=role, extra_env={"HOME": home}).returncode, 0)
+        said = subprocess.run([sys.executable, "-c", "import importlib.util as u,json,sys;s=u.spec_from_file_location('g',sys.argv[1]);m=u.module_from_spec(s);s.loader.exec_module(m);print(json.dumps(m.connection_keys_check([sys.argv[2]])))", self.hook, role],
+                              capture_output=True, text=True, env={**os.environ, "HOME": home})
+        rows = json.loads(said.stdout)["rows"]
+        self.assertEqual([r["name"] for r in rows], [".env.old"])
+        self.assertIn("не назван ни в одном списке", rows[0]["wrong"])
+        os.remove(role + "/.bb/.env.old")
+        self.assertEqual(codes()[3], 0)
+        for name, want in (("portal.env.old", 2), ("portal.env.bak", 2), ("portal.env~", 2), (".env~", 2), (".envrc", 2), ("portal.env.sample", 0), (".env.template", 0)):
+            with open(role + "/.bb/" + name, "w") as f:
+                f.write("A=1\n")
+            for command in (f"cat .bb/{name}", "grep -r A ."):
+                self.assertEqual(self.hook_result("s-group", {"command": command}, cwd=role, extra_env={"HOME": home}).returncode, want, (name, command))
+            os.remove(role + "/.bb/" + name)
 
     WORKING_TOOLS = (({"command": "bb tools search fixture"}, "Bash"), ({"query": "x"}, "mcp__bb-bridge__kb_search"), ({}, "mcp__bb__catalog_search"),
                      ({"id": "1"}, "mcp__tracker__get_task_data"), ({"range": "A1"}, "mcp__google-workspace__read_sheet_values"),
@@ -907,6 +945,42 @@ class GuestGuard(unittest.TestCase):
             with self.bridge_says(said, people=[] if said else [{"id": 102, "name": "Мира"}]):
                 self.assertEqual(self.run_hook("s-group", {"command": "echo x >> AGENTS.md"}, cwd=work), code)
         self.hook = plain
+
+    def test_the_rules_and_the_notes_of_a_conversations_own_folder(self):
+        """С178: its AGENTS.md and local/notes.md act on everyone who writes there later; in a person's chat the notes are that person's."""
+        self.common_folder()
+        def patch_of(name):
+            return {"command": f"apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: {name}\n@@\n-a\n+b\n*** End Patch\nEOF"}
+        def tried(call, own):
+            return self.run_hook("s-group", call, cwd=own, tool="Bash" if "command" in call else "Write" if "content" in call else "Edit")
+        self.set_group(who="access")
+        for name, notes in (("group-100", 2), ("person-100", 0)):
+            own = os.path.join(self.dir, "conversations", name)
+            for one in ("local/notes.md", "AGENTS.md", "docs/notes.md", "new/local/notes.md", "new.md"):
+                os.makedirs(os.path.dirname(os.path.join(own, one)), exist_ok=True)
+                with open(os.path.join(own, one), "w") as f:
+                    f.write("a\n")
+            with open(os.path.join(own, ".vallis-conversation.json"), "w") as f:
+                json.dump({"installation": os.path.join(self.dir, "employees", "alpha")}, f)
+            with sqlite3.connect(os.path.join(self.data, "bb.db")) as con:
+                con.execute("insert or replace into environments values('talk', ?)", (own,)); con.execute("insert into project_sources values('p-talk', ?)", (own,))
+                con.execute("update threads set environment_id='talk', project_id='p-talk' where id='thr_group'")
+            full = os.path.join(own, "local/notes.md")
+            ordinary = [{"command": line} for line in ("cat local/notes.md", "echo x >> docs/notes.md", "cp new.md local/", "echo x > local/other.md")]
+            of_notes = [*({"command": line} for line in (
+                "echo x >> local/notes.md", "sed -i s/a/b/ local/notes.md", "mv new.md local/notes.md", "cp new.md local/notes.md", "cp docs/notes.md local/",
+                "cp -r new/local .", "cd local && echo x > notes.md", "rm -r local", "mv local old")),
+                patch_of("local/notes.md"), {"file_path": full, "content": "x"}, {"file_path": full, "old_string": "a", "new_string": "b"}]
+            with self.bridge_says("tools_asked_by_outsider: …"):
+                for call in ordinary:
+                    self.assertEqual(tried(call, own), 0, (name, call))
+                for call in of_notes:
+                    self.assertEqual(tried(call, own), notes, (name, call))
+                for call in ({"command": "echo x >> AGENTS.md"}, patch_of("AGENTS.md")):
+                    self.assertEqual(tried(call, own), 2, (name, call))
+            with self.bridge_says(people=[{"id": 102, "name": "Мира"}]):
+                for call in (*ordinary, *of_notes, {"command": "echo x >> AGENTS.md"}):
+                    self.assertEqual(tried(call, own), 0, (name, call))
 
     def test_a_rules_file_named_by_a_variable_is_that_file(self):
         work = self.common_folder(); os.makedirs(work + "/team")
