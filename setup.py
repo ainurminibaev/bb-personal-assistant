@@ -1,5 +1,6 @@
 """Register this assistant workspace and install the release-tracking BB plugins."""
 import argparse
+import contextlib
 import egress
 import hashlib
 import os
@@ -9,6 +10,7 @@ import urllib.request
 import uuid
 import re
 import shutil
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -584,6 +586,29 @@ def remember_agent(project_id, provider, model):
     print(f"Agent check started in thread {thread.get('id') or thread.get('thread', {}).get('id')}.")
 
 
+def same_guard(command, root, target, data_dir):
+    """The account's entry is the guard of the same employee's other copy and does for this copy all that its own would: the
+    same release and settings, the same BB, this folder is a project there, and Codex runs it. Any doubt is "no": two entries do no harm."""
+    if not (command.startswith("python3 /") and command.endswith("/.bb/hooks/" + GUARD.name)):
+        return False
+    other = Path(command[len("python3 "):])
+    home = other.parents[2]
+    try:
+        if home.resolve() == root.resolve() or home.name != root.name or other.read_bytes() != target.read_bytes():
+            return False
+        settings = [json.loads(copy.with_name("guest-thread-guard.json").read_text(encoding="utf-8")) for copy in (other, target)]
+        if settings[0] != settings[1] or settings[0]["dataDir"] != str(data_dir):
+            return False
+        with contextlib.closing(sqlite3.connect(f"file:{Path(data_dir) / 'bb.db'}?mode=ro", uri=True, timeout=10)) as db:
+            folders = [Path(path).resolve() for (path,) in db.execute("select path from project_sources where path is not null")]
+        if root.resolve() not in folders:
+            return False
+        checker = Path(__file__).resolve().parent / "hooks" / "approve-guest-guard.py"
+        return subprocess.run([sys.executable, str(checker), "--check", str(home)], capture_output=True, timeout=60).returncode == 0
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError):
+        return False
+
+
 def install_guest_guard(package, root, data_dir, private=None, user_level=False, home=None, channel=False):
     """Guest thread guard for Codex and Claude Code: threads with groups and other people keep
     every tool but do not manage BB. Codex runs a new or changed hook only after the owner allows it."""
@@ -634,6 +659,9 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
         config.parent.mkdir(parents=True, exist_ok=True)
         data = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
         hooks = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
+        standing = [str(h.get("command")) for group in hooks if group.get("matcher") in (None, "", "*") for h in group.get("hooks", [])]
+        if config in configs[2:] and any(same_guard(one, root, target, data_dir) for one in standing):
+            continue   # the account is already guarded by this employee's other copy: a second entry checks every call twice
         if not any(h.get("command") == command for group in hooks for h in group.get("hooks", [])):
             hooks.append(entry)
             write_settings(config, data)

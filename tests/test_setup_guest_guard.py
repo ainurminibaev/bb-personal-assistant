@@ -97,6 +97,76 @@ class ConversationFolders(unittest.TestCase):
         self.assertFalse((other_home / ".claude" / "settings.json").exists())
 
 
+class TwoCopies(unittest.TestCase):
+    """One employee with two working copies on one account: the account is guarded by one entry."""
+
+    def setUp(self):
+        import os, sqlite3
+        from unittest.mock import patch
+        base = Path(tempfile.mkdtemp()); self.addCleanup(__import__("shutil").rmtree, base, True)
+        self.home, self.data, bin_ = base / "home", base / "bb", base / "bin"
+        for folder in (self.home, self.data, bin_):
+            folder.mkdir()
+        self.first, self.second = (base / name / "employees" / "alpha" for name in ("one", "two"))
+        for root in (self.first, self.second):
+            root.mkdir(parents=True)
+        self.db = sqlite3.connect(self.data / "bb.db")
+        self.db.execute("create table project_sources (project_id text, path text)")
+        self.projects(self.first, self.second)
+        self.trust(True)
+        env = patch.dict(os.environ, {"CODEX_HOME": ""})
+        env.start(); self.addCleanup(env.stop); self.addCleanup(self.db.close)
+        self.put(self.first)
+
+    def projects(self, *roots):
+        with self.db:
+            self.db.execute("delete from project_sources")
+            self.db.executemany("insert into project_sources values (?,?)", [(str(n), str(root)) for n, root in enumerate(roots)])
+
+    def trust(self, yes):
+        """What the check of Codex's own trust answers."""
+        import setup
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        run = patch.object(setup.subprocess, "run", return_value=SimpleNamespace(returncode=0 if yes else 1))
+        run.start(); self.addCleanup(run.stop)
+
+    def put(self, root):
+        return install_guest_guard(Path(__file__).resolve().parent.parent, root, self.data, user_level=True, home=self.home)
+
+    def entries(self):
+        found = [json.loads(config.read_text())["hooks"]["PreToolUse"]
+                 for config in (self.home / ".codex" / "hooks.json", self.home / ".claude" / "settings.json")]
+        return [[Path(h["command"].split(" ", 1)[1]).parents[2] for group in groups for h in group["hooks"]] for groups in found]
+
+    def test_the_second_copy_adds_no_second_entry_and_keeps_its_own_guard(self):
+        self.put(self.second); self.put(self.second)
+        self.assertEqual(self.entries(), [[self.first]] * 2)
+        for config in (".codex/hooks.json", ".claude/settings.json"):
+            self.assertIn(str(self.second), (self.second / config).read_text())
+
+    def test_any_doubt_adds_the_entry(self):
+        guard = self.first / ".bb" / "hooks" / "guest-thread-guard.py"
+        settings = guard.with_name("guest-thread-guard.json")
+        def older(): guard.write_text("# another release")
+        def gone(): guard.unlink()
+        def other_bb(): settings.write_text(json.dumps({"dataDir": "/another/bb"}))
+        def other_limits(): settings.write_text(json.dumps({"dataDir": str(self.data), "guestSchedules": 1}))
+        def not_a_project(): self.projects(self.first)
+        def not_allowed(): self.trust(False)
+        for doubt in (older, gone, other_bb, other_limits, not_a_project, not_allowed):
+            with self.subTest(doubt.__name__):
+                self.setUp()
+                guard = self.first / ".bb" / "hooks" / "guest-thread-guard.py"; settings = guard.with_name("guest-thread-guard.json")
+                doubt(); self.put(self.second)
+                self.assertEqual(self.entries(), [[self.first, self.second]] * 2)
+
+    def test_another_employee_gets_an_entry_of_its_own(self):
+        other = self.second.with_name("beta"); other.mkdir(); self.projects(self.first, other)
+        self.put(other)
+        self.assertEqual(self.entries(), [[self.first, other]] * 2)
+
+
 class ChannelFolders(unittest.TestCase):
     """Folders for another channel of the bridge: conversations in Telegram stay where they are."""
 
