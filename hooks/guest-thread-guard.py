@@ -903,6 +903,8 @@ NOT_NOTED_REASON = ("The rules were not changed: who asked for it could not be w
                     "free space and the rights of BB's data folder.")
 FOLDER_SETTINGS_REASON = ("Hooks, connections, git's own settings, the folder's settings and other projects' rules change only when the owner asks. Tell the person so, and pass the exact "
                           "wording to the owner: `bb telegram-projects send --person owner --ask …`. The rules (AGENTS.md) and skills are changed file by file.")
+UNSEEN_REASON = ("What this branch brings to the common folder cannot be seen beforehand. Get it first with `git fetch origin <branch>` as a command of its own, "
+                 "then bring it in by its name: `git merge origin/<branch>`. Rules and skills in it are for a person with access to ask for, the folder's settings for the owner.")
 RECORDS_REASON = ("In a guest conversation context-mode works with this conversation's own records only: ctx_search with "
                   "scope:\"session\" and at least one query, ctx_resume without `session`, ctx_execute, ctx_batch, ctx_index. "
                   "The rest of it is not for a guest conversation.")
@@ -929,7 +931,7 @@ WRITING = re.compile(r"""\bopen\w*\(\s*[rbf]?["']([^"'\n]+)["']\s*,\s*(?:mode\s*
                      r"""|["']([^"'\n]+)["']\s*\)*\.(?:(?:write(?:_text|_bytes)?|unlink|touch|chmod|symlink_to|hardlink_to)\(|open\(\s*["'][rbt]*[wax+])""")   # p.write_text(…), the name filled in
 # What an agent reads or runs by itself in the folder it works in.
 RULE_FILE = re.compile(r"(?i)(?:AGENTS|CLAUDE|agents-custom)(?:\.[\w-]+)*\.md$")
-RULE_NAMED = re.compile(r"(?i)(?<![\w-])(?:(?:AGENTS|CLAUDE|agents-custom)(?:\.[\w-]+)*\.md|(?:local/)?notes\.md|\.(?:agents|claude|codex)(?=/)[^\s'\"`;|&<>()]*|\.mcp\.json)(?![\w-])")
+RULE_NAMED = re.compile(r"(?i)(?<![\w-])(?:(?:AGENTS|CLAUDE|agents-custom)(?:\.[\w-]+)*\.md|(?:organization|employee|passport|capabilities)\.ya?ml|(?:guest-tools|channels)\.json|(?:local/)?modules\.ya?ml|(?:local/)?(?:mcp|catalog)-managed\.json|(?:[\w.-]+/)*skills/[^\s'\"`;|&<>()]*SKILL\.md|(?:local/)?notes\.md|\.(?:agents|claude|codex)(?=/)[^\s'\"`;|&<>()]*|\.mcp\.json)(?![\w-])")
 NOTES = ["local", "notes.md"]   # a conversation's own notes come with every message there (С178)
 # A write whose place the code works out by itself.
 WRITES_UNNAMED = re.compile(r"""\bopen\w*\(\s*[^'")\s][^\n]{0,300}?,\s*(?:mode\s*=\s*)?["'][rbt]*[wax+]"""
@@ -938,6 +940,13 @@ WRITES_UNNAMED = re.compile(r"""\bopen\w*\(\s*[^'")\s][^\n]{0,300}?,\s*(?:mode\s
 CODE_NAMED = re.compile(r"""\bopen\(\s*(['"])[^'"\n]*\1\s*(?:,\s*(?:mode\s*=\s*)?['"]r[bt]?['"]\s*)?(?:,\s*encoding\s*=\s*['"][\w-]+['"]\s*)?\)|\bPath\(\s*(['"])[^'"\n]*\2\s*\)\.(?:read_\w+|write_\w+|unlink|touch|exists|is_file)\("""
                         r"""|(?<=\.write_text\()\s*(['"])[^'"\n]*\3|(?<=\.write\()\s*(['"])[^'"\n]*\4""")
 HERE_NAMED = re.compile(r"\$PWD\b|\$\{PWD\}|\$\(\s*pwd\s*\)|`\s*pwd\s*`")
+# What an organization and its employee are set up by: from the top of the organization's copy, and from an employee's own folder.
+SETTING_FILE = r"(?:(?:employee|passport|capabilities)\.ya?ml|(?:guest-tools|channels)\.json|local/(?:modules\.ya?ml|(?:mcp|catalog)-managed\.json))"
+SETTINGS_OF_ALL = re.compile(r"(?i)(?:organization\.ya?ml|employees/[^/]+/" + SETTING_FILE + ")")
+SETTINGS_OF_ONE = re.compile(r"(?i)" + SETTING_FILE)
+SETTING_NAME = re.compile(r"(?i)(?:organization\.ya?ml|" + SETTING_FILE.replace("local/", "") + ")")
+SKILLS_OF_ALL = re.compile(r"(?:shared|employees/[^/]+)/skills(?:/|$)")   # .claude/skills and its like only point here
+UNSEEN = (".codex", "a-branch-not-seen-yet")   # stands for what a branch may bring: rules as well as settings
 RULE_FOLDERS = {".agents", ".claude", ".codex", ".mcp.json", ".bb"}
 GIT_RUNS = re.compile(r"(?:^|/)\.git/(?:worktrees/[^/]+/)?(?:hooks(?:/|$)|config(?:\.worktree)?$|info/attributes$)")
 GIT_KEYS = re.compile(r"(?i)(?:core\.(?:hookspath|fsmonitor|sshcommand|editor|pager|attributesfile|worktree|gitproxy|askpass)|sequence\.editor|interactive\.difffilter|submodule\..*update|(?:diff|merge)tool\.|(?:alias|filter|include|includeif|credential|url|pager|gpg)\.|(?:diff|merge)\..*(?:command|textconv|driver|external))")
@@ -1807,9 +1816,38 @@ class Reach:
             self.known[key] = found
         return self.known[key]
 
+    def setup_kind(self, full, away=False):
+        """"settings" — a file the organization or its employee is set up by, "rules" — a skill of theirs in its real folder; None — neither."""
+        if "setups" not in self.known:
+            tops = {top for folder in self.ruled() if (top := repository_of(folder) or folder) and any(os.path.lexists(os.path.join(top, f"organization.{end}")) for end in ("yml", "yaml"))}
+            # From the work folders as well: a checkout the line is only about to make has no place of its own yet.
+            tops |= {folder for folder in self.ruled() if any(_inside(folder, top) for top in tops)}
+            self.known["setups"] = [(top, SETTINGS_OF_ALL, SKILLS_OF_ALL) for top in sorted(tops)] + [
+                (one, SETTINGS_OF_ONE, re.compile("skills(?:/|$)")) for one in sorted(employee_folder())]
+        for top, settings, skills in self.known["setups"]:
+            if not _inside(full, top) or full == top:
+                continue
+            name = os.path.relpath(full, top)
+            if settings.fullmatch(name):
+                return "settings"
+            if away and any(_inside(one, full) for one in self.setups_in(top)):
+                return "settings"   # taken away together with the folder they lie in
+            if skills.match(name) or away and name in ("shared", "employees"):
+                return "rules"
+        return None
+
+    def setups_in(self, top):
+        key = ("setups in", top)
+        if key not in self.known:
+            names = ("employee.y*ml", "passport.y*ml", "capabilities.y*ml", "guest-tools.json", "channels.json", "local/modules.y*ml", "local/*-managed.json")
+            self.known[key] = {one for name in ("organization.y*ml", *names, *("employees/*/" + name for name in names)) for one in glob.glob(os.path.join(glob.escape(top), name))}
+        return self.known[key]
+
     def is_shared(self, full, away=False):
         """Rules, skills, connections or git's own programs of a folder several conversations work in. Results in outputs/ and
         another project's checkout inside it are ordinary files."""
+        if self.setup_kind(full, away):
+            return True
         for folder in self.ruled():
             if away and _inside(folder, full):
                 return True
@@ -1831,6 +1869,8 @@ class Reach:
         """"rules" — words and skills the agent works by; "settings" — what runs by itself or connects: hooks, connections, git's programs."""
         if not self.is_shared(full, away):
             return None
+        if kind := self.setup_kind(full, away):
+            return kind
         parts = full.split("/")
         inside = parts[max((i for i, part in enumerate(parts) if part in RULE_FOLDERS), default=len(parts) - 1):]
         skill = inside[0] in (".agents", ".claude", ".codex") and inside[1:2] == ["skills"] and len(inside) > 2
@@ -1876,6 +1916,8 @@ class Reach:
             if RULES_ONLY and kind != "rules":
                 return SHARED_REASON
             if kind and not self.may_change(kind, full):
+                if full.endswith("/".join(("", *UNSEEN))):
+                    return UNSEEN_REASON
                 return SHARED_REASON if kind == "rules" and self.own_work(full) else FOLDER_SETTINGS_REASON
         return None
 
@@ -2110,7 +2152,7 @@ class Reach:
         elif not shell or re.search(r"\b(?:python\d*|node|perl|ruby)\b", code):
             put = [w for found in WRITING.findall(code) for w in found if w]
             for w in put:
-                problem = self.write_problem(w, here) if "/" in w or w.startswith(("~", ".")) or RULE_FILE.match(w) or w == NOTES[1] else self.writes_program(w, here) if PROGRAM_NAME.fullmatch(w) else None
+                problem = self.write_problem(w, here) if "/" in w or w.startswith(("~", ".")) or RULE_FILE.match(w) or SETTING_NAME.fullmatch(w) or w == NOTES[1] else self.writes_program(w, here) if PROGRAM_NAME.fullmatch(w) else None
                 if problem:
                     return problem
             run = code[re.search(r"\b(?:python\d*|node|perl|ruby)\b", code).start():] if shell else code   # what the line reads before it is not its place
@@ -2143,19 +2185,20 @@ class Reach:
                 found = [w for a, w in zip(["", *rest], rest) if not w.startswith("-") and a not in ("-s", "--source", "-b", "-B")]
             elif what:
                 found = self.in_patches(rest, here)
-            found = [os.path.join(base, w) for w in found] + self.carried(args, os.path.join(here, os.path.expanduser(base)))
+            found = [os.path.join(base, w) for w in found] + self.cleaned(args, os.path.join(here, os.path.expanduser(base))) + self.carried(args, os.path.join(here, os.path.expanduser(base)))
         elif name == "gh":
             found = self.carried_by_github(args, here)
         elif name == "glab" and [w for w in args if not w.startswith("-")][:2] in (["mr", "merge"], ["mr", "accept"], ["mr", "create"], ["mr", "new"]):
             both = self.common_checkout(here)
-            found = self.carried(["push"], here, True) if {"create", "new"} & set(args[:2]) else [os.path.join(both[1], "AGENTS.md")] if both else []
+            found = self.carried(["push"], here, True) if {"create", "new"} & set(args[:2]) else [os.path.join(both[1], *UNSEEN)] if both else []
         elif name == "patch":
             found = self.in_patches(args, here)
         elif name in ("perl", "ruby") and any(re.match(r"-[a-zA-Z0-9]*i", w) for w in args):
             found = plain
         elif name == "sort":
             found = [b for a, b in zip(args, args[1:]) if a == "-o"] + [w[2:] for w in args if re.match(r"-o[^\s]", w)]
-        elif name in ("ed", "ex", "vim", "vi", "nano"):
+        elif name in ("ed", "ex", "vim", "vi", "nano") or name in ("yq", "crudini", "dasel") and any(
+                re.match(r"-[a-zA-Z]*i|--(?:inplace|in-place|set|del|merge)\b", w) or w in ("put", "delete") for w in args):
             found = plain
         elif name == "find":
             runs = next((i for i, w in enumerate(args) if w in ("-exec", "-execdir", "-ok", "-okdir")), None)
@@ -2167,6 +2210,27 @@ class Reach:
                          if not wanted or any(fnmatch.fnmatch(part, w) for w in wanted for part in (full, *full.split("/")[-4:]))]
         if "xargs" in [os.path.basename(w) for w in words] and (name in CHANGES | MOVES or name in ("sed", "perl") and any(re.match(r"-[a-zA-Z]*i", w) for w in args)):
             found = found + RULE_NAMED.findall(self.text)
+        return found
+
+    def cleaned(self, args, here):
+        """git clean of what git leaves out (-x, -X): in a common folder that is its hooks, connections and what it keeps for itself."""
+        at = next((i for i, w in enumerate(args) if not w.startswith("-") and args[i - 1:i] not in (["-C"], ["-c"])), None)
+        if at is None or args[at] != "clean":
+            return []
+        rest = args[at + 1:]
+        flags = list(itertools.takewhile(lambda w: w != "--", rest))
+        short = [w for a, w in zip(["", *flags], flags) if re.match(r"-[a-zA-Z]", w) and a not in ("-e", "--exclude")]
+        if not any(re.search("[xX]", w.split("e")[0]) for w in short) or "--dry-run" in flags or any("n" in w.split("e")[0] for w in short):
+            return []
+        named = [w for a, w in zip(["", *rest], rest) if not w.startswith("-") and not re.fullmatch(r"-[a-zA-Z]*e|--exclude", a)] or ["."]
+        if any(re.search(r"[*?\[]|^:", w) for w in named):   # a pattern of git's own: it may be anything there
+            named = [repository_of(os.path.realpath(here)) or "."]
+        found = []
+        for full in (os.path.realpath(os.path.join(here, os.path.expanduser(w))) for w in named):
+            for folder in self.work_folders() | employee_folder():
+                if _inside(folder, full) or _inside(full, folder) and (self.shared_kind(full, True) == "settings" or any(
+                        os.path.lexists(os.path.join(full, one)) for one in RULE_FOLDERS)):
+                    found.append(os.path.join(folder, ".bb"))
         return found
 
     def everyones(self):
@@ -2279,7 +2343,7 @@ class Reach:
         if not both:
             return []
         top, shared, theirs = both
-        unknown = [os.path.join(shared, "AGENTS.md")]   # what comes cannot be seen: it may be the rules
+        unknown = [os.path.join(shared, *UNSEEN)]   # what comes cannot be seen: it may be the rules or the settings
         known = remotes(top)
         common = [one for one, urls in known.items() if urls & theirs]
 
@@ -2459,7 +2523,7 @@ class Reach:
             _, shared, theirs = both or (None, None, None)
         if not shared:
             return []
-        unknown = [os.path.join(shared, "AGENTS.md")]
+        unknown = [os.path.join(shared, *UNSEEN)]
         if what in ("create", "new"):
             return self.carried(["push", "", head.split(":")[-1]] if head else ["push"], here, True) if both and both[1] == shared else unknown
         if what in ("checkout", "co") and not taken and (not both or both[0] != shared):
@@ -2485,7 +2549,7 @@ class Reach:
         full = os.path.realpath(start)
         found = [one for folder in self.ruled() for one in (*self.rules_of(folder), os.path.join(folder, *NOTES)) if _inside(one, full) and os.path.lexists(one)]
         for folder in (full, *(f for f in self.ruled() if _inside(f, full))):
-            found += [os.path.join(folder, n) for n in ("AGENTS.md", "CLAUDE.md", *sorted(RULE_FOLDERS)) if os.path.lexists(os.path.join(folder, n))]
+            found += [os.path.join(folder, n) for n in ("AGENTS.md", "CLAUDE.md", "organization.yml", "employee.yml", "passport.yml", "capabilities.yml", "guest-tools.json", "channels.json", *sorted(RULE_FOLDERS)) if os.path.lexists(os.path.join(folder, n))]
         return found
 
     def settings_of_git(self, args, words, here):
@@ -2819,7 +2883,7 @@ class Reach:
                 put.append(os.path.join(plain[-1], os.path.basename(source.rstrip("/"))))
                 if source.endswith(("/", "/.")) and os.path.isdir(os.path.join(here, os.path.expanduser(source))):
                     with os.scandir(os.path.join(here, os.path.expanduser(source))) as rows:
-                        put += [os.path.join(plain[-1], row.name) for _, row in zip(range(2000), rows) if row.name in RULE_FOLDERS or RULE_FILE.match(row.name)]
+                        put += [os.path.join(plain[-1], row.name) for _, row in zip(range(2000), rows) if row.name in RULE_FOLDERS or RULE_FILE.match(row.name) or SETTING_NAME.fullmatch(row.name)]
         if name in MOVES and len(plain) > 1:   # notes that come inside a folder
             for source in plain[:-1]:
                 for tail in ("notes.md", "local/notes.md"):

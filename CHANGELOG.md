@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.68
+
+Needs bridge 0.9.121 and Tool Catalog 0.4.3, as 0.4.67 does. No new settings; run the installer so that the guard is renewed.
+
+- In a conversation with a guest the files an organization and its employee are set up by are changed only by the owner. Everyone the
+  conversation is open to still reads them.
+- The texts of skills are changed the way the common rules are: by the word of a person with access.
+- A branch that has not been fetched yet is fetched first and brought in by its name; the refusal says how.
+- Cleaning a common folder with git leaves the agent's own files in place.
+
 ## 0.4.67
 
 Needs bridge 0.9.121 and Tool Catalog 0.4.3: the bridge first. Keep keys outside the role's folder; the acceptance names those left in it. After

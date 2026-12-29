@@ -751,11 +751,12 @@ class GuestGuard(unittest.TestCase):
             for at, line in usual:
                 self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=at), 0, line)
             self.assertFalse(os.path.exists(noted), "the usual code is no change of the rules")
+            unseen = ("gh pr merge 5", "git pull origin mine")   # it may bring the setup, and that is the owner's
             for at, line in rules:
-                self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=at), 0, line)
+                self.assertEqual(self.run_hook("s-group", {"command": line}, cwd=at), 2 if line in unseen else 0, line)
         with open(noted, encoding="utf-8") as f:
             said = [json.loads(line) for line in f]
-        self.assertGreaterEqual(len(said), len(rules)); self.assertIn("Мира", json.dumps(said, ensure_ascii=False))
+        self.assertGreaterEqual(len(said), len(rules) - len(unseen)); self.assertIn("Мира", json.dumps(said, ensure_ascii=False))
 
     def test_a_subthread_gets_an_outsiders_message_at_once_or_not_at_all(self):
         self.set_group(who="all")
