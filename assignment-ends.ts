@@ -444,7 +444,7 @@ export type PlaceMessage = z.infer<typeof messageOut>;
 
 export function assignmentEndsOf(bb: BbPluginApi, o: { root(): string | undefined; zone(): Promise<string | undefined>; ownerThread(): string | undefined; toOwner(text: string): Promise<unknown> }) {
   const base = bbRuns(bb, o), ok = z.any();
-  const bridge = <T>(method: string, input: unknown, outputSchema: z.ZodType<T, z.ZodTypeDef, unknown>) =>
+  const bridge = <T>(method: string, input: unknown, outputSchema: z.ZodType<T>): Promise<T> =>
     timed(bb.sdk.plugins.callRpc({ pluginId: "telegram-projects", method, input: input as never, outputSchema }));
   const automations = (method: string, r: { id: string; project: string }) =>
     timed(bb.sdk.plugins.callRpc({ pluginId: "automations", method, input: { projectId: r.project, automationId: r.id }, outputSchema: ok })).then(() => {});

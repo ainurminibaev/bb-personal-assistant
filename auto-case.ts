@@ -16,6 +16,7 @@ const automations = z.array(z.object({ id: z.string(), name: z.string().optional
   createdByThreadId: z.string().nullish(), createdAt: z.number().nullish(), nextRunAt: z.number().nullish(),
   trigger: z.object({ triggerType: z.string().optional(), runAt: z.number().nullish() }).passthrough().optional() }).passthrough());
 
+const setBy = z.array(z.object({ automation: z.string(), by: z.number().nullish() }).passthrough()).nullable();
 const SEEN = "auto-case:seen";
 const DAY = 86_400_000;
 
@@ -28,6 +29,7 @@ export async function autoCases(bb: BbPluginApi, root: string | undefined, now =
   const seen = new Set((await bb.storage.kv.get<string[]>(SEEN)) ?? []);
   const held = new Set(readIndex(root).flatMap(r => { try { return readCard(root, r.id).schedules; } catch { return []; } }));
   const opened: string[] = [];
+  let terms: Promise<z.infer<typeof setBy>> | undefined;   // asked once a pass, only when a case is opened
   const projects = (await bb.sdk.projects.list({})) as { id: string }[];
   for (const p of projects) {
     const list = await bb.sdk.plugins.callRpc({ pluginId: "automations", method: "automations_list", input: { projectId: p.id },
@@ -54,7 +56,10 @@ export async function autoCases(bb: BbPluginApi, root: string | undefined, now =
         // answers, so in a group nobody is guessed («the last one who wrote» may be another topic, another person);
         // a result still finds the case by its task and the group's membership.
         const author = chatCtx.kind === "person" ? { name: "", id: /^tg:(\d+):/.exec(chat)?.[1] ?? "", message: "" } : null;
-        const card = openCase(root, { title: (a.name ?? "Поручение").replace(/^c-[^:]+:\s*/, "").slice(0, 120), chat, chatKind: chatCtx.kind,
+        // С181: its title is the schedule's name, so its writer is whoever set the schedule — as the bridge knows it, or nobody.
+        const by = (await (terms ??= bb.sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "scheduleTerms", input: null as never, outputSchema: setBy }).catch(() => null)))
+          ?.find(t => t.automation === a.id)?.by;
+        const card = openCase(root, { ...(by && { writers: [by] }), title: (a.name ?? "Поручение").replace(/^c-[^:]+:\s*/, "").slice(0, 120), chat, chatKind: chatCtx.kind,
           ...(author?.id ? { byId: author.id, ...(author.name ? { by: author.name } : {}), ...(author.message ? { message: author.message } : {}) } : {}),
           thread: a.createdByThreadId, schedule: a.id, next: `запуск ${when(a.nextRunAt ?? a.trigger?.runAt)}`, deliver: chatCtx.defaultDeliver,
           // The case knows its task: the keys and task addresses the schedule's name and prompt name.

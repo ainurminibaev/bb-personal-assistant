@@ -14,7 +14,7 @@ const OWNER = 7, PERSON = 21, STRANGER = 99, TEAM = -1001, FOREIGN = -1002, TEAM
 const calls = [];   // the bridge calls a silent bridge received (hang "all")
 
 async function setup({ organization = true, binding = { projectId: "proj", threadId: "owner" }, pluginDir = null,
-  spaces = "", catalog = null, secondEmployee = false, automations = null, members = null, archive = {}, hang: hangAs = false, bots = "", rights = null, data = {} } = {}) {
+  spaces = "", catalog = null, secondEmployee = false, automations = null, members = null, archive = {}, hang: hangAs = false, bots = "", rights = null, data = {}, terms = null } = {}) {
   // hang: false, true (the archive is silent), "all" (the whole bridge is silent) — or a function giving one of them now.
   const hanging = () => typeof hangAs === "function" ? hangAs() : hangAs;
   const base = mkdtempSync(join(tmpdir(), "traces-"));
@@ -71,6 +71,7 @@ async function setup({ organization = true, binding = { projectId: "proj", threa
             if (data[input.chatId] === "broken") throw Error("bridge_error");
             return outputSchema.parse(data[input.chatId] ? { version: 1, data: data[input.chatId] } : null);
           }
+          if (pluginId === "telegram-projects" && method === "scheduleTerms" && terms) return outputSchema.parse(terms);
           if (pluginId === "automations") return outputSchema.parse(automations && method === "automations_list" && input?.projectId === "proj" ? automations : [{ id: "auto_a", enabled: true }]);
           if (pluginId === "telegram-projects" && method === "placeMessage") return outputSchema.parse({ from: "bot" });
           if (pluginId === "telegram-projects" && method === "turnPeople") return { conversation: true, people: [], owner: false };
@@ -612,6 +613,15 @@ test("review 7 · item 1: a case opened by itself from a schedule knows its task
   assert.ok(row, "the case opened by itself");
   const id = row.match(/c-\d{8}-[a-z0-9-]+/)[0];
   assert.deepEqual((await shown(kase, "team", id)).places, ["TST-7", "https://tracker.example/task/70"]);
+});
+test("С181: a case opened by itself has the hands of whoever set the schedule, as the bridge names them; not named — nobody's", async () => {
+  const automations = ["auto_known", "auto_nobody"].map(id => ({ id, name: `Сводка ${id}`, enabled: true, createdByThreadId: "team", createdAt: Date.now() }));
+  for (const [terms, known] of [[[{ automation: "auto_known", by: PERSON }, { automation: "auto_nobody" }], [Number(PERSON)]], [undefined, undefined]]) {
+    const { jobs, root } = await setup({ automations, terms }); await jobs["guest-schedule-alerts"]();
+    const dir = join(root, "local", "cases"), cards = readdirSync(dir).filter(f => f.startsWith("c-")).map(f => readFileSync(join(dir, f), "utf8"));
+    const hands = id => /^hands: (.*)$/m.exec(cards.find(c => c.includes(`"${id}"`)))?.[1];
+    assert.equal(cards.length, 2); assert.equal(hands("auto_known"), JSON.stringify(known ?? null)); assert.equal(hands("auto_nobody"), "null");
+  }
 });
 
 // Review 9 (live run f135952): a case opened by itself from a group has nobody who asked; a result written by another
