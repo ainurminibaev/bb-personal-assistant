@@ -4745,13 +4745,14 @@ def bound_schedule_problem(commands, mutations, scope):
         for args in mutations:
             # С147: a participant may stop a schedule made at their request even when the owner named its place. A pause can
             # be undone, so only it asks for the narrower right, and that right is remembered apart from the right to edit.
-            stop = args[1] == "pause"
+            stop, delete = args[1] == "pause", args[1] == "delete"
             granted = scope.authorized_schedule_stops if stop else scope.authorized_schedule_edits
             ids = schedules_named(args)
             if not ids or any(not SCHEDULE_ID.fullmatch(a) for a in ids):
                 return SCHEDULE_ID_REASON
             for automation in ids:
-                if automation in granted or not stop and automation in scope.authorized_schedule_edits:   # a stop is always told to the bridge
+                # A stop and a deletion are always told to the bridge: it remembers who asked for them (С181).
+                if automation in granted and not delete or not stop and not delete and automation in scope.authorized_schedule_edits:
                     continue
                 # Whose rights it runs with: the request, or where its result goes and who named that place.
                 keys = [start + kind + automation for start in ("", "channel:*:") for kind in ("schedule:req:*:", "schedule:to:*:")]
@@ -4760,9 +4761,11 @@ def bound_schedule_problem(commands, mutations, scope):
                     continue
                 if not scope.thread or any(overrides_identity(command) for command in commands):
                     return SCHEDULE_EDIT_REASON
-                check = subprocess.run([os.environ.get("BB_CLI") or "bb", "telegram-projects", "check-schedule-edit", automation,
-                                        *(["--stop"] if stop else [])],
-                                       capture_output=True, text=True, timeout=5, env={**os.environ, "BB_THREAD_ID": scope.thread})
+                ask = lambda *how: subprocess.run([os.environ.get("BB_CLI") or "bb", "telegram-projects", "check-schedule-edit", automation, *how],
+                                                  capture_output=True, text=True, timeout=5, env={**os.environ, "BB_THREAD_ID": scope.thread})
+                check = ask(*(["--stop"] if stop else ["--delete"] if delete else []))
+                if delete and check.returncode == 2:   # a bridge that does not know the word: the same right, nothing remembered
+                    check = ask()
                 if check.returncode != 0:
                     said = (check.stderr or "").strip()
                     if args[1] in ("pause", "resume", "run"):

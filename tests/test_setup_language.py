@@ -64,6 +64,7 @@ class SetupLanguageTest(unittest.TestCase):
                         patch.object(setup, "REGISTRY", PLUGINS), \
                         patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}), \
                         patch.object(setup.shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}"), \
+                        patch.object(setup.tools, "access_rows", lambda *a, **k: []), \
                         patch.object(setup.tools, "install_browser", lambda tool, data: browsers.append(data)):
                     setup.main()
                     self.assertIn("apps = false", (codex_home / "config.toml").read_text())

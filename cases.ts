@@ -55,7 +55,7 @@ export interface Card {
   thread: string;          // the case's subthread
   threadBy?: "other" | null;   // recorded in a turn of someone who may not have the case closed: neither may that subthread
   next: string;            // the next step in words
-  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string } | null;
+  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[] } | null;   // people — whose request to a colleague agent it is
   reminded?: { count: number; message: string; at: string } | null;   // reminders without an answer (case-waits.ts)
   raised?: { message: string; at: string; done?: boolean } | null;   // the question put to who gave the case: it waits for their decision
   schedules: string[];     // BB schedules of this case; on a closed card — those its clean-up has not removed yet
@@ -186,7 +186,7 @@ export function slug(title: string): string {
 const stamp = (now: Date) => now.toISOString().slice(0, 16).replace("T", " ");
 
 /** One writer at a time: an exclusive lock file; a lock older than 30 s is a crashed writer and is taken over. */
-function withLock<T>(dir: string, fn: () => T): T {
+export function withLock<T>(dir: string, fn: () => T): T {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lock = join(dir, ".lock");
   for (let i = 0; ; i++) {
@@ -200,7 +200,7 @@ function withLock<T>(dir: string, fn: () => T): T {
   try { return fn(); } finally { try { unlinkSync(lock); } catch { /* already gone */ } }
 }
 
-function atomicWrite(path: string, text: string) {
+export function atomicWrite(path: string, text: string) {
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, text, { mode: 0o600 });
   renameSync(tmp, path);
@@ -261,7 +261,7 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
 }
 
 export interface SetArgs { state?: string; next?: string; thread?: string; threadBy?: "other"; waitingWho?: string; waitingWhat?: string;
-  statusThread?: string; waitingBack?: string; noWaiting?: boolean; promise?: string; expect?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
+  statusThread?: string; waitingBack?: string; waitingFor?: number[]; noWaiting?: boolean; promise?: string; expect?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
   space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string;
   reminded?: string; raised?: string; later?: string; act?: boolean;   // an overdue wait: case-waits.ts
   progress?: boolean;   // the caller is the working subthread of the case
@@ -295,8 +295,10 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     }
     if (a.waitingWho || a.waitingWhat || a.waitingBack) {
       c.waiting = { ...(c.waiting ?? {}), ...(a.waitingWho ? { who: a.waitingWho } : {}),
-        ...(a.waitingWhat ? { what: a.waitingWhat } : {}), ...(a.waitingBack ? { back: a.waitingBack } : {}) };
+        ...(a.waitingWhat ? { what: a.waitingWhat } : {}), ...(a.waitingBack ? { back: a.waitingBack } : {}), ...(a.waitingFor ? { people: a.waitingFor } : {}) };
       if (c.state === "open") c.state = "waiting";
+      // С181: without a date nobody comes back to look; the agent's own look needs nobody's consent.
+      if (!c.waiting.back && !a.quiet) throw new Error("назови, когда посмотреть, есть ли ответ: --waiting-back <дата>. Это твоя проверка, согласие людей на неё не нужно");
     }
     applyWait(c, a, hadWaiting, now);
     if (a.promise) c.promises.push(a.promise);
@@ -368,7 +370,7 @@ function describe(a: SetArgs): string {
 export function acquireDeliveryLease(
   root: string,
   id: string,
-  opts: { force?: boolean; byThread?: string; ttlMs?: number; term?: { last: number | null; next: number | null; unknown?: string } } = {},
+  opts: { force?: boolean; final?: boolean; byThread?: string; ttlMs?: number; term?: { last: number | null; next: number | null; unknown?: string } } = {},
   now = new Date(),
 ): { ok: true; card: Card; lease: DeliveryLease } | { ok: false; code: string; message: string } {
   const ttl = opts.ttlMs ?? DELIVERY_LEASE_MS;
@@ -383,7 +385,7 @@ export function acquireDeliveryLease(
     }
     // Once per term of the case's schedule: what was sent before the last term belongs to an earlier one.
     const term = opts.term, earlier = term?.last != null && term.last > new Date(c.delivered?.started ?? c.delivered?.at ?? NaN).getTime();
-    if (c.delivered && !opts.force && !earlier) {
+    if (c.delivered && !opts.force && !earlier && !(opts.final && !c.delivered.uncertain)) {
       const when = `${c.delivered.at}${typeof c.delivered.messageId === "number" ? `, msg ${c.delivered.messageId}` : ""}`;
       const next = term?.unknown ? ` Срок расписания узнать не удалось (${term.unknown}): если это итог нового срока, повтори ту же команду через минуту.`
         : term?.next ? ` Итог следующего срока (${new Date(term.next).toISOString()}) уйдёт как обычно.` : "";

@@ -126,12 +126,12 @@ export interface WaitView {
   task?: (c: Card) => "closed" | "unknown" | null;
 }
 
-function local(at: Date, zone: string) {
+export function local(at: Date, zone: string) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" })
     .formatToParts(at).map(x => [x.type, x.value]));
   return { day: `${p.year}-${p.month}-${p.day}`, short: `${p.day}.${p.month}`, hour: Number(p.hour), weekend: p.weekday === "Sat" || p.weekday === "Sun" };
 }
-const usable = (zone: string | undefined) => { try { new Intl.DateTimeFormat("en", { timeZone: zone }); return zone || "Europe/Moscow"; } catch { return "Europe/Moscow"; } };
+export const usable = (zone: string | undefined) => { try { new Intl.DateTimeFormat("en", { timeZone: zone }); return zone || "Europe/Moscow"; } catch { return "Europe/Moscow"; } };
 
 /** At night (21:00–09:00) and at the weekend people are not reminded: when the next hour for it comes, or null — now. */
 export function quietUntil(now: Date, zone?: string): string | null {

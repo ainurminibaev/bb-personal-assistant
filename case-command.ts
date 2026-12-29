@@ -15,6 +15,7 @@ import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
 import { cleanUpCase, closerOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
 import { programResults } from "./own-runs";
+import { editLedger, endedLines, endWords, lostWords, messageOut, readLedger, settled, type PlaceMessage, type Rec } from "./assignment-ends";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
 import { appendTrace, tryTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, caseOutcome, mayName, outcomeOf, outcomeWords, placeOf, readTraces, sameSpace, type Outcome, type PlaceKind, type Trace, type Viewer } from "./traces";
 import { taskFormat, employeeTrackers, trackerRights, type CatalogSource } from "./tracker-access";
@@ -372,6 +373,16 @@ export function runBridge(args: string[], ctx: { threadId?: string; projectId?: 
   });
 }
 
+type LostPlace = "gone" | "blocked" | "temporary" | "unknown";   // unknown — Telegram did not answer: it may have arrived
+/** What `send` printed, a refusal too: `place` says whether the place itself is lost. An older bridge does not say. */
+function answerOf(res: BridgeSendResult): { sent?: boolean; messageId?: number; note?: string; place?: LostPlace } | null {
+  for (const out of [res.stdout, res.stderr]) try { const a = JSON.parse(out.trim()); if (a && typeof a === "object") return a; } catch { /* words */ }
+  return null;
+}
+/** A place as the bridge's calls take it: numbers, and «owner» for the owner's private chat. */
+const bridgePlace = (d: DeliveryTarget) => d.person ? { person: Number(d.person) || d.person } : { chat: Number(d.chat) || d.chat, ...(Number(d.topic) ? { topic: Number(d.topic) } : {}) };
+const addressOf = (d: DeliveryTarget) => d.person ? ["--person", d.person] : [...(d.chat ? ["--chat", d.chat] : []), ...(d.topic ? ["--topic", d.topic] : [])];
+
 /** Check whether `targetPath` resolves strictly inside `baseDir` (following symlinks when present). */
 function isInsideDir(baseDir: string, targetPath: string): boolean {
   try {
@@ -388,7 +399,7 @@ function isInsideDir(baseDir: string, targetPath: string): boolean {
 /** Flags: `--name value` or `--name=value`, repeated ones collected; positionals separately. */
 export function flags(argv: string[]): { pos: string[]; one: (k: string) => string | undefined; many: (k: string) => string[]; has: (k: string) => boolean } {
   const pos: string[] = [], m = new Map<string, string[]>(), bare = new Set<string>();
-  const BARE = new Set(["--here", "--all", "--closed", "--no-waiting", "--clear-deliver", "--force", "--done", "--waits", "--daily"]);
+  const BARE = new Set(["--here", "--all", "--closed", "--no-waiting", "--clear-deliver", "--force", "--done", "--waits", "--daily", "--ended", "--ask"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--") && BARE.has(a)) {
@@ -425,8 +436,9 @@ const row = (r: IndexRow) => `${r.id} | ${r.state} | ${r.title} | ${r.next} | ${
 
 export const CASE_USAGE = "bb personal-assistant case open --title … [--by …] [--place …] [--message …] [--thread …] [--next …] [--promise …] [--expect <what must come out; where it is seen>] [--schedule auto_…] [--space …] [--text <the assignment as given>] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …]\n"
   + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--reminded <msgId>|--raised <msgId>|--later <msgId>|--no-waiting] [--promise …] [--expect <what must come out; where it is seen>] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …] [--outcome <subject: what was decided> [--with …] [--due …]]\n"
+  + "  | result <auto_…> [<auto_…>] (--text … | --text-file … | --message <number of what was already said>) [--next <what does it now>] [--ask --yes … --no …] [--force]: the result of an assignment that ended\n"
   + "  | deliver <id> (--text … | --text-file …) [--file …] [--reply-to …] [--force: a person asked to send it again]\n"
-  + "  | close <id> [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
+  + "  | close <id> [--text <the result, goes to who gave the case> | --text-file … | --message <number: the result already sent there, or the person's message that stopped it>] [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed | --ended: assignments on a repeating schedule, now and ended within 90 days] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
 
 const DAILY_ASK = (problems: number, worked: number) => `[ежедневная сверка дел] Замечаний по делам: ${problems}; программ по расписанию, у которых была работа: ${worked}. `
   + "Выполни `bb personal-assistant case check --all`, пройди замечания и раздел «Результаты программ»: открой сами результаты, а не журнал; порядок — навык task-tracking, «Is the result there». "
@@ -473,6 +485,7 @@ export async function runCase(
   installation?: string,
   overdueWaits = false,   // С151: the installation works through overdue waits; off — `check` only lists them
   ownerThread?: string,   // С162: where the daily check goes
+  toOwner?: (text: string) => Promise<unknown>,   // С181: the result has nowhere to go
 ): Promise<{ exitCode: number; stdout?: string; stderr?: string }> {
   const [sub, ...rest] = argv;
   if (!root) return { exitCode: 1, stderr: ctx.threadId
@@ -534,6 +547,158 @@ export async function runCase(
         if (!chatCtx.silent) return receivedOf(root, v, id, rule);
         try { return receivedOf(root, { ...v, key: readCard(root, id).chat }, id, rule); } catch { return undefined; }
       };
+    };
+    /** The text to send and its files, checked: the same for deliver, close and result. */
+    const wordsToSend = async (): Promise<{ exitCode: number; stderr: string } | { text?: string; textFile?: string; files: string[]; cliReplyTo?: string }> => {
+      const text = f.one("--text");
+      const textFile = f.one("--text-file");
+      const files = f.many("--file").filter(Boolean);
+      const cliReplyTo = f.one("--reply-to");
+      if (text !== undefined && textFile !== undefined) {
+        return { exitCode: 2, stderr: "cannot combine --text and --text-file; pass one of them" };
+      }
+      if (textFile === "-") return { exitCode: 2, stderr: "--text-file cannot be stdin (-); pass an absolute file path or --text" };
+      if (!text?.trim() && !textFile?.trim()) {
+        return { exitCode: 2, stderr: "nothing to send: --text <TEXT> or --text-file <PATH>" };
+      }
+      if (cliReplyTo !== undefined && !isPosInt(cliReplyTo)) {
+        return { exitCode: 2, stderr: `--reply-to must be a positive integer message ID, got: ${cliReplyTo}` };
+      }
+      // Require absolute paths for --text-file and --file so server cwd never alters path resolution.
+      if (textFile && !isAbsolute(textFile)) {
+        return { exitCode: 2, stderr: `--text-file must be an absolute path, got: ${textFile}` };
+      }
+      for (const fp of files) {
+        if (!isAbsolute(fp)) return { exitCode: 2, stderr: `--file must be an absolute path, got: ${fp}` };
+      }
+      // Non-coordinator, non-terminal threads may only pass --text-file inside their own project folder.
+      if (textFile && !terminal && !coordinator(ctx.threadId!)) {
+        const projDir = await callerProjectDir(bb.sdk, ctx.projectId);
+        if (!projDir || !isInsideDir(projDir, textFile)) {
+          return { exitCode: 1, stderr: "text_file_outside_project: --text-file должен находиться внутри папки текущего разговора/проекта (или передай текст через --text)" };
+        }
+      }
+      return { text, textFile, files, cliReplyTo };
+    };
+    /** What message N of this place is; a bridge that cannot tell confirms nothing. */
+    const messageAt = async (place: DeliveryTarget, message: number, givenBy?: string): Promise<PlaceMessage | null> => {
+      const { replyTo, ...to } = place;
+      const got = await within(() => bb.sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "placeMessage",
+        input: { place: bridgePlace(to), message, ...(givenBy && /^\d+$/.test(givenBy) && { givenBy: Number(givenBy) }) } as never, outputSchema: messageOut }), Date.now() + BRIDGE_WAIT_MS);
+      return got === LATE ? null : got;
+    };
+    const UNSEEN = "Мост не подтвердил это сообщение: в этом месте такого нет, его написал не бот и не тот, кто вправе остановить, или мост не ответил.";
+    /** Sends the result to the case's place, once per term; `final` — the last word of the case, after the results of its terms. */
+    const deliverCase = async (id: string, final = false): Promise<{ exitCode: number; stdout?: string; stderr?: string; place?: LostPlace; message?: number }> => {
+      const given = await wordsToSend();
+      if ("exitCode" in given) return given;
+      const { text, textFile, files, cliReplyTo } = given;
+      // Atomically acquire an in-flight lease and validate closed / delivered / uncertain guards under withLock.
+      const before = readCard(root, id);
+      const term = before.delivered && !f.has("--force") ? await termOf(bb.sdk, before, ctx.threadId) : undefined;
+      const acquired = acquireDeliveryLease(root, id, { force: f.has("--force"), final, byThread: ctx.threadId, term });
+      if (!acquired.ok) return { exitCode: 1, stderr: acquired.message };
+
+      const c = acquired.card;
+      const d = c.deliver!;
+      const targetText = formatDeliveryTarget(d);
+      try {
+        const sendArgs = ["telegram-projects", "send", ...addressOf(d)];
+        const replyTo = (cliReplyTo ?? d.replyTo)?.trim();
+        if (isPosInt(replyTo)) sendArgs.push("--reply-to", replyTo!);
+        if (textFile?.trim()) sendArgs.push("--text-file", textFile);
+        else if (text !== undefined) sendArgs.push("--text", text);
+        for (const fp of files) sendArgs.push("--file", fp);
+
+        const res = await sendBridge(sendArgs, ctx);
+        const parsed = answerOf(res);
+
+        // Case A: clean confirmed send.
+        if (res.exitCode === 0 && parsed?.sent === true) {
+          recordDelivery(root, c.id, {
+            at: new Date().toISOString(),
+            ...(typeof parsed.messageId === "number" ? { messageId: parsed.messageId } : {}),
+            target: targetText,
+            ...(ctx.threadId ? { byThread: ctx.threadId } : {}),
+          });
+          const msg = typeof parsed.messageId === "number" ? `, msg ${parsed.messageId}` : "";
+          const note = parsed.note ? ` ${parsed.note}` : "";
+          const lost = before.delivered?.uncertain && !f.has("--force") ? ` Прошлая отправка (${before.delivered.at}) так и не подтверждена: посмотри в чате, дошла ли она.` : "";
+          return { exitCode: 0, stdout: `Доставлено по делу ${c.id} (${targetText}${msg}).${note}${lost}`, message: parsed.messageId };
+        }
+
+        const reason = (res.stderr || parsed?.note || res.stdout || "bridge_send_failed").trim();
+
+        // Case B: partial/incomplete send where bridge already delivered part (sent:true with exitCode!=0).
+        if (parsed?.sent === true) {
+          recordDelivery(root, c.id, {
+            at: new Date().toISOString(),
+            ...(typeof parsed.messageId === "number" ? { messageId: parsed.messageId } : {}),
+            target: targetText,
+            ...(ctx.threadId ? { byThread: ctx.threadId } : {}),
+            uncertain: true,
+            note: reason,
+          });
+          return { exitCode: res.exitCode || 1, stderr: reason };
+        }
+
+        // Case C: uncertain outcome (send_outcome_unknown or execFile timeout) — block blind retries without --force.
+        if (res.timedOut || parsed?.place === "unknown" || /send_outcome_unknown/i.test(reason)) {
+          const uncertainReason = res.timedOut ? `send_timeout: ${reason || "превышено время ожидания моста — сообщение могло дойти"}` : reason;
+          recordDelivery(root, c.id, {
+            at: new Date().toISOString(),
+            target: targetText,
+            ...(ctx.threadId ? { byThread: ctx.threadId } : {}),
+            uncertain: true,
+            note: uncertainReason,
+          });
+          return { exitCode: res.exitCode || 1, stderr: uncertainReason };
+        }
+
+        // Case D: clean refusal/failure before send — do not mark delivered, keep card undelivered.
+        recordDeliveryFailure(root, c.id, reason);
+        // С181: a passing failure brings the agent back to it in an hour.
+        if (parsed?.place === "temporary") editLedger(root, l => { l.checks[c.id] = { back: Date.now() + 3_600_000, why: "undelivered", told: [], ...(text && { text: text.slice(0, 3500) }) }; });
+        return { exitCode: res.exitCode || 1, stderr: reason, place: parsed?.place };
+      } finally {
+        releaseDeliveryLease(root, c.id, acquired.lease.nonce);
+      }
+    };
+    /**
+     * С181: a case is closed when its giver has been told: the result goes out now (`--text`), or the bridge confirms the
+     * number of the one sent before, or of the message by which a person stopped it. A place lost for good does not hold the
+     * case open: the owner is told that there is nowhere to send, the text stays in the card.
+     */
+    const lastWord = async (c: Card): Promise<{ refusal?: string; result?: string; line?: string; said?: Rec["result"] extends infer R ? Partial<NonNullable<R>> : never }> => {
+      if (terminal || c.state === "closed" || !c.deliver) return {};
+      const repeats = Object.values(readLedger(root).recs).some(r => r.case === c.id && !r.status && !settled(r) && !r.result);
+      const number = f.one("--message"), giving = f.one("--text") !== undefined || f.one("--text-file") !== undefined;
+      if (number !== undefined && giving) return { refusal: "Одно из двух: --text (итог уйдёт сейчас) или --message (номер уже отправленного)." };
+      if (number !== undefined) {
+        if (!isPosInt(number)) return { refusal: "--message — номер сообщения" };
+        const n = Number(number), there = await messageAt(c.deliver, n, c.byId ?? undefined), since = new Date(c.opened).getTime();
+        if (there?.from === "bot" && !(there.at && there.at < since)) return { said: { message: n }, line: `Итог — сообщение ${n}.` };
+        if (there?.from === "person" && there.mayStop && !(there.at && there.at < since)) return { result: `остановлено сообщением ${n}`, said: { message: n } };
+        // The giver or the owner may stop it from another chat, where this command runs.
+        const here = chatCtx.defaultDeliver && formatDeliveryTarget(chatCtx.defaultDeliver) !== formatDeliveryTarget({ ...c.deliver, replyTo: undefined })
+          ? await messageAt(chatCtx.defaultDeliver, n, c.byId ?? undefined) : null;
+        if (here?.from === "person" && here.mayStop && !(here.at && here.at < since)) return { result: `остановлено сообщением ${n} (${KIND_WORDS[chatCtx.kind ?? "other"]})`, said: { message: n } };
+        return { refusal: `${UNSEEN} Дело открыто. Итог ещё не отправлен — отправь его здесь же: case close ${c.id} --text "…"` };
+      }
+      // Sent already, and no schedule goes on: the last result was the last word.
+      const term = c.delivered && !c.delivered.uncertain ? await termOf(bb.sdk, c, ctx.threadId) : null;
+      const fresh = term && !(term.last != null && term.last > new Date(c.delivered!.started ?? c.delivered!.at).getTime());
+      if (fresh && !repeats) return { line: giving ? "Итог уже отправлен раньше, второй раз не отправлен." : "", said: { message: c.delivered!.messageId } };
+      if (!giving) return { refusal: `Итог по делу ${c.id} тому, кто поручил, ещё не отправлен — дело открыто. Отправь и закрой одной командой: case close ${c.id} --text "<что поручали, что вышло${repeats ? " за всё время, почему закончилось" : ""}, что дальше>". `
+        + `Итог уже ушёл или человек сам остановил — case close ${c.id} --message <номер того сообщения>.` };
+      const sent = await deliverCase(c.id, true);
+      if (!sent.exitCode) return { line: "Итог отправлен.", said: { message: sent.message } };
+      if (sent.place === "gone" || sent.place === "blocked") {
+        const text = f.one("--text") ?? `текст в файле ${f.one("--text-file")}`;
+        await toOwner?.(lostWords(`Дело «${c.title}» закончено`, "итог готов", sent.place));
+        return { result: `отправить некуда (${sent.place === "gone" ? "чата нет" : "нет права писать"}), владельцу сказано. Текст итога: ${text}`, said: { lost: sent.place }, line: "Отправить итог некуда, владельцу об этом сказано; текст остался в карточке." };
+      }
+      return { refusal: `Итог не ушёл: ${sent.stderr} Дело открыто.${sent.place === "temporary" ? " Сбой временный: через час напомню, закрой тогда той же командой." : ""}` };
     };
     switch (sub) {
       case "open": {
@@ -601,110 +766,65 @@ export async function runCase(
         const id = f.pos[0];
         if (!id) return { exitCode: 2, stderr: `Usage: ${CASE_USAGE}` };
         mine(id);
-        const text = f.one("--text");
-        const textFile = f.one("--text-file");
-        const files = f.many("--file").filter(Boolean);
-        const cliReplyTo = f.one("--reply-to");
-        if (text !== undefined && textFile !== undefined) {
-          return { exitCode: 2, stderr: "cannot combine --text and --text-file; pass one of them" };
+        const { exitCode, stdout, stderr } = await deliverCase(id);
+        return exitCode ? { exitCode, stderr } : { exitCode, stdout };
+      }
+      case "result": {
+        const ids = f.pos, now = Date.now();
+        if (!ids.length) return { exitCode: 2, stderr: `Usage: ${CASE_USAGE}` };
+        const wide = all || coordinator(ctx.threadId ?? "");
+        const recs: Rec[] = [];
+        for (const id of ids) {
+          const r = readLedger(root).recs[id];
+          if (!r || !wide && r.chat !== chat && r.thread !== ctx.threadId) return { exitCode: 1, stderr: `В этом чате нет поручения ${id}: посмотри case list --here --ended.` };
+          if (!r.ended) return { exitCode: 1, stderr: `${id} ещё работает: итог отправляется, когда поручение закончилось.` };
+          if (r.result || r.ended.quiet) return { exitCode: 1, stderr: `По ${id} больше ничего не нужно: ${r.result?.message ? `итог уже отправлен, сообщение ${r.result.message}` : "итог уже учтён"}. Второй раз не отправляй.` };
+          if (r.sending && now - r.sending < 120_000) return { exitCode: 1, stderr: `Итог по ${id} уже отправляется, дождись.` };
+          recs.push(r);
         }
-        if (textFile === "-") return { exitCode: 2, stderr: "--text-file cannot be stdin (-); pass an absolute file path or --text" };
-        if (!text?.trim() && !textFile?.trim()) {
-          return { exitCode: 2, stderr: "deliver requires --text <TEXT> or --text-file <PATH>" };
-        }
-        if (cliReplyTo !== undefined && !isPosInt(cliReplyTo)) {
-          return { exitCode: 2, stderr: `--reply-to must be a positive integer message ID, got: ${cliReplyTo}` };
-        }
-        // Require absolute paths for --text-file and --file so server cwd never alters path resolution.
-        if (textFile && !isAbsolute(textFile)) {
-          return { exitCode: 2, stderr: `--text-file must be an absolute path, got: ${textFile}` };
-        }
-        for (const fp of files) {
-          if (!isAbsolute(fp)) return { exitCode: 2, stderr: `--file must be an absolute path, got: ${fp}` };
-        }
-        // Non-coordinator, non-terminal threads may only pass --text-file inside their own project folder.
-        if (textFile && !terminal && !coordinator(ctx.threadId!)) {
-          const projDir = await callerProjectDir(bb.sdk, ctx.projectId);
-          if (!projDir || !isInsideDir(projDir, textFile)) {
-            return { exitCode: 1, stderr: "text_file_outside_project: --text-file должен находиться внутри папки текущего разговора/проекта (или передай текст через --text)" };
+        const place = recs[0]!.place;
+        if (!place) return { exitCode: 1, stderr: "Поручение дали не в Telegram: просто ответь в этом разговоре." };
+        if (recs.some(r => formatDeliveryTarget({ ...r.place, replyTo: undefined }) !== formatDeliveryTarget({ ...place, replyTo: undefined }))) return { exitCode: 1, stderr: "У этих поручений разные места: отправь итог каждому отдельно." };
+        const next = f.one("--next")?.trim(), write = (change: (r: Rec) => void) => editLedger(root, l => { for (const id of ids) if (l.recs[id]) change(l.recs[id]); });
+        const finish = (result: NonNullable<Rec["result"]>, target: string) => {
+          write(r => { r.result = result; delete r.sending; delete r.unsure; delete r.sent; if (next) r.next = next.slice(0, 200); });
+          for (const r of recs) {
+            const c = r.case ? cardOfRow(root, { id: r.case }) : null;
+            if (!c || c.state === "closed") continue;
+            if (result.message) recordDelivery(root, c.id, { at: new Date(now).toISOString(), messageId: result.message, target, ...(ctx.threadId ? { byThread: ctx.threadId } : {}) });
+            setCase(root, c.id, { scheduleRemove: [r.id], quiet: true, note: `поручение ${r.id} ${endWords(r, now, "Europe/Moscow")}${next ? `; теперь: ${next}` : ""}` });
           }
+          const open = recs.flatMap(r => r.case && cardOfRow(root, { id: r.case })?.state !== "closed" ? [r.case] : []);
+          return open.length ? ` Дело ${[...new Set(open)].join(", ")} открыто: закончено всё — case close, продолжается — запиши следующий шаг.` : "";
+        };
+        const number = f.one("--message");
+        if (number !== undefined) {
+          const n = Number(number), m = isPosInt(number) ? await messageAt(place, n, recs[0]!.by ? String(recs[0]!.by) : undefined) : null;
+          if (!m || m.from === "unknown" || m.from === "person" && !m.mayStop || m.at && m.at < Math.min(...recs.map(r => r.ended!.at)) - 86_400_000) return { exitCode: 1, stderr: `${UNSEEN} Отправь итог: --text "…"` };
+          return { exitCode: 0, stdout: `Записано: итог — сообщение ${n}.${finish({ at: now, message: n }, formatDeliveryTarget(place))}` };
         }
-
-        // Atomically acquire an in-flight lease and validate closed / delivered / uncertain guards under withLock.
-        const before = readCard(root, id);
-        const term = before.delivered && !f.has("--force") ? await termOf(bb.sdk, before, ctx.threadId) : undefined;
-        const acquired = acquireDeliveryLease(root, id, { force: f.has("--force"), byThread: ctx.threadId, term });
-        if (!acquired.ok) return { exitCode: 1, stderr: acquired.message };
-
-        const c = acquired.card;
-        const d = c.deliver!;
-        const targetText = formatDeliveryTarget(d);
-        try {
-          const sendArgs = ["telegram-projects", "send"];
-          if (d.person) {
-            sendArgs.push("--person", d.person);
-          } else {
-            if (d.chat) sendArgs.push("--chat", d.chat);
-            if (d.topic) sendArgs.push("--topic", d.topic);
-          }
-          const replyTo = (cliReplyTo ?? d.replyTo)?.trim();
-          if (isPosInt(replyTo)) sendArgs.push("--reply-to", replyTo!);
-          if (textFile?.trim()) sendArgs.push("--text-file", textFile);
-          else if (text !== undefined) sendArgs.push("--text", text);
-          for (const fp of files) sendArgs.push("--file", fp);
-
-          const res = await sendBridge(sendArgs, ctx);
-          let parsed: { sent?: boolean; messageId?: number; note?: string } | null = null;
-          try { parsed = res.stdout.trim() ? JSON.parse(res.stdout.trim()) : null; } catch { parsed = null; }
-
-          // Case A: clean confirmed send.
-          if (res.exitCode === 0 && parsed?.sent === true) {
-            recordDelivery(root, c.id, {
-              at: new Date().toISOString(),
-              ...(typeof parsed.messageId === "number" ? { messageId: parsed.messageId } : {}),
-              target: targetText,
-              ...(ctx.threadId ? { byThread: ctx.threadId } : {}),
-            });
-            const msg = typeof parsed.messageId === "number" ? `, msg ${parsed.messageId}` : "";
-            const note = parsed.note ? ` ${parsed.note}` : "";
-            const lost = before.delivered?.uncertain && !f.has("--force") ? ` Прошлая отправка (${before.delivered.at}) так и не подтверждена: посмотри в чате, дошла ли она.` : "";
-            return { exitCode: 0, stdout: `Доставлено по делу ${c.id} (${targetText}${msg}).${note}${lost}` };
-          }
-
-          const reason = (res.stderr || parsed?.note || res.stdout || "bridge_send_failed").trim();
-
-          // Case B: partial/incomplete send where bridge already delivered part (sent:true with exitCode!=0).
-          if (parsed?.sent === true) {
-            recordDelivery(root, c.id, {
-              at: new Date().toISOString(),
-              ...(typeof parsed.messageId === "number" ? { messageId: parsed.messageId } : {}),
-              target: targetText,
-              ...(ctx.threadId ? { byThread: ctx.threadId } : {}),
-              uncertain: true,
-              note: reason,
-            });
-            return { exitCode: res.exitCode || 1, stderr: reason };
-          }
-
-          // Case C: uncertain outcome (send_outcome_unknown or execFile timeout) — block blind retries without --force.
-          if (res.timedOut || /send_outcome_unknown/i.test(reason)) {
-            const uncertainReason = res.timedOut ? `send_timeout: ${reason || "превышено время ожидания моста — сообщение могло дойти"}` : reason;
-            recordDelivery(root, c.id, {
-              at: new Date().toISOString(),
-              target: targetText,
-              ...(ctx.threadId ? { byThread: ctx.threadId } : {}),
-              uncertain: true,
-              note: uncertainReason,
-            });
-            return { exitCode: res.exitCode || 1, stderr: uncertainReason };
-          }
-
-          // Case D: clean refusal/failure before send — do not mark delivered, keep card undelivered.
-          recordDeliveryFailure(root, c.id, reason);
-          return { exitCode: res.exitCode || 1, stderr: reason };
-        } finally {
-          releaseDeliveryLease(root, c.id, acquired.lease.nonce);
+        if (recs.some(r => r.unsure) && !f.has("--force")) return { exitCode: 1, stderr: "Прошлая отправка не подтверждена. Посмотри историю чата: дошло — --message <номер>, точно не дошло — повтори с --force." };
+        const given = await wordsToSend();
+        if ("exitCode" in given) return given;
+        if (!f.one("--text") && f.has("--ask")) return { exitCode: 2, stderr: "--ask goes with --text" };
+        const ask = f.has("--ask") ? ["--ask", ...["--yes", "--no", "--request", "--asked-by"].flatMap(k => f.one(k) !== undefined ? [k, f.one(k)!] : []),
+          ...(place.person === "owner" && !f.one("--request") && !f.one("--asked-by") ? ["--asked-by", `поручение «${recs[0]!.name}»`] : [])] : [];
+        write(r => { r.sending = now; });
+        const res = await sendBridge(["telegram-projects", "send", ...addressOf(place), ...(isPosInt(given.cliReplyTo) ? ["--reply-to", given.cliReplyTo!] : []),
+          ...(given.textFile ? ["--text-file", given.textFile] : ["--text", given.text!]), ...given.files.flatMap(x => ["--file", x]), ...ask], ctx);
+        const said = answerOf(res), reason = (res.stderr || said?.note || res.stdout || "bridge_send_failed").trim();
+        if (said?.sent && typeof said.messageId === "number" && !res.exitCode) return { exitCode: 0, stdout: `Итог отправлен (${formatDeliveryTarget(place)}, msg ${said.messageId}).${said.note ? ` ${said.note}` : ""}${finish({ at: now, message: said.messageId }, formatDeliveryTarget(place))}` };
+        if (said?.sent || res.timedOut || said?.place === "unknown" || /send_outcome_unknown/i.test(reason)) {
+          write(r => { r.unsure = now; delete r.sending; });
+          return { exitCode: res.exitCode || 1, stderr: `${reason}. Могло дойти: посмотри историю чата и запиши --message <номер>; второй раз вслепую не отправляй.` };
         }
+        write(r => { delete r.sending; });
+        if (said?.place === "gone" || said?.place === "blocked") {
+          for (const r of recs) await toOwner?.(lostWords(`Поручение «${r.name}» ${endWords(r, now, "Europe/Moscow")}`, "итог готов", said.place));
+          write(r => { r.text = (given.text ?? "").slice(0, 3500); });
+          return { exitCode: 0, stdout: `Отправить итог некуда, владельцу об этом сказано; текст сохранён. Другое место сам не выбирай.${finish({ at: now, lost: said.place }, "")}` };
+        }
+        return { exitCode: res.exitCode || 1, stderr: `${reason}. Итог не ушёл; напомню через час.` };
       }
       case "close": {
         const id = f.pos[0]; const asked = mine(id);
@@ -716,7 +836,10 @@ export async function runCase(
         const by = terminal ? "из терминала сервера" : closerWords(asked, closer);
         // Not a refusal: the result line is the agent's words. Only a reminder of the mark the case has, as seen here.
         const done = (await receivedHere())(id);
-        const closed = closeCase(root, id, f.one("--result") ?? "", by);
+        const last = await lastWord(asked);
+        if (last.refusal) return { exitCode: 1, stderr: last.refusal };
+        const closed = closeCase(root, id, [f.one("--result"), last.result].filter(Boolean).join(". "), by);
+        if (last.said) editLedger(root, l => { for (const r of Object.values(l.recs)) if (r.case === id && !settled(r) && !r.result) r.result = { at: Date.now(), ...last.said }; delete l.checks[id]; });
         if (res.outcome) traceOutcome(root, closed, res.outcome, chatCtx);
         const cleaned = await cleanUpCase(bb.sdk, closed, ctx.threadId, async threadId => {
           const c = await chatContextOf(bb.sdk, threadId);
@@ -724,7 +847,7 @@ export async function runCase(
         }, new Set(readIndex(root).flatMap(r => { try { return [readCard(root, r.id).thread]; } catch { return []; } }).filter(Boolean)),
           other => cardOfRow(root, { id: other }), schedule => openHolder(root, schedule, id));
         const card = recordCleanup(root, id, cleaned, by);
-        const lines = [`${card.id}: закрыто.`];
+        const lines = [`${card.id}: закрыто.${last.line ? ` ${last.line}` : ""}`];
         if (done) lines.push(`У дела есть отметка итога (${ORIGIN_WORDS[done.from]}, `
           + `${done.at.slice(0, 16).replace("T", " ")} UTC): если в итоге закрытия написано «не получено» — исправь: case set ${card.id} --note …`);
         if (cleaned.schedules.length) lines.push(`Расписания дела сняты: ${cleaned.schedules.join(", ")}.`);
@@ -755,6 +878,7 @@ export async function runCase(
           ...(tracker ? { tracker } : {}), ...(ownerReads ? { bridge: BRIDGE_SILENT_OWNER } : {}) }, null, 1) };
       }
       case "list": {
+        if (f.has("--ended")) return { exitCode: 0, stdout: owned(endedLines(root, scope, Date.now(), await bridgeZone(bb.sdk, until) ?? "Europe/Moscow").join("\n") || "Поручений по расписанию здесь не было.") };
         const rows = listCases(root, scope, f.has("--closed"));
         return { exitCode: 0, stdout: owned(rows.map(row).join("\n") || "Открытых дел нет.") };
       }

@@ -28,7 +28,7 @@ async function setup({ conversations = null, callers = null, binding = { project
     agents: { configure() {}, registerTool() {}, contributeInstructions: p => { contributed = p; } },
     storage: { database: () => ({ exec() {}, prepare: () => ({ all: () => pluginDir ? [{ name: "main", file: join(pluginDir, "data.db") }] : [], get() {}, run() {} }) }), kv: { get: async () => undefined, set: async () => {} } },
     cli: { register: c => { command = c; } },
-    rpc: { register() {} },
+    rpc: { register() {} }, log: { info() {}, warn() {} },
     background: { schedule: (name, cron, fn) => { if (name === "guest-schedule-alerts") minute.push(fn); }, service() {} },
     experimental_aiServices: { register: () => ({ dispose() {} }) },
     sdk: {
@@ -44,6 +44,7 @@ async function setup({ conversations = null, callers = null, binding = { project
           if (pluginId === "telegram-projects" && state.bridge) return outputSchema.parse(await state.bridge(method));
           if (pluginId === "telegram-projects" && method === "status")
             return outputSchema.parse({ chatBindings: [{ topicId: 0, threadId: state.owner }], ...(callers && { channels: [] }) });
+          if (method === "placeMessage") return outputSchema.parse(typeof state.message === "function" ? state.message(input) : { from: "bot" });
           if (method === "turnPeople") { if (state.author instanceof Error) throw state.author;
             return outputSchema.parse(threads[input.threadId]?.parentThreadId ? { conversation: false, people: [], owner: false } : state.author); }
           if (method === "automations_delete") {
@@ -71,7 +72,8 @@ async function setup({ conversations = null, callers = null, binding = { project
     },
   });
   await new Promise(r => setTimeout(r, 20));
-  const run = async (threadId, ...argv) => command.run(["case", ...argv], { threadId, projectId: threadId.startsWith("moved") ? "group-proj" : "proj" });
+  // A case is closed with the number of the result already sent (С181): what that rule asks for has its own tests, assignment-ends.test.mjs.
+  const run = async (threadId, ...argv) => command.run(["case", ...argv, ...(argv[0] === "close" ? ["--message", "900"] : [])], { threadId, projectId: threadId.startsWith("moved") ? "group-proj" : "proj" });
   const terminal = async (...argv) => command.run(["case", ...argv], {});
   const tick = async () => { for (const fn of minute) await fn(); };
   return { root, run, terminal, state, threads, sent, tick, hint: threadId => contributed({ threadId, projectId: "proj" }) };
@@ -1002,7 +1004,7 @@ else { process.stderr.write("send_outcome_unknown"); process.exit(1); }
     assert.match((await deliver("сегодня")).stderr, /already_delivered/);
     // Twice a day: the second term of the same day is a new one; a working subthread delivers it as well.
     h.state.runs.auto_daily = [ran(term), ran(term - 8 * 3_600_000)]; backdate(new Date(term - 8 * 3_600_000 + 60_000).toISOString());
-    await h.run("group", "set", id, "--waiting-who", "Пётр", "--waiting-what", "ответ");
+    await h.run("group", "set", id, "--waiting-who", "Пётр", "--waiting-what", "ответ", "--waiting-back", "2099-01-01");
     assert.equal((await h.run("group-task", "deliver", id, "--text", "вечер")).exitCode, 0);
     assert.equal((await card()).state, "waiting", "delivering does not end the waiting");
     await h.run("group", "set", id, "--no-waiting"); h.state.runs = runs;

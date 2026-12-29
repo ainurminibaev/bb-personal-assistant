@@ -1,5 +1,18 @@
 # Changelog
 
+## Next
+
+Needs bridge 0.9.125, the bridge first. Run the installer so that the guard is renewed. The setting `assignmentEnds` turns the first item off.
+
+- An assignment on a schedule does not end in silence. At its end (`bind-schedule … --ends`) the platform pauses it, and the conversation it
+  was given in sends the result once: what was asked, what came of it, why it ended, what next. Several ends in one place make one message.
+- `case close` sends the result itself (`--text`) and closes when the bridge has confirmed it, or takes the number of a message already sent.
+- A wait in a case always has a date. When it comes and no schedule is left, the conversation is woken to look. The same for a request to a
+  colleague agent: after an hour, at night in the morning.
+- When a chat is gone, the owner is told that the result has nowhere to go; the text stays in the case.
+- `case list --here --ended` shows what goes on here and how the former assignments ended.
+- The acceptance names colleague agents the bridge does not know of.
+
 ## 0.4.69
 
 Needs bridge 0.9.121 and Tool Catalog 0.4.3, as 0.4.68 does. The owner's ID is handed over with bridge 0.9.123; an older bridge pairs as

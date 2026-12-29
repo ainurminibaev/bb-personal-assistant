@@ -479,14 +479,27 @@ def check_configured(plugin_list_text):
     return _row("configured", OK, "платформа настроена")
 
 
+RIGHTS_WAIT = 180   # the bridge asks Telegram about the groups one by one: a second and more for each
+
+
+def check_colleagues(values, description, name, employee, clone):
+    """С74: a colleague agent the bridge does not know for one is answered as a person: two agents may talk without end."""
+    known = re.findall(r"\d+", str(values.get("agentBots") or ""))
+    missing = [i for i in organization.agent_bot_ids(description, name, employee, clone) if i not in known]
+    if missing:
+        return _row("colleagues", FAIL, f"боты других агентов организации не записаны у моста: {len(missing)}; их сообщения он примет за сообщения людей",
+                    "выполнить установщик ещё раз: он дополнит список agentBots")
+    return _row("colleagues", OK, "боты других агентов организации записаны у моста" if known else "других агентов в описании организации нет")
+
+
 def bot_rights_answer(run=subprocess.run):
     """`bb telegram-projects check-rights --json` once: (answer, None) or (None, the failed row)."""
     env = {k: v for k, v in os.environ.items() if k != "BB_THREAD_ID"}
     try:
         res = run(["bb", "telegram-projects", "check-rights", "--json"],
-                  capture_output=True, text=True, timeout=60, env=env)
+                  capture_output=True, text=True, timeout=RIGHTS_WAIT, env=env)
     except subprocess.TimeoutExpired:
-        return None, _row("group_rights", FAIL, "проверка прав бота в группах не ответила за 60 с",
+        return None, _row("group_rights", FAIL, f"проверка прав бота в группах не ответила за {RIGHTS_WAIT} с",
                     "проверить связь с Telegram и повторить приёмку")
     except OSError as exc:
         return None, _row("group_rights", FAIL, f"не удалось запустить проверку прав бота в группах ({exc})",
@@ -643,7 +656,7 @@ def daily_cases_row(bb, project_id, status):
                     "проверить, что расписания BB работают: bb automation list")
 
 
-PAIR_BRIDGE = (0, 9, 121)   # the bridge this release goes with
+PAIR_BRIDGE = (0, 9, 125)   # the bridge this release goes with
 
 
 def check_bridge_pair(bb):
@@ -652,8 +665,8 @@ def check_bridge_pair(bb):
     refusal, needed = setup.bridge_refusal(PAIR_BRIDGE, bb), ".".join(map(str, PAIR_BRIDGE))
     if not refusal:
         return _row("bridge_pair", OK, f"мост {needed} или новее, работает")
-    return _row("bridge_pair", FAIL, f"платформе нужен работающий мост {needed} или новее ({refusal}): без него программы по расписанию не "
-                "открывают браузер, а дело из подтреда при сбое BB может записаться не за тем местом", f"поставить мост {needed}")
+    return _row("bridge_pair", FAIL, f"платформе нужен работающий мост {needed} или новее ({refusal}): без него "
+                "поручения по расписанию заканчиваются молча, а просьбы другим агентам остаются без проверки ответа", f"поставить мост {needed}")
 
 
 def check_limit_wait(bb):
@@ -769,6 +782,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_bridge_pair(bb),
         check_owner_chat(status, project.get("id")),
         *filter(None, [check_owner(status, description, employee)]),
+        check_colleagues(values, description, root.name, employee, clone) if clone else None,
         check_files(values, machine),
         check_access(description, status.get("owner"), approved),
         check_org_copy(clone, run),

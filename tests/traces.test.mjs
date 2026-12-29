@@ -51,7 +51,7 @@ async function setup({ organization = true, binding = { projectId: "proj", threa
     agents: { configure() {}, registerTool() {}, contributeInstructions: p => { contributed = p; } },
     storage: { kv: { get: async k => kv.get(k), set: async (k, v) => { kv.set(k, v); } }, database: () => ({ exec() {}, prepare: () => ({ all: () => pluginDir ? [{ name: "main", file: join(pluginDir, "data.db") }] : [], get() {}, run() {} }) }) },
     cli: { register: c => { command = c; } },
-    rpc: { register() {} },
+    rpc: { register() {} }, log: { info() {}, warn() {} },
     background: { schedule: (name, _cron, fn) => { jobs[name] = fn; }, service() {} },
     experimental_aiServices: { register: () => ({ dispose() {} }) },
     sdk: {
@@ -72,6 +72,7 @@ async function setup({ organization = true, binding = { projectId: "proj", threa
             return outputSchema.parse(data[input.chatId] ? { version: 1, data: data[input.chatId] } : null);
           }
           if (pluginId === "automations") return outputSchema.parse(automations && method === "automations_list" && input?.projectId === "proj" ? automations : [{ id: "auto_a", enabled: true }]);
+          if (pluginId === "telegram-projects" && method === "placeMessage") return outputSchema.parse({ from: "bot" });
           if (pluginId === "telegram-projects" && method === "turnPeople") return { conversation: true, people: [], owner: false };
           if (pluginId === "telegram-projects" && method === "conversationOf") return outputSchema.parse(conversations[input.threadId] ?? null);
           if (pluginId === "tool-catalog" && method === "registry" && catalog) return outputSchema.parse({ sources: catalog });
@@ -98,7 +99,7 @@ async function setup({ organization = true, binding = { projectId: "proj", threa
     },
   });
   await new Promise(r => setTimeout(r, 20));
-  const as = (word) => async (threadId, ...argv) => command.run([word, ...argv], { threadId, projectId: "proj" });
+  const as = (word) => async (threadId, ...argv) => command.run([word, ...argv, ...(argv[0] === "close" && !argv.includes("--text") ? ["--message", "900"] : [])], { threadId, projectId: "proj" });   // С181: the result has gone out
   return { root, jobs, kase: as("case"), trace: as("trace"), command, rules: () => contributed({ threadId: "owner", projectId: "proj" }) };
 }
 

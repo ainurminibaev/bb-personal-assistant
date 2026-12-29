@@ -31,6 +31,14 @@ class Checks(unittest.TestCase):
             (root / "AGENTS.md").unlink(), (root / "AGENTS.md").mkdir()
             self.assertEqual(a.check_role_values(root, clone)["state"], a.FAIL)
 
+    def test_colleagues(self):
+        """С74: the organization's other agents are written down at the bridge."""
+        org = {"bots": {"one": 9000000001, "two": 9000000002}}
+        with tempfile.TemporaryDirectory() as d:
+            def state(bots, org=org):
+                return a.check_colleagues({"agentBots": bots}, org, "one", {}, Path(d))["state"]
+            self.assertEqual([state(""), state("9000000003"), state("9000000003, 9000000002"), state(None, {})], [a.FAIL, a.FAIL, a.OK, a.OK])
+
     def test_limit_wait(self):
         """С158: an employee's BB keeps the repeats for as long as the limit is closed."""
         import setup
@@ -58,11 +66,11 @@ class Checks(unittest.TestCase):
             self.assertIn("поставить мост", a.check_limit_wait(bb)["action"])
         self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.10.0")[0])["state"], a.OK)
         # The bridge of the release before: long limits are waited for, but it is not the pair of this one.
-        before = world("6 hours", bridge="0.9.120")[0]
+        before = world("6 hours", bridge="0.9.124")[0]
         self.assertEqual(setup.limit_wait_refusal(before), "")
         self.assertEqual(a.check_bridge_pair(before)["state"], a.FAIL)
-        self.assertIn("0.9.121", a.check_bridge_pair(before)["action"])
-        self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.9.121")[0])["state"], a.OK)
+        self.assertIn("0.9.125", a.check_bridge_pair(before)["action"])
+        self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.9.125")[0])["state"], a.OK)
         # The bridge goes back: first BB's own wait.
         bb, calls = world("No limit", bridge="0.9.118")
         self.assertIn("limit-wait --off", a.check_limit_wait(bb)["action"])

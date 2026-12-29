@@ -15,13 +15,14 @@ import { asksOf, programConversation } from "./program-conversation";
 import { guestToolsWatch, listUnreadable } from "./guest-tools-alert";
 import { deliver, deliverScheduleAlerts } from "./schedule-alerts";
 import { ownRunsOf } from "./own-runs";
+import { assignmentEndsOf } from "./assignment-ends";
 import { limitReturnOf } from "./limit-return";
 import { ownerContact } from "./owner-contact";
 import { toolsReport, accountsReport, acceptanceRun } from "./tools-status";
 import { RULE_CHANGE_USAGE, ruleChange } from "./rule-change-command.ts";
 import { RULES_USAGE, runRules } from "./rules-command";
 import { codeToOwner } from "./code-to-owner";
-import { CASE_USAGE, runCase, runTrace, TRACE_USAGE } from "./case-command";
+import { BRIDGE_WAIT_MS, bridgeZone, CASE_USAGE, runCase, runTrace, TRACE_USAGE } from "./case-command";
 import { tracesStatus } from "./traces";
 import { openCasesHint } from "./cases";
 import { mergeStore, storeHome } from "./store-home";
@@ -91,6 +92,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     teamLead: { type: "boolean", label: "Lead the team's tasks to the result (team-lead skill): an employee that walks the team's tasks on a schedule", default: false },
     overdueWaits: { type: "boolean", label: "Work through waits whose date has passed: remind, raise or close; off — the check of cases only lists them", default: false },
     ownRuns: { type: "boolean", label: "Tell an agent when a program it put on a schedule fails (no model turn is spent on looking)", default: true },
+    assignmentEnds: { type: "boolean", label: "An assignment on a schedule does not end in silence: pause it at its end date and have the agent send the result; wake the agent when the date of a wait has come", default: true },
     limitReturn: { type: "boolean", label: "Carry on, one by one, the turns broken by the model's limit when it opens (needs «No limit» in Provider retry)", default: true },
   });
   let binding = await settings.get();
@@ -170,8 +172,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
     "Отложенную работу себе — сверку, проверку, продолжение к сроку — ставишь расписанием в этот же разговор (`bb automation create … --at` или `--in`), а не сообщением самому себе в очередь: у такого сообщения нет просившего, и в группе ход придёт без рабочих инструментов. Идёшь по расписанию — новое не создашь, перенеси его же двумя отдельными командами: `bb automation update <id> --project <p> --at <время со смещением>`, потом `bb automation resume <id> --project <p>`. Позже срока, заданного человеком, — только с его согласия (навык task-tracking). Разовое — только `--at`/`--in`, не cron с числом и месяцем: он повторится через год.",
     "Расписания и напоминания — только `bb automation`; Диск, Таблицы, Календарь, почта, GitHub — только через свои подключения (какие есть — `bb personal-assistant tools`). Встроенные приложения ChatGPT в Codex и коннекторы claude.ai работают под чужим аккаунтом, мимо сервера, Telegram и защиты разговора, — ими не пользуешься. Своего подключения нет или оно не отвечает — скажи об этом и попроси владельца подключить (С77), не обходи (С139).",
     "Человек с доступом просит поправить общие правила (`AGENTS.md`) или навык, а записать файл не даёт песочница — положи новый текст целиком в папку разговора и выполни `bb personal-assistant rule-change <файл правила> --from <этот файл>`: проверка, кто просит, и запись о правке те же. Отказ скажи человеку по делу (С152).",
-    "Создал расписание — тем же ходом назови место итога: `bb telegram-projects bind-schedule --automation <ID> --here` (или `--chat`/`--topic`/`--person`). Отказ — удали расписание и скажи человеку причину. В задании — что проверить, а не куда отправить. Как итог уходит — навык telegram-projects и `bb telegram-projects send --help`.",
-    "Поручение, которое ждёт (человека, файла, решения), имеет срок («итог завтра в 10:00») или передано другому, — сразу дело: `bb personal-assistant case open --title … --by … --place … [--message <id>] --next … [--promise …]` (адрес обещанного ответа сохраняется в карточке автоматически из текущего чата или явно `--deliver-chat`/`--deliver-topic`/`--deliver-person`, `--deliver-reply-to`), подтред по навыку ведения поручений, расписание шага с именем «<id дела>: <шаг>» и `case set <id> --schedule <номер>`. Готовый итог по делу доставляй через `bb personal-assistant case deliver <id> --text \"…\"` — команда сама отправит ответ по сохранённому адресу через штатный мост и запишет факт доставки в карточку (при отказе моста причина останется в деле — не обходи запрет моста; если `case deliver` отправил ответ в текущий чат, итог хода — `NO_REPLY`). Срок, названный участником с правом поручать, ставишь без отдельного разрешения владельца (С8, С65). Расписание дела одно — с повтором и сроком окончания, его ставит обычный ход. Ход из запуска по расписанию новое создать не может: переносит это расписание (`bb automation update <id> --at …`) или ставит паузу. Если у дела расписания нет — запиши в дело «следующая проверка не поставлена» и скажи одной строкой тому, кто поручил.",
+    "Создал расписание — тем же ходом назови место итога: `bb telegram-projects bind-schedule --automation <ID> --here` (или `--chat`/`--topic`/`--person`), повторяющемуся — и срок: `--ends <время со смещением>`. Отказ — удали расписание и скажи человеку причину. В задании — что проверить, а не куда отправить. Как итог уходит — навык telegram-projects и `bb telegram-projects send --help`.",
+    "Поручение, которое ждёт (человека, файла, решения), имеет срок («итог завтра в 10:00») или передано другому, — сразу дело: `bb personal-assistant case open --title … --by … --place … [--message <id>] --next … [--promise …]` (адрес обещанного ответа сохраняется в карточке автоматически из текущего чата или явно `--deliver-chat`/`--deliver-topic`/`--deliver-person`, `--deliver-reply-to`), подтред по навыку ведения поручений, расписание шага с именем «<id дела>: <шаг>» и `case set <id> --schedule <номер>`. Готовый итог по делу доставляй через `bb personal-assistant case deliver <id> --text \"…\"` — команда сама отправит ответ по сохранённому адресу через штатный мост и запишет факт доставки в карточку (при отказе моста причина останется в деле — не обходи запрет моста; если `case deliver` отправил ответ в текущий чат, итог хода — `NO_REPLY`). Срок, названный участником с правом поручать, ставишь без отдельного разрешения владельца (С8, С65). Расписание дела одно, его ставит обычный ход. Ход из запуска по расписанию новое создать не может: переносит это расписание (`bb automation update <id> --at …`) или ставит паузу. Ждёшь ответа — в деле всегда стоит дата, когда посмотришь (`--waiting-back`): согласия людей она не требует, и по ней платформа разбудит сама. Дело закрываешь вместе с итогом: `case close <id> --text \"…\"`; поручение и расписание не заканчиваются молча (С181).",
     "Человек сообщил рабочее (ответ, итог, срок, решение) не в разговоре своего дела, или дела нет, — `trace add --outcome \"<предмет: что решили>\" --with … --due …`: отметит дело, рабочие места увидят только этот итог — своими словами, без личного; просил не передавать — `--what` вместо него. Перед «нет / не сделано / не поступало», и по расписанию тоже, смотри следы (`case show`, `trace find`), историю и трекер; чего не видишь — так и скажи: «в личке не вижу».",
     "Кто в организации за что отвечает, кто ставит задачи, кто куратор и владелец — `bb personal-assistant team` (в гостевом разговоре — `--guest`); по нему решаешь, кого звать (С94).",
     "В гостевом разговоре (группа, тема, личка не владельца) подтред запускаешь только своим и в проекте этого разговора: `bb thread spawn --parent-self --project <проект этого разговора> --prompt …`, без машины и окружения; его итог вернётся сюда.",
@@ -400,7 +402,15 @@ export default async function personalAssistant(bb: BbPluginApi) {
     ownerThread: () => owner.current().threadId || undefined,
     toOwner: text => deliver(bb, text, "Программы по расписанию"),
   });
+  // С181: an assignment that ended, a date that has come and a colleague who did not answer come back to their conversation.
+  const ends = assignmentEndsOf(bb, {
+    root: () => casesRoot(),
+    zone: () => bridgeZone(bb.sdk, Date.now() + BRIDGE_WAIT_MS),
+    ownerThread: () => owner.current().threadId || undefined,
+    toOwner: text => deliver(bb, text, "Поручения"),
+  });
   bb.background.schedule("guest-schedule-alerts", "* * * * *", async () => {
+    if (binding.assignmentEnds !== false) void ends().catch(e => bb.log.warn(`assignment ends: ${String((e as Error)?.message ?? e).slice(0, 160)}`));
     void limits.tick().catch(e => bb.log.warn(`limit return: ${String((e as Error)?.message ?? e).slice(0, 160)}`));
     if (binding.ownRuns !== false) void failedRuns().catch(e => bb.log.warn(`own runs: ${String((e as Error)?.message ?? e).slice(0, 160)}`));
     void guestTools().catch(() => false);   // the rest of the minute does not wait for it
@@ -576,7 +586,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
         if (!own.projectId && !folders.size) await refreshFolders().catch(() => {});
         return runCase(bb, argv.slice(1), { ...ctx, projectId: project }, casesRoot(project),
           id => Boolean(own.threadId) && id === own.threadId, undefined, installationFor(ctx.projectId) ?? casesRoot(project), Boolean(binding.overdueWaits),
-          own.threadId || undefined);
+          own.threadId || undefined, text => deliver(bb, text, "Поручения"));
       }
       if (argv[0] === "code-to-owner") {
         // С85: never in a guest conversation — the guest guard does not let it through; here only the owner's bridge.

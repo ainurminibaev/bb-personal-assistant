@@ -1123,10 +1123,19 @@ class GuestGuard(unittest.TestCase):
         pause, update = "bb automation pause auto_mine", "bb automation update auto_mine --prompt fixture"
         self.assertEqual(ask(pause), (0, "", ["--stop"]))
         # С162: for resume and run the bridge is asked once more — whether this turn is about a failure of the schedule.
-        for command, asked in ((update, [""]), ("bb automation delete auto_mine", [""]), ("bb automation resume auto_mine", ["", "--event resume", "--moved"]),
+        for command, asked in ((update, [""]), ("bb automation delete auto_mine", ["--delete"]), ("bb automation resume auto_mine", ["", "--event resume", "--moved"]),
                                ("bb automation run auto_mine", ["", "--event run"])):
             with self.subTest(command=command):
                 self.assertEqual(ask(command), (2, "Ask the owner to change it.", asked))
+        # С181: a deletion is told to the bridge as such also after a leave to edit; one that does not know the word is asked as before.
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "$FIXTURE_CALLS"\n[ "$FIXTURE_STOP" = old ] && [ "$4" = --delete ] && { echo "Usage: check-schedule-edit" >&2; exit 2; }\nexit 0\n')
+        self.assertEqual(ask(update + " && bb automation delete auto_mine"), (0, "", ["", "--delete"]))
+        self.assertEqual(ask("bb automation delete auto_mine", stop="old"), (0, "", ["--delete", ""]))
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "$FIXTURE_CALLS"\n[ "$4" = --delete ] && { echo "Usage: check-schedule-edit" >&2; exit 2; }\n'
+                    '[ "$4" = --stop ] && [ "$FIXTURE_STOP" = yes ] && exit 0\necho "$FIXTURE_SAYS" >&2; exit 1\n')
+        self.assertEqual(ask("bb automation delete auto_mine"), (2, "Ask the owner to change it.", ["--delete", ""]), "the right asked for stays the same")
         # Leave to pause is not leave to edit, in either order within one command.
         self.assertEqual(ask(pause + " && " + update), (2, "Ask the owner to change it.", ["--stop", ""]))
         self.assertEqual(ask(update + " && " + pause), (2, "Ask the owner to change it.", [""]))
@@ -1307,7 +1316,7 @@ echo schedule_edit_requester_required >&2; exit 1
                         with patch.object(guard.subprocess, "run", return_value=SimpleNamespace(returncode=0 if allowed else 1, stderr="")) as verify:
                             self.assertEqual(guard.bound_schedule_problem([], [args], scope),
                                              None if allowed else guard.SCHEDULE_EDIT_REASON)
-                        self.assertEqual(verify.call_args.args[0][-2:], ["check-schedule-edit", "auto_owner"])
+                        self.assertEqual(verify.call_args.args[0][2:], ["check-schedule-edit", "auto_owner", *(["--delete"] if verb == "delete" else [])])
                         self.assertEqual(verify.call_args.kwargs["env"]["BB_THREAD_ID"], thread)
                         if allowed:
                             self.assertTrue(guard.guest_bb_allowed(args, scope))
