@@ -316,14 +316,28 @@ def positive_id(text):
     return int(text)
 
 
-def configure_owner(name, tid, status, run=subprocess.run):
+FIRST_TO_SEND = "Owner: WHOEVER SENDS THE PAIRING CODE FIRST becomes the owner of this bot"
+
+
+def configure_owner(name, tid, status, run=subprocess.run, first_by=None):
     """С180: the bridge is told who the owner is before it gives a pairing code: the code is good for this person only.
-    Never chosen here: «whoever sends the code first». A paired bot stays with its owner. Returns one line or None."""
+    «Whoever sends the code first» is never chosen here: only by the word of a person named in the command, and the
+    report says so. A paired bot stays with its owner. Returns one line or None."""
     paired = bool(status.get("owner"))
+    first_by = (first_by or "").strip()
+    if first_by and tid is not None:
+        raise SystemExit("The owner's Telegram ID is known: --owner-first-to-send-by is not needed. Leave one of the two.")
     if "ownerPairing" not in status:
         return None if paired else ("Owner: this bridge gives the bot to whoever sends the pairing code first — update the bridge "
                                     "to 0.9.123 or later before pairing.")
+    if tid is None and first_by and not paired:
+        done = run(["bb", "telegram-projects", "expect-owner", "--first-to-send"], text=True, capture_output=True)
+        if done.returncode == 0:
+            return f"{FIRST_TO_SEND}: chosen explicitly, by the word of {first_by}."
+        return f"Owner: not set ({(done.stderr or done.stdout or '').strip()[-160:]})."
     if tid is None:
+        if not paired and (status.get("ownerExpected") or {}).get("mode") == "first":
+            return f"{FIRST_TO_SEND}: this was chosen earlier. With the owner's Telegram ID the code is good for the owner only."
         if paired or status.get("ownerExpected"):
             return None
         return ("Owner: the Telegram ID is not known, the bridge gives no pairing code until it is. An employee: the passport's "
@@ -347,7 +361,8 @@ def owner_of(args, description, employee, status):
     if description:
         return organization.owner_person(description, employee)
     tid = args.owner_telegram_id
-    if tid is None and not status.get("owner") and not status.get("ownerExpected") and "ownerPairing" in status and not args.yes and sys.stdin.isatty():
+    if tid is None and not status.get("owner") and not status.get("ownerExpected") and "ownerPairing" in status and not args.yes \
+            and not args.owner_first_to_send_by and sys.stdin.isatty():
         said = input("Telegram ID of the owner (a number; Enter — later): ").strip()
         tid = int(said) if said.isdigit() and int(said) > 0 else None
     return args.owner_name, tid
@@ -1004,6 +1019,8 @@ def _main():
                         help="Git URL of the employee's repository: the workspace becomes its git copy (role, team rules, connections)")
     parser.add_argument("--owner-telegram-id", type=positive_id, help="An assistant without an organization: the owner's Telegram ID; "
                         "the bot's pairing code is good for this person only")
+    parser.add_argument("--owner-first-to-send-by", metavar="PERSON", help="The ID is not known and PERSON has said in so many words that whoever "
+                        "sends the pairing code first becomes the owner. An agent never chooses this itself")
     parser.add_argument("--owner-name", help="The owner's name shown next to that ID")
     parser.add_argument("--organization",
                         help="Git URL of the organization repository: the workspace becomes its copy with shared/ "
@@ -1302,7 +1319,8 @@ def _main():
     status = bb("plugin", "rpc", "call", "telegram-projects", "status")
     preferences = bb("plugin", "rpc", "call", "telegram-projects", "preferences")
     print(f"Workspace registered as BB project {project['id']}.")
-    line = configure_owner(*owner_of(args, description if clone is not None else None, employee if clone is not None else None, status), status)
+    line = configure_owner(*owner_of(args, description if clone is not None else None, employee if clone is not None else None, status), status,
+                           first_by=args.owner_first_to_send_by)
     if line:
         print(line, flush=True)
     print(configure_owner_chat(project["id"], status), flush=True)

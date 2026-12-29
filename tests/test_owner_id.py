@@ -28,13 +28,13 @@ class WhoIsTheOwner(unittest.TestCase):
 
 
 class TheBridgeIsTold(unittest.TestCase):
-    def told(self, status, code=0, name="Анна", tid=1001):
+    def told(self, status, code=0, name="Анна", tid=1001, first_by=None):
         calls = []
 
         def run(command, **_):
             calls.append(command)
             return SimpleNamespace(returncode=code, stdout=json.dumps({"state": "set"}), stderr="")
-        return setup.configure_owner(name, tid, status, run), calls
+        return setup.configure_owner(name, tid, status, run, first_by), calls
 
     def test_the_id_goes_to_the_bridge(self):
         line, calls = self.told(FRESH)
@@ -51,7 +51,22 @@ class TheBridgeIsTold(unittest.TestCase):
         for code, word in ((1, "expect-owner --id 1001"), (3, "another person"), (4, "profile"), (2, "not set")):
             line, calls = self.told(PAIRED, code)
             self.assertIn(word, line); self.assertEqual(len(calls), 1)
-        self.assertNotIn("--first-to-send", Path(setup.__file__).read_text(encoding="utf-8"))
+
+    def test_the_first_to_send_is_only_a_persons_word_and_the_report_says_so(self):
+        for status in (FRESH, PAIRED, {"owner": None}, {**FRESH, "ownerExpected": {"mode": "first"}, "ownerPairing": "ready"}):
+            for tid in (None, 1001):
+                for code in range(5):
+                    for word in (None, "", "  "):
+                        calls = self.told(status, code, tid=tid, first_by=word)[1]
+                        self.assertFalse([c for c in calls if "--first-to-send" in c], (status, tid, code, word))
+        line, calls = self.told(FRESH, tid=None, first_by="Борис")
+        self.assertEqual(calls, [["bb", "telegram-projects", "expect-owner", "--first-to-send"]])
+        self.assertIn("WHOEVER SENDS", line); self.assertIn("by the word of Борис", line)
+        self.assertNotIn("WHOEVER SENDS", self.told(FRESH, 1, tid=None, first_by="Борис")[0], "a refused choice is not reported as made")
+        self.assertIn("WHOEVER SENDS", self.told({**FRESH, "ownerExpected": {"mode": "first"}, "ownerPairing": "ready"}, tid=None)[0], "an earlier choice is said too")
+        self.assertEqual(self.told(PAIRED, tid=None, first_by="Борис"), (None, []), "a paired bot stays with its owner")
+        with self.assertRaises(SystemExit):
+            self.told(FRESH, first_by="Борис")
 
     def test_an_older_bridge_is_left_as_it_is(self):
         line, calls = self.told({"owner": None})
@@ -59,7 +74,7 @@ class TheBridgeIsTold(unittest.TestCase):
         self.assertEqual(self.told({"owner": 1001}), (None, []))
 
     def test_an_assistant_takes_the_parameter_or_asks(self):
-        args = SimpleNamespace(owner_telegram_id=None, owner_name="Анна", yes=False)
+        args = SimpleNamespace(owner_telegram_id=None, owner_name="Анна", yes=False, owner_first_to_send_by=None)
         with patch.object(setup.sys, "stdin", SimpleNamespace(isatty=lambda: True)), patch("builtins.input", return_value="1001") as asked:
             self.assertEqual(setup.owner_of(args, None, None, FRESH), ("Анна", 1001))
             self.assertEqual(setup.owner_of(args, None, None, PAIRED), ("Анна", None))
