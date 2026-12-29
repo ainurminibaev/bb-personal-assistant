@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.69
+
+Needs bridge 0.9.121 and Tool Catalog 0.4.3, as 0.4.68 does. The owner's ID is handed over with bridge 0.9.123; an older bridge pairs as
+before. Run the installer so that the guard is renewed.
+
+- The owner's Telegram ID is said once, in the description of the organization or to the installer, and the bridge knows it before the
+  pairing code is given: a code from anyone else pairs nobody. A bot that is already paired stays with its owner.
+- The acceptance compares the bot's owner with the description.
+- Without an ID the first to send the code becomes the owner only when a named person says so. The installer's report says who did.
+- An account whose agent has two working copies keeps one guard entry; it covers both copies.
+
 ## 0.4.68
 
 Needs bridge 0.9.121 and Tool Catalog 0.4.3, as 0.4.67 does. No new settings; run the installer so that the guard is renewed.
