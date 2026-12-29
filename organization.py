@@ -252,6 +252,17 @@ def curator_ids(organization, config):
     return ids, missing
 
 
+def owner_person(organization, config):
+    """С180: the employee's owner — the passport's name, looked up in the same `people` list. Returns (name, Telegram ID);
+    None for what is not said. Several names are nobody: the bridge has one owner."""
+    names = (config or {}).get("owner") or []
+    names = [names] if isinstance(names, str) else list(names)
+    name = names[0] if len(names) == 1 and isinstance(names[0], str) else None
+    person = ((organization or {}).get("people") or {}).get(name) if name else None
+    tid = person.get("telegram") if isinstance(person, dict) else None
+    return name, tid if isinstance(tid, int) and not isinstance(tid, bool) and tid > 0 else None
+
+
 def agent_bot_ids(organization, employee_name=None, employee=None, clone=None):
     """Д8: Telegram bot IDs of other employees of the organization for the bridge's `agentBots` setting.
     Reads `organization.yml` (`bots: {<name>: <id>}` and/or `agent_bots: [<id>, ...]`) plus any checked-out

@@ -77,6 +77,11 @@ class OrganizationsSetup(unittest.TestCase):
     def test_the_setup_is_changed_by_the_owner_only(self):
         self.check([f"echo x >> ../../{name}" for name in SETUP] + ["sed -i s/1/2/ employee.yml", "rm -rf local", "git merge setup"], True, True)
 
+    def test_who_owns_the_bot_is_not_said_from_a_conversation_with_people(self):
+        command = "bb telegram-projects expect-owner --id 5 --name x"
+        self.check([command, "bb telegram-projects expect-owner --first-to-send"], True, True)
+        self.assertEqual(self.hook_result("s-owner", {"command": command}, cwd=self.role).returncode, 0)
+
     def test_a_patch_to_the_setup_is_the_same_change(self):
         self.check(["*** Begin Patch\n*** Update File: employee.yml\n@@\n-x: 1\n+x: 2\n*** End Patch"], True, True, "apply_patch")
 

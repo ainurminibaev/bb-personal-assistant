@@ -9,6 +9,7 @@ import pwd
 import urllib.request
 import uuid
 import re
+import shlex
 import shutil
 import sqlite3
 from pathlib import Path
@@ -307,6 +308,49 @@ def configure_time_zone(description, employee):
         return
     zone = (employee or {}).get("timezone") or (description or {}).get("timezone") or "Europe/Moscow"
     bb("plugin", "config", "telegram-projects", "set", "timeZone", zone)
+
+
+def positive_id(text):
+    if not re.fullmatch(r"[1-9]\d{0,18}", text):
+        raise argparse.ArgumentTypeError("a Telegram ID is a positive number")
+    return int(text)
+
+
+def configure_owner(name, tid, status, run=subprocess.run):
+    """С180: the bridge is told who the owner is before it gives a pairing code: the code is good for this person only.
+    Never chosen here: «whoever sends the code first». A paired bot stays with its owner. Returns one line or None."""
+    paired = bool(status.get("owner"))
+    if "ownerPairing" not in status:
+        return None if paired else ("Owner: this bridge gives the bot to whoever sends the pairing code first — update the bridge "
+                                    "to 0.9.123 or later before pairing.")
+    if tid is None:
+        if paired or status.get("ownerExpected"):
+            return None
+        return ("Owner: the Telegram ID is not known, the bridge gives no pairing code until it is. An employee: the passport's "
+                "`owner` and this name in organization.yml `people` with `telegram: <id>`; an assistant: --owner-telegram-id. Then run setup again.")
+    who = name or "the owner"
+    command = ["bb", "telegram-projects", "expect-owner", "--id", str(tid), "--name", who]
+    done = run(command, text=True, capture_output=True)
+    if done.returncode == 0:
+        return None if paired else f"Owner: the pairing code is good for {who} only."
+    if done.returncode == 1:
+        return f"Owner: not changed from here. In a terminal of the server: {shlex.join(command)}"
+    if done.returncode == 3:
+        return f"Owner: the bot is paired with another person, not {who}. Nothing is changed: the present owner or the server's administrator decides."
+    if done.returncode == 4:
+        return f"Owner: the employee's profile in the bridge names another person, not {who}. Nothing is changed: make the two agree."
+    return f"Owner: not set ({(done.stderr or done.stdout or '').strip()[-160:]})."
+
+
+def owner_of(args, description, employee, status):
+    """The owner's name and ID: from the organization, or for an assistant without one — the parameter or a question."""
+    if description:
+        return organization.owner_person(description, employee)
+    tid = args.owner_telegram_id
+    if tid is None and not status.get("owner") and not status.get("ownerExpected") and "ownerPairing" in status and not args.yes and sys.stdin.isatty():
+        said = input("Telegram ID of the owner (a number; Enter — later): ").strip()
+        tid = int(said) if said.isdigit() and int(said) > 0 else None
+    return args.owner_name, tid
 
 
 def configure_owner_chat(project_id, status, run=subprocess.run):
@@ -958,6 +1002,9 @@ def _main():
                         help="assistant: a personal assistant with the owner's files; employee: a digital employee of a team")
     parser.add_argument("--workspace-repo",
                         help="Git URL of the employee's repository: the workspace becomes its git copy (role, team rules, connections)")
+    parser.add_argument("--owner-telegram-id", type=positive_id, help="An assistant without an organization: the owner's Telegram ID; "
+                        "the bot's pairing code is good for this person only")
+    parser.add_argument("--owner-name", help="The owner's name shown next to that ID")
     parser.add_argument("--organization",
                         help="Git URL of the organization repository: the workspace becomes its copy with shared/ "
                              "and employees/<name> only; the BB project is employees/<name>")
@@ -1255,6 +1302,9 @@ def _main():
     status = bb("plugin", "rpc", "call", "telegram-projects", "status")
     preferences = bb("plugin", "rpc", "call", "telegram-projects", "preferences")
     print(f"Workspace registered as BB project {project['id']}.")
+    line = configure_owner(*owner_of(args, description if clone is not None else None, employee if clone is not None else None, status), status)
+    if line:
+        print(line, flush=True)
     print(configure_owner_chat(project["id"], status), flush=True)
     print(configure_daily_cases(project["id"]), flush=True)
     if clone is not None:

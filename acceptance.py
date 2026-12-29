@@ -224,6 +224,32 @@ def check_owner_chat(status, project_id):
     return _row("owner_chat", OK, "личка владельца привязана к проекту сотрудника")
 
 
+def check_owner(status, description, employee):
+    """С180: the bridge's owner is the person of the description. Names only: the numbers stay out of the common output."""
+    import organization
+    if "ownerPairing" not in status:
+        return None   # an older bridge does not tell
+    owner, expected = status.get("owner"), status.get("ownerExpected") or {}
+    people = (description or {}).get("people") or {}
+    name, tid = organization.owner_person(description, employee) if description else (expected.get("name"), expected.get("id"))
+    if tid is None:
+        if description or not owner:
+            return _row("owner", FAIL, "Telegram ID владельца не указан" + (f": {name}" if name else "") + " — "
+                        + ("сверить владельца бота не с чем" if owner else "мост не выдаёт код привязки"),
+                        "owner в паспорте и этот человек в people файла organization.yml" if description else "установщик с --owner-telegram-id")
+        return _row("owner", UNCHECKED, "владелец бота привязан, сверить не с чем: ID владельца не записан", "установщик с --owner-telegram-id")
+    who = name or "владелец из описания"
+    if not owner:
+        if expected.get("id") == tid and status.get("ownerPairing") == "ready":
+            return _row("owner", OK, f"код привязки действует только для: {who}")
+        return _row("owner", FAIL, f"мост ждёт не того владельца или ещё не знает его, а по описанию это {who}", "повторить установщик")
+    if owner == tid:
+        return _row("owner", OK, f"владелец бота — {who}, как в описании")
+    present = next((n for n, v in people.items() if isinstance(v, dict) and v.get("telegram") == owner), "человек не из описания")
+    return _row("owner", FAIL, f"владелец бота — {present}, а в описании — {who}",
+                "решает нынешний владелец или администратор сервера: исправить описание или сменить владельца у моста")
+
+
 def check_files(values, machine):
     if not values.get("telegramInboxRoot"):
         return _row("files", FAIL, "у моста нет папки входящих", "повторить установщик")
@@ -742,6 +768,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
     rows = [
         check_bridge_pair(bb),
         check_owner_chat(status, project.get("id")),
+        *filter(None, [check_owner(status, description, employee)]),
         check_files(values, machine),
         check_access(description, status.get("owner"), approved),
         check_org_copy(clone, run),
