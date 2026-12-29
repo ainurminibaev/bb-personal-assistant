@@ -5,7 +5,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import type { BbPluginApi } from "@bb/plugin-sdk";
 import { z } from "zod";
 import {
-  acquireDeliveryLease, cardOfRow, checkCases, closeCase, findCases, formatDeliveryTarget, listCases, lostCards, openHolder,
+  acquireDeliveryLease, cardOfRow, together, checkCases, closeCase, findCases, formatDeliveryTarget, listCases, lostCards, openHolder,
   normalizeDeliveryTarget, noteElsewhere, openCase, readCard, recordDelivery, recordDeliveryFailure,
   readIndex, recordCleanup, releaseDeliveryLease, setCase, workState,
   type Card, type DeliveryTarget, type IndexRow,
@@ -13,7 +13,7 @@ import {
 import { overdueReport, type WaitView } from "./case-waits";
 import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
-import { cleanUpCase, closerOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
+import { cleanUpCase, closerOf, writersOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
 import { programResults } from "./own-runs";
 import { editLedger, endedLines, endWords, lostWords, messageOut, readLedger, settled, type PlaceMessage, type Rec } from "./assignment-ends";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
@@ -658,7 +658,8 @@ export async function runCase(
         // Case D: clean refusal/failure before send — do not mark delivered, keep card undelivered.
         recordDeliveryFailure(root, c.id, reason);
         // С181: a passing failure brings the agent back to it in an hour.
-        if (parsed?.place === "temporary") editLedger(root, l => { l.checks[c.id] = { back: Date.now() + 3_600_000, why: "undelivered", told: [], ...(text && { text: text.slice(0, 3500) }) }; });
+        const people = parsed?.place === "temporary" ? together(readCard(root, c.id).hands, await writersOf(bb.sdk, ctx.threadId)) : undefined;
+        if (parsed?.place === "temporary") editLedger(root, l => { l.checks[c.id] = { back: Date.now() + 3_600_000, why: "undelivered", told: [], ...(people && { people }), ...(text && { text: text.slice(0, 3500) }) }; });
         return { exitCode: res.exitCode || 1, stderr: reason, place: parsed?.place };
       } finally {
         releaseDeliveryLease(root, c.id, acquired.lease.nonce);
@@ -738,7 +739,7 @@ export async function runCase(
         const now = author?.id || f.one("--by") || chatCtx.kind !== "group" || !ctx.threadId ? "unknown" : await closerOf(bb.sdk, ctx.threadId);
         const giver = typeof now === "object" && now.people.length === 1 ? String(now.people[0]) : undefined;
         const c = openCase(root, { title: f.one("--title") ?? "", chat, chatKind: chatCtx.kind, place: f.one("--place"),
-          by: f.one("--by") || author?.name || undefined, byId: author?.id || giver, message: f.one("--message"),
+          by: f.one("--by") || author?.name || undefined, byId: author?.id || giver, writers: await writersOf(bb.sdk, ctx.threadId), message: f.one("--message"),
           thread: f.one("--thread"), next: f.one("--next"), promise: f.one("--promise"), expect: f.one("--expect")?.trim() || undefined, schedule: f.one("--schedule"), space: f.one("--space"),
           deliver, refs: taskRefs([f.one("--title"), f.one("--text"), f.one("--next"), f.one("--promise")].filter(Boolean).join("\n"), taskFormat(installation)) });
         const dest = c.deliver ? ` Адрес ответа: ${formatDeliveryTarget(c.deliver)}.` : "";
@@ -755,6 +756,7 @@ export async function runCase(
         let unsaid = "";
         const c = setCase(root, id, { state: f.one("--state"), next: f.one("--next"), thread: f.one("--thread"), threadBy: worker.by, statusThread: f.one("--status-thread"),
           waitingWho: f.one("--waiting-who"), waitingWhat: f.one("--waiting-what"), waitingBack: f.one("--waiting-back"),
+          writers: ["--next", "--waiting-who", "--waiting-what", "--waiting-back"].some(k => f.one(k) !== undefined) ? await writersOf(bb.sdk, ctx.threadId) : undefined,
           noWaiting: f.has("--no-waiting"), reminded: f.one("--reminded"), raised: f.one("--raised"), later: f.one("--later"), act: overdueWaits,
           progress: overdueWaits && Boolean(ctx.threadId) && held.thread === ctx.threadId && await closerOf(bb.sdk, ctx.threadId!) === "subthread", promise: f.one("--promise"), expect: f.one("--expect")?.trim() || undefined, scheduleAdd: f.many("--schedule"),
           scheduleRemove: f.many("--unschedule"), space: f.one("--space"), person: f.one("--person"),
@@ -874,7 +876,7 @@ export async function runCase(
         const said = (await outcomeHere())(c);
         const received = said ? `Итог по делу есть: ${mayName(said)}` : done ? `Итог по делу есть: ${mayAnswer(done.from, done.at, (await place()).kind !== "owner")}` : undefined;
         const awaits = fresh(c, said) || done ? null : notSeenHere(c), unseen = said && awaits ? `итог в received старше этого ожидания: ${awaits}` : awaits;
-        return { exitCode: 0, stdout: JSON.stringify({ ...c, traces, ...(received ? { received } : {}), ...(unseen ? { notSeen: unseen } : {}),
+        return { exitCode: 0, stdout: JSON.stringify({ ...c, hands: undefined, ...(c.waiting && { waiting: { ...c.waiting, people: undefined } }), traces, ...(received ? { received } : {}), ...(unseen ? { notSeen: unseen } : {}),
           ...(tracker ? { tracker } : {}), ...(ownerReads ? { bridge: BRIDGE_SILENT_OWNER } : {}) }, null, 1) };
       }
       case "list": {

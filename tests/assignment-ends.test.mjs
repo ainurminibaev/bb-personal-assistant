@@ -171,8 +171,8 @@ test("a name written by others stands after the mark, in one line", async () => 
 });
 
 test("7: the one-off check has run, the move was refused: on the date from the case the agent looks by itself", async () => {
-  const w = world(), c = openCase(w.root, { title: "Ответ Веры", chat: GROUP, byId: "77", thread: "task", schedule: "auto_once" }, new Date(w.now));
-  setCase(w.root, c.id, { waitingWho: "Вера", waitingWhat: "ответ", waitingBack: "2026-12-02T12:00:00+03:00" }, new Date(w.now));
+  const w = world(), c = openCase(w.root, { title: "Ответ Веры", chat: GROUP, byId: "77", writers: [77], thread: "task", schedule: "auto_once" }, new Date(w.now));
+  setCase(w.root, c.id, { waitingWho: "Вера", waitingWhat: "ответ", waitingBack: "2026-12-02T12:00:00+03:00", writers: [77] }, new Date(w.now));
   w.list.push({ id: "auto_once", projectId: "p", enabled: false, nextRunAt: null, trigger: { triggerType: "once" } });
   await w.at(T(2, 11, 55)); assert.equal(w.said.length, 0);
   await w.at(T(2, 12, 5)); assert.equal(w.said.length, 1); assert.equal(w.said[0].thread, "task");
@@ -200,13 +200,13 @@ test("8: a colleague agent silent for an hour — the agent comes back by itself
   setCase(w.root, c.id, { noWaiting: true, note: "ответил" }); await w.at(T(3, 12)); assert.equal(w.said.length, 1); assert.equal(listCases(w.root, GROUP).length, 1);
 });
 test("8: a request on the owner's case wakes with the rights of who asked, also after the date is moved; another chat's case is not taken", async () => {
-  const w = world(), own = openCase(w.root, { title: "Дело владельца", chat: GROUP, byId: "1", thread: "task" }, new Date(w.now)), alien = openCase(w.root, { title: "Чужое", chat: "tg:-100999:0", byId: "1", thread: "alien" }, new Date(w.now));
+  const w = world(), own = openCase(w.root, { title: "Дело владельца", chat: GROUP, byId: "1", writers: [1], thread: "task" }, new Date(w.now)), alien = openCase(w.root, { title: "Чужое", chat: "tg:-100999:0", byId: "1", thread: "alien" }, new Date(w.now));
   w.now = T(1, 11); await w.tick(w.now); w.asks = [ask({ case: own.id, people: [77] }), ask({ message: 64, case: alien.id, colleague: "@drugoi_bot", by: 88 })];
   await w.at(T(1, 13, 5)); assert.equal(w.said.length, 2);
-  assert.match(w.said.find(s => s.text.includes(own.id)).text, new RegExp(`^\\[пора проверить ${own.id} · по просьбе 77\\] `));
+  assert.match(w.said.find(s => s.text.includes(own.id)).text, new RegExp(`^\\[пора проверить ${own.id} · по просьбе 1, 77\\] `));
   assert.ok(!w.said.some(s => s.text.includes(alien.id))); assert.equal(readCard(w.root, alien.id).waiting, null); assert.ok(w.said.some(s => / · по просьбе 88\] .*@drugoi_bot/.test(s.text)));
-  setCase(w.root, own.id, { waitingBack: "2026-12-02T12:00:00+03:00" }, new Date(w.now)); w.said = []; await w.at(T(2, 12, 5));
-  assert.match(w.said.find(s => s.text.includes(own.id)).text, / · по просьбе 77\] /);
+  setCase(w.root, own.id, { waitingBack: "2026-12-02T12:00:00+03:00", writers: [77] }, new Date(w.now)); w.said = []; await w.at(T(2, 12, 5));
+  assert.match(w.said.find(s => s.text.includes(own.id)).text, / · по просьбе 1, 77\] /);
 });
 test("8: a request nobody is known to have made gives the turn no rights", async () => {
   const w = world(), own = openCase(w.root, { title: "Дело", chat: GROUP, byId: "1", thread: "task" }, new Date(w.now)); w.now = T(1, 11); await w.tick(w.now);
@@ -220,13 +220,66 @@ test("8: asked in the evening — looked at in the morning; a case with its own 
   await w.at(T(2, 9, 5)); assert.equal(w.said.length, 1); assert.doesNotMatch(w.said[0].text, new RegExp(c.id));
 });
 
+// ----- whose rights a mark gives -----
+const turn = (...people) => ({ conversation: true, people, owner: false }), NOBODY = turn();
+const marked = async (w, id) => { w.said = []; w.leads = { thread: "group", provider: "codex", kind: "own" }; w.now = T(1, 11); await w.tick(w.now); await w.at(T(2, 12, 5)); return w.said.find(s => s.text.includes(id))?.text.split("]")[0] + "]"; };
+const BACK = ["--waiting-back", "2026-12-02T12:00:00+03:00"];
+async function waiting(opened, ...writes) {
+  const w = world(), c = commands(w); c.who = opened; const id = (await c.run("group", "open", "--title", "Дело", "--by", "Анна")).stdout.split("\n")[0];
+  for (const [who, ...argv] of writes) { c.who = who; const r = await c.run("group", "set", id, ...argv); assert.equal(r.exitCode, 0, r.stderr); }
+  const card = (await c.run("group", "show", id)).stdout; assert.doesNotMatch(card, /"hands"|"people": \[\s*\d/);
+  return (await marked(w, id)).replace(id, "c");
+}
+test("whose rights: a date brings the rights of everybody who wrote what it says, never of whoever gave the case", async () => {
+  const wait = ["--waiting-who", "Вера", "--waiting-what", "ответ", ...BACK];
+  assert.equal(await waiting(turn(101), [turn(101), ...wait]), "[пора проверить c · по просьбе 101]");
+  assert.equal(await waiting(turn(101), [turn(103), ...wait]), "[пора проверить c · по просьбе 101, 103]");
+  assert.equal(await waiting(turn(101), [turn(101), ...wait], [turn(103), "--waiting-what", "другое"]), "[пора проверить c · по просьбе 101, 103]");
+  assert.equal(await waiting(turn(101), [turn(101), ...wait], [turn(103), "--next", "другое"]), "[пора проверить c · по просьбе 101, 103]");
+  assert.equal(await waiting(turn(101), [turn(103), "--next", "другое"], [turn(101), ...wait]), "[пора проверить c · по просьбе 101, 103]");
+  assert.equal(await waiting(turn(103), [turn(101), ...wait]), "[пора проверить c · по просьбе 103, 101]", "the title is words too");
+  // A note is not among what the event says and gives nothing.
+  assert.equal(await waiting(turn(101), [turn(101), ...wait], [turn(103), "--note", "заметка"]), "[пора проверить c · по просьбе 101]");
+});
+test("whose rights: an unknown writer leaves the date without names, and a later known one does not bring them back", async () => {
+  const wait = ["--waiting-who", "Вера", "--waiting-what", "ответ", ...BACK], none = "[пора проверить c]";
+  for (const who of [null, NOBODY, { conversation: false, people: [], owner: false }, { ...NOBODY, asked: [] }, { ...turn(101), asked: null }, undefined]) {
+    assert.equal(await waiting(turn(101), [who, ...wait]), none); assert.equal(await waiting(who, [turn(101), ...wait]), none);
+    assert.equal(await waiting(turn(101), [turn(101), ...wait], [who, ...BACK], [turn(101), ...BACK]), none);
+  }
+  // The bridge says at whose request a schedule's or a date's own turn goes.
+  assert.equal(await waiting(turn(101), [turn(101), ...wait], [{ ...NOBODY, asked: [101] }, ...BACK]), "[пора проверить c · по просьбе 101]");
+  assert.equal(await waiting(turn(101), [{ ...turn(101), asked: [101, 103] }, ...wait]), "[пора проверить c · по просьбе 101, 103]");
+  assert.equal(await waiting(turn(101), [{ conversation: false, people: [], owner: false, asked: [101] }, ...wait]), "[пора проверить c · по просьбе 101]", "a subthread");
+});
+test("whose rights: a card from before has no names of its own", async () => {
+  const w = world(), c = openCase(w.root, { title: "Старое", chat: GROUP, byId: "101" }, new Date(w.now)); w.now = T(1, 11); await w.tick(w.now);
+  setCase(w.root, c.id, { waitingWho: "Вера", waitingBack: "2026-12-02T12:00:00+03:00", writers: [101] }, new Date(w.now));
+  assert.equal(await marked(w, c.id), `[пора проверить ${c.id}]`);
+});
+test("whose rights: a result that did not go out comes back with the rights of the turn it failed in", async () => {
+  for (const [who, mark] of [[turn(101), " · по просьбе 101"], [turn(103), " · по просьбе 101, 103"], [null, ""]]) {
+    const w = world(), id = openCase(w.root, { title: "Сводка", chat: GROUP, byId: "101", writers: [101], deliver: PLACE }).id, c = commands(w, { code: 1, send: { sent: false, place: "temporary" }, who });
+    await c.run("group", "deliver", id, "--text", "Итог"); assert.equal(readCard(w.root, id).state, "undelivered");
+    w.now = T(3, 12); editLedger(w.root, l => { l.checks[id].back = w.now - MIN; }); await w.tick(w.now);
+    assert.equal(w.said[0].text.split("]")[0], `[пора проверить ${id}${mark}`);
+  }
+});
+test("whose rights: an ended schedule is of whom the bridge names; a case it is tied to, by its name or its card, names nobody", async () => {
+  for (const tie of ["name", "card"]) {
+    const w = world(), c = openCase(w.root, { title: "Дело", chat: GROUP, byId: "101", writers: [101], ...(tie === "card" && { schedule: A }) }, new Date(w.now));
+    w.add(A, tie === "name" ? { name: `${c.id}: шаг` } : {}, null); await w.tick(w.now); await w.at(T(1, 12)); w.drop(A); await w.at(T(1, 13));
+    assert.equal(w.said.length, 1); assert.ok(w.said[0].text.startsWith(`[окончание поручения ${A}] `), w.said[0].text.slice(0, 80));
+  }
+});
+
 // ----- the commands -----
 /** `case …` of one conversation with a bridge whose `send` and archive are ours. */
 function commands(w, { send = { sent: true, messageId: 900 }, message = { from: "unknown" }, code = 0, who = { conversation: true, people: [], owner: false } } = {}) {
-  const c = { calls: [], asked: [], send, code, message };
+  const c = { calls: [], asked: [], send, code, message, who };
   const bb = { sdk: { projects: { list: async () => [{ id: "p" }] }, threads: { get: async ({ threadId }) => ({ id: threadId }), list: async () => [] }, plugins: { getSettings: async () => ({ values: {} }), callRpc: async ({ method, input, outputSchema }) => {
     const out = method === "conversationOf" ? { group: { kind: "group", chatId: -100555, topicId: 7 }, other: { kind: "group", chatId: -100999 }, anna: { kind: "person", chatId: 77 } }[input.threadId]
-      : method === "placeMessage" ? (c.asked.push(input), typeof c.message === "function" ? c.message(input) : c.message) : method === "turnPeople" ? who : method === "automations_list" ? w.list
+      : method === "placeMessage" ? (c.asked.push(input), typeof c.message === "function" ? c.message(input) : c.message) : method === "turnPeople" ? c.who : method === "automations_list" ? w.list
       : method === "automations_delete" ? (w.drop(input.automationId), { ok: true }) : method === "automations_runs" ? { runs: [] } : undefined;
     if (out === undefined) throw Object.assign(new Error("unknown_method"), { code: "unknown_method" });
     return outputSchema.parse(out);
@@ -265,7 +318,7 @@ test("case result --message: only what the bridge confirms", async () => {
   assert.deepEqual(c.asked.at(-1), { place: { chat: -100555, topic: 7 }, message: 12, givenBy: 77 });
 });
 
-const open = (w, more = {}) => openCase(w.root, { title: "Сводка", chat: GROUP, byId: "77", deliver: PLACE, ...more }).id;
+const open = (w, more = {}) => openCase(w.root, { title: "Сводка", chat: GROUP, byId: "77", writers: [77], deliver: PLACE, ...more }).id;
 test("5: a case is not closed without its result; with --text it goes out first, a refusal keeps the case open", async () => {
   const w = world(), id = open(w), c = commands(w), state = () => readCard(w.root, id).state;
   assert.match((await c.run("group", "close", id, "--result", "готово")).stderr, /ещё не отправлен — дело открыто/); assert.equal(state(), "open");
@@ -287,7 +340,7 @@ test("10: the chat is gone — the owner hears the name and the reason, the case
   const w = world(), c = commands(w, { code: 1, send: { sent: false, place: "gone" } }), id = open(w);
   assert.equal((await c.run("group", "close", id, "--text", "Тайна Анны")).exitCode, 0);
   assert.equal(readCard(w.root, id).state, "closed"); assert.match(readCard(w.root, id).result, /Тайна Анны/); assert.equal(w.owner.length, 1); assert.doesNotMatch(w.owner[0], /Тайна/);
-  const later = open(w, { title: "Позже", thread: "task" }); c.send = { sent: false, place: "temporary" };
+  const later = open(w, { title: "Позже", thread: "task" }); c.send = { sent: false, place: "temporary" }; c.who = { conversation: true, people: [77], owner: false };
   assert.match((await c.run("group", "close", later, "--text", "Итог")).stderr, /Дело открыто.*через час/); assert.equal(readCard(w.root, later).state, "undelivered");
   const check = readLedger(w.root).checks[later]; assert.equal(check.why, "undelivered");
   w.now = T(3, 12); editLedger(w.root, l => { l.checks[later].back = T(3, 12) - MIN; }); await w.tick(w.now);

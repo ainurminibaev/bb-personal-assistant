@@ -55,7 +55,8 @@ export interface Card {
   thread: string;          // the case's subthread
   threadBy?: "other" | null;   // recorded in a turn of someone who may not have the case closed: neither may that subthread
   next: string;            // the next step in words
-  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[] } | null;   // people — whose request to a colleague agent it is
+  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[] } | null;   // people — see hands
+  hands?: number[];        // С181: everybody in whose turns the title and the next step were written, by the bridge; absent — not all are known
   reminded?: { count: number; message: string; at: string } | null;   // reminders without an answer (case-waits.ts)
   raised?: { message: string; at: string; done?: boolean } | null;   // the question put to who gave the case: it waits for their decision
   schedules: string[];     // BB schedules of this case; on a closed card — those its clean-up has not removed yet
@@ -75,7 +76,7 @@ export interface Card {
 const JOURNAL_KEEP = 10;
 const ARCHIVE_DAYS = 90;
 const DELIVERY_LEASE_MS = 120_000;
-const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "chatKind", "place", "by", "byId", "message", "thread", "threadBy",
+const FIELDS: (keyof Card)[] = ["id", "title", "state", "opened", "since", "chat", "chatKind", "place", "by", "byId", "hands", "message", "thread", "threadBy",
   "next", "waiting", "reminded", "raised", "schedules", "handed", "statusThread", "promises", "places", "people", "deliver", "delivered", "delivering", "expect", "result"];
 
 const optStr = (v: unknown): string | undefined => {
@@ -239,7 +240,15 @@ function save(root: string, card: Card, now: Date) {
 
 export interface OpenArgs { title: string; chat: string; chatKind?: PlaceKind; place?: string; by?: string; byId?: string; message?: string; thread?: string;
   next?: string; promise?: string; expect?: string; schedule?: string; space?: string; deliver?: DeliveryTarget | null;
+  writers?: number[];   // in whose turn it is opened
   refs?: string[] }   // the tasks the title and the text of the assignment name (taskRefs): the case knows its task
+
+/**
+ * С181: a date in a card brings a turn, and the turn has the rights of whoever wrote it — the rights they all have in
+ * common. So every writer is added, nobody replaces another, and one unknown writer leaves the whole without names.
+ */
+export const together = (...by: (readonly number[] | undefined)[]): number[] | undefined =>
+  by.every(p => Array.isArray(p) && p.length > 0) ? [...new Set(by.flatMap(p => p!))] : undefined;
 
 export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
   if (!a.title?.trim()) throw new Error("--title is required");
@@ -249,7 +258,7 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
     const taken = listIds(root);   // the id of a lost card stays its own: the card may come back from a backup
     for (let n = 2; existsSync(join(casesDir(root), `${id}.md`)) || taken.includes(id); n++) id = `${base}-${n}`;
     const card: Card = { id, title: a.title.trim(), state: "open", opened: now.toISOString(), since: now.toISOString(),
-      chat: a.chat, ...(a.chatKind ? { chatKind: a.chatKind } : {}), place: a.place ?? "", by: a.by ?? "", ...(a.byId ? { byId: a.byId } : {}), message: a.message ?? "", thread: a.thread ?? "",
+      chat: a.chat, ...(a.chatKind ? { chatKind: a.chatKind } : {}), place: a.place ?? "", by: a.by ?? "", ...(a.byId ? { byId: a.byId } : {}), hands: together(a.writers), message: a.message ?? "", thread: a.thread ?? "",
       next: a.next ?? "", waiting: null, schedules: a.schedule ? [a.schedule] : [], promises: a.promise ? [a.promise] : [], ...(a.expect && { expect: a.expect }),
       places: [a.space ?? "", ...(a.refs ?? [])].map(p => p.trim()).filter((p, i, all) => Boolean(p)
         && all.findIndex(q => q.toLowerCase() === p.toLowerCase()) === i), people: a.by ? [a.by] : [], deliver: normalizeDeliveryTarget(a.deliver),
@@ -261,7 +270,7 @@ export function openCase(root: string, a: OpenArgs, now = new Date()): Card {
 }
 
 export interface SetArgs { state?: string; next?: string; thread?: string; threadBy?: "other"; waitingWho?: string; waitingWhat?: string;
-  statusThread?: string; waitingBack?: string; waitingFor?: number[]; noWaiting?: boolean; promise?: string; expect?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
+  statusThread?: string; waitingBack?: string; writers?: number[]; noWaiting?: boolean; promise?: string; expect?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
   space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string;
   reminded?: string; raised?: string; later?: string; act?: boolean;   // an overdue wait: case-waits.ts
   progress?: boolean;   // the caller is the working subthread of the case
@@ -286,7 +295,10 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
       if (a.state === "closed") throw new Error("close a case with `case close`: it also removes its schedules");
       c.state = a.state as CaseState;
     }
-    if (a.next !== undefined) c.next = a.next;
+    if (a.next !== undefined) {
+      c.next = a.next; c.hands = together(c.hands, a.writers);
+      if (c.waiting) c.waiting.people = together(c.waiting.people, a.writers);
+    }
     if (a.thread) { c.thread = a.thread; c.threadBy = a.threadBy ?? null; }
     if (a.statusThread !== undefined) c.statusThread = a.statusThread || null;
     if (a.noWaiting) {
@@ -295,7 +307,7 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     }
     if (a.waitingWho || a.waitingWhat || a.waitingBack) {
       c.waiting = { ...(c.waiting ?? {}), ...(a.waitingWho ? { who: a.waitingWho } : {}),
-        ...(a.waitingWhat ? { what: a.waitingWhat } : {}), ...(a.waitingBack ? { back: a.waitingBack } : {}), ...(a.waitingFor ? { people: a.waitingFor } : {}) };
+        ...(a.waitingWhat ? { what: a.waitingWhat } : {}), ...(a.waitingBack ? { back: a.waitingBack } : {}), people: together(c.hands, c.waiting ? c.waiting.people : c.hands, a.writers) };
       if (c.state === "open") c.state = "waiting";
       // С181: without a date nobody comes back to look; the agent's own look needs nobody's consent.
       if (!c.waiting.back && !a.quiet) throw new Error("назови, когда посмотреть, есть ли ответ: --waiting-back <дата>. Это твоя проверка, согласие людей на неё не нужно");

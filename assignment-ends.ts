@@ -70,7 +70,7 @@ export interface Rec extends Nudge {
   result?: { at: number; message?: number; lost?: "gone" | "blocked"; plain?: boolean };
   text?: string;                           // a result with nowhere to go
 }
-export interface Check extends Nudge { back: number; why: "wait" | "undelivered"; text?: string }
+export interface Check extends Nudge { back: number; why: "wait" | "undelivered"; text?: string; people?: number[] }   // people — in whose turn the sending failed
 export interface Ledger {
   since: number;                           // what ended before this watch began is history
   recs: Record<string, Rec>;
@@ -118,7 +118,7 @@ export function observe(l: Ledger, all: ReadonlyMap<string, Schedule>, bound: Re
     r.name = clean(masked(clean(s.name, 400).replace(/^\P{L}*c-\d{8}-[a-z0-9-]+:\s*/u, "")), 90) || s.id;
     r.project = s.projectId;
     if (s.createdByThreadId ?? b?.thread) r.thread = s.createdByThreadId ?? b!.thread;
-    if (b?.by) r.by = b.by; else if (!r.by && card?.byId && /^\d+$/.test(card.byId)) r.by = Number(card.byId);
+    if (b?.by) r.by = b.by;   // only by the bridge: a case is tied to a schedule by anyone
     if (b?.place) r.place = b.place; else if (!r.place && card?.deliver) r.place = card.deliver;
     if (b) { if (b.ends) r.ends = b.ends; else delete r.ends; if (b.sent) r.said = b.sent; }
     if (card) { r.case = card.id; r.promised = card.promises.length > 0; r.status = Boolean(card.statusThread && s.execution?.targetThreadId === card.statusThread); }
@@ -218,8 +218,8 @@ export function endText(recs: readonly Rec[], alive: readonly Rec[], now: number
 
 export function checkText(card: Card, c: Check, now: number, zone: string): string {
   const w = card.waiting;
-  // A wait for a colleague began with somebody's request: theirs are the rights, not those of who gave the case.
-  const mark = `[пора проверить ${card.id}${askers(c.why === "wait" && Array.isArray(w?.people) ? w.people : [Number(card.byId ?? 0)])}] `, title = `«${clean(masked(card.title), 120)}»`;
+  // The rights are those of the people who wrote what the event brings; not known — the turn has none.
+  const mark = `[пора проверить ${card.id}${askers((c.why === "wait" ? w?.people : c.people) ?? [])}] `, title = `«${clean(masked(card.title), 120)}»`;
   if (c.why === "undelivered") return [mark + `Итог по делу ${title} не ушёл: был временный сбой отправки.`,
     `Посмотри \`case show ${card.id}\` и историю чата. Не дошёл — отправь ещё раз той же командой: \`case close ${card.id} --text "…"\`, если работа закончена, иначе \`case deliver\`. Обычный ответ этого хода людям не уходит, поэтому он — ровно NO_REPLY.`,
     ...(c.text ? ["Текст, который не ушёл:", c.text] : [])].join("\n");
@@ -416,9 +416,9 @@ function waitFor(root: string, a: Ask, live: (id: string) => boolean, back: numb
   const who = clean(a.colleague, 60) || "коллега-агент", iso = new Date(back).toISOString();
   // It has a schedule, or it waits with a date of its own: the agent comes back by that.
   if (card && (card.schedules.some(live) || card.waiting)) return;
-  const id = card?.id ?? openCase(root, { title: `Просьба ${who}: ждём ответа`, chat, chatKind: Number(a.chat) < 0 ? "group" : "person", byId: a.by ? String(a.by) : undefined, message: String(a.message),
+  const id = card?.id ?? openCase(root, { title: `Просьба ${who}: ждём ответа`, chat, chatKind: Number(a.chat) < 0 ? "group" : "person", byId: a.by ? String(a.by) : undefined, writers: a.people, message: String(a.message),
     thread: a.thread, next: "посмотреть, есть ли ответ", deliver: Number(a.chat) < 0 ? { chat: a.chat, topic: a.topic } : { person: a.chat } }, when).id;
-  setCase(root, id, { waitingWho: who, waitingWhat: `ответ на сообщение ${a.message}`, waitingBack: iso, waitingFor: a.people ?? [], quiet: true, note: `просьба ${who}, сообщение ${a.message}: ответа нет` }, when);
+  setCase(root, id, { waitingWho: who, waitingWhat: `ответ на сообщение ${a.message}`, waitingBack: iso, writers: a.people, quiet: true, note: `просьба ${who}, сообщение ${a.message}: ответа нет` }, when);
 }
 
 /** `case list --ended`: what goes on and what ended within 90 days, of this place or of all. */

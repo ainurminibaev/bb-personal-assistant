@@ -22,7 +22,7 @@ export interface Cleanup {
   names: Record<string, string>;    // what the removed things were called, for the card
 }
 
-const turnPeople = z.object({ conversation: z.boolean(), people: z.array(z.number()), owner: z.boolean() }).passthrough().nullable();
+const turnPeople = z.object({ conversation: z.boolean(), people: z.array(z.number()), owner: z.boolean(), asked: z.array(z.number()).nullish() }).passthrough().nullable();
 /** Whose words are in this turn: people (none — the agent's own work), a subthread, or the bridge did not say. */
 export type Closer = { people: number[]; owner: boolean } | "subthread" | "unknown";
 
@@ -31,6 +31,19 @@ export async function closerOf(sdk: BbPluginApi["sdk"], threadId: string): Promi
     const a = await timed(sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "turnPeople", input: { threadId }, outputSchema: turnPeople }));
     return !a ? "unknown" : a.conversation ? { people: a.people, owner: a.owner } : "subthread";
   } catch { return "unknown"; }
+}
+
+/** Everybody at whose request the turn goes, for what it writes to be done with their rights; undefined — not all are known. */
+export async function writersOf(sdk: BbPluginApi["sdk"], threadId: string | undefined): Promise<number[] | undefined> {
+  if (!threadId) return undefined;
+  try {
+    const a = await timed(sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "turnPeople", input: { threadId }, outputSchema: turnPeople }));
+    // Nobody's words is not «nobody»: a schedule's turn goes at the request of whoever set it. `asked` names them all,
+    // for a subthread by its parent; null — not all are known, whoever wrote besides. A bridge without it tells only the words.
+    if (!a || a.asked === null || a.asked === undefined && !a.conversation) return undefined;
+    const all = [...new Set([...a.people, ...a.asked ?? []])];
+    return all.length ? all : undefined;
+  } catch { return undefined; }
 }
 
 /** The person among the turn's people who gave the case: by the recorded id, or by being this private chat's person. */
