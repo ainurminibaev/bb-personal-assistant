@@ -1767,6 +1767,7 @@ class Reach:
                     found.add(full)   # not only this conversation's, with what it started itself
                 found.update(filter(None, [checkout_source(full)]))
             found |= employee_folder()   # everyone's, even while a single conversation works there
+            found |= {full for path in folders_of_bb(self.bb) if os.path.lexists(os.path.join(full := os.path.realpath(path), ".bb", "hooks", "guest-thread-guard.py"))}   # another working copy, before anyone works there
             found |= {top for f in found if (top := repository_of(f))}   # an employee's folder: the organisation's rules lie above it
             self.known["folders"] = {f for f in found if not _inside(self.home, f)}
             self.known["talks"] = talks

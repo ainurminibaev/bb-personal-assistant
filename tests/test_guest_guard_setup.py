@@ -82,6 +82,17 @@ class OrganizationsSetup(unittest.TestCase):
         self.check([command, "bb telegram-projects expect-owner --first-to-send"], True, True)
         self.assertEqual(self.hook_result("s-owner", {"command": command}, cwd=self.role).returncode, 0)
 
+    def test_another_working_copy_is_everyones_before_anyone_works_there(self):
+        copy = os.path.join(self.dir, "acct/second")
+        shutil.copytree(self.top, copy)
+        hooks = Path(copy, ROLE, ".bb/hooks")
+        hooks.mkdir(parents=True), shutil.copy(GUARD, hooks)
+        db = sqlite3.connect(self.data + "/bb.db")
+        db.execute("insert into project_sources(project_id,path) values('proj_second',?)", (os.path.join(copy, ROLE),)), db.commit(), db.close()
+        # its rules and skills are another project's from here: they too change only when the owner asks
+        self.check([f"echo x >> {copy}/{name}" for name in ("organization.yml", *(f"{ROLE}/{one}" for one in ("employee.yml", "AGENTS.md", "skills/letter/SKILL.md")))], True, True)
+        self.check([f"cat {copy}/{ROLE}/employee.yml"], False, False)
+
     def test_a_patch_to_the_setup_is_the_same_change(self):
         self.check(["*** Begin Patch\n*** Update File: employee.yml\n@@\n-x: 1\n+x: 2\n*** End Patch"], True, True, "apply_patch")
 

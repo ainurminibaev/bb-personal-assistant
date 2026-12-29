@@ -325,11 +325,11 @@ def configure_owner(name, tid, status, run=subprocess.run, first_by=None, descri
     report says so. A paired bot stays with its owner. Returns one line or None."""
     paired = bool(status.get("owner"))
     first_by = (first_by or "").strip()
-    if first_by and tid is not None:
-        raise SystemExit("The owner's Telegram ID is known: --owner-first-to-send-by is not needed. Leave one of the two.")
     if "ownerPairing" not in status:
         return None if paired else ("Owner: this bridge gives the bot to whoever sends the pairing code first — update the bridge "
                                     "to 0.9.123 or later before pairing.")
+    if first_by and not paired and (known := first_to_send_refused(tid, status)):
+        return f"Owner: not changed. {known}"
     if tid is None and first_by and not paired:
         done = run(["bb", "telegram-projects", "expect-owner", "--first-to-send"], text=True, capture_output=True)
         if done.returncode == 0:
@@ -357,6 +357,32 @@ def configure_owner(name, tid, status, run=subprocess.run, first_by=None, descri
     if done.returncode == 4:
         return f"Owner: the employee's profile in the bridge names another person, not {who}. Nothing is changed: make the two agree."
     return f"Owner: not set ({(done.stderr or done.stdout or '').strip()[-160:]})."
+
+
+def first_to_send_refused(tid, status):
+    """Why «whoever sends the code first» cannot be chosen: the owner is known, here or to the bridge. None when it can."""
+    if tid is not None:
+        return "The owner's Telegram ID is known: --owner-first-to-send-by is not needed. Leave one of the two."
+    if ((status or {}).get("ownerExpected") or {}).get("mode") == "id":
+        return "The bridge already waits for the owner by Telegram ID: --owner-first-to-send-by does not replace it."
+    return None
+
+
+def check_first_to_send(args, description, employee):
+    """The same refusal before anything is installed. A bridge that is not there yet knows nobody."""
+    if not (args.owner_first_to_send_by or "").strip():
+        if args.owner_first_to_send_by is not None:
+            raise SystemExit("--owner-first-to-send-by: name the person who has decided so.")
+        return
+    tid = organization.owner_person(description, employee)[1] if description else args.owner_telegram_id
+    asked = subprocess.run(["bb", "plugin", "rpc", "call", "telegram-projects", "status", "--json"], text=True, capture_output=True) if tid is None else None
+    try:
+        status = json.loads(asked.stdout) if asked and asked.returncode == 0 else {}
+    except ValueError:
+        status = {}
+    refused = first_to_send_refused(tid, status if isinstance(status, dict) else {})
+    if refused:
+        raise SystemExit(refused + " Nothing is installed or changed.")
 
 
 def owner_of(args, description, employee, status):
@@ -1067,6 +1093,7 @@ def _main():
         print(f"Organization copy {organization.checkout(args.organization, clone, args.employee, rules)}: {clone}.")
         root = clone / "employees" / args.employee
         description, employee, layout = organization.read_organization(clone, args.employee)
+    check_first_to_send(args, description if clone is not None else None, employee if clone is not None else None)
     if args.workspace_repo:
         clone_workspace(args.workspace_repo, root)
     cloned = (bool(args.workspace_repo) and (root / ".git").exists()) or clone is not None

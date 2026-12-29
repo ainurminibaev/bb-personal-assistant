@@ -70,8 +70,30 @@ class TheBridgeIsTold(unittest.TestCase):
         self.assertNotIn("WHOEVER SENDS", self.told(FRESH, 1, tid=None, first_by="Борис")[0], "a refused choice is not reported as made")
         self.assertIn("WHOEVER SENDS", self.told({**FRESH, "ownerExpected": {"mode": "first"}, "ownerPairing": "ready"}, tid=None)[0], "an earlier choice is said too")
         self.assertEqual(self.told(PAIRED, tid=None, first_by="Борис"), (None, []), "a paired bot stays with its owner")
-        with self.assertRaises(SystemExit):
-            self.told(FRESH, first_by="Борис")
+        waits = {**FRESH, "ownerExpected": {"mode": "id", "id": 1001, "name": "Анна"}, "ownerPairing": "ready"}
+        for status, tid in ((FRESH, 1001), (waits, None), (waits, 1001)):
+            line, calls = self.told(status, tid=tid, first_by="Борис")
+            self.assertIn("not changed", line); self.assertEqual(calls, [], "an ID that is known is not replaced")
+
+    def test_the_same_refusal_comes_before_anything_is_installed(self):
+        waits = {**FRESH, "ownerExpected": {"mode": "id", "id": 1001, "name": "Анна"}}
+        args = SimpleNamespace(owner_telegram_id=None, owner_first_to_send_by="Борис")
+
+        def check(answer, code=0, description=None, config=None):
+            with patch.object(setup.subprocess, "run", return_value=SimpleNamespace(returncode=code, stdout=answer)):
+                setup.check_first_to_send(args, description, config)
+        check(json.dumps(FRESH)), check("", 1), check("not json"), check(json.dumps(PAIRED), description=PEOPLE, config={"owner": "Вера"})
+        for answer, description, config in ((json.dumps(waits), None, None), (json.dumps(FRESH), PEOPLE, {"owner": "Анна"})):
+            with self.assertRaisesRegex(SystemExit, "Nothing is installed"):
+                check(answer, description=description, config=config)
+        args.owner_telegram_id = 1001
+        with self.assertRaisesRegex(SystemExit, "Nothing is installed"):
+            check(json.dumps(FRESH))
+        args.owner_first_to_send_by = " "
+        with self.assertRaisesRegex(SystemExit, "name the person"):
+            check(json.dumps(FRESH))
+        source = Path(setup.__file__).read_text(encoding="utf-8")
+        self.assertLess(source.index("    check_first_to_send(args"), source.index('bb("plugin", "install"'))
 
     def test_an_older_bridge_is_left_as_it_is(self):
         line, calls = self.told({"owner": None})
