@@ -47,6 +47,11 @@ class TheBridgeIsTold(unittest.TestCase):
         self.assertIn("organization.yml", line); self.assertIn("--owner-telegram-id", line)
         self.assertEqual(calls, [])
 
+    def test_a_paired_bot_whose_description_names_no_id_is_said(self):
+        run = lambda *a, **k: self.fail("the bridge is not asked")
+        self.assertIn("nothing to compare", setup.configure_owner("Вера", None, PAIRED, run, described=True))
+        self.assertIsNone(setup.configure_owner(None, None, PAIRED, run), "an assistant without an organization")
+
     def test_a_refusal_changes_nothing_and_is_named(self):
         for code, word in ((1, "expect-owner --id 1001"), (3, "another person"), (4, "profile"), (2, "not set")):
             line, calls = self.told(PAIRED, code)

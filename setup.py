@@ -319,7 +319,7 @@ def positive_id(text):
 FIRST_TO_SEND = "Owner: WHOEVER SENDS THE PAIRING CODE FIRST becomes the owner of this bot"
 
 
-def configure_owner(name, tid, status, run=subprocess.run, first_by=None):
+def configure_owner(name, tid, status, run=subprocess.run, first_by=None, described=False):
     """С180: the bridge is told who the owner is before it gives a pairing code: the code is good for this person only.
     «Whoever sends the code first» is never chosen here: only by the word of a person named in the command, and the
     report says so. A paired bot stays with its owner. Returns one line or None."""
@@ -338,6 +338,9 @@ def configure_owner(name, tid, status, run=subprocess.run, first_by=None):
     if tid is None:
         if not paired and (status.get("ownerExpected") or {}).get("mode") == "first":
             return f"{FIRST_TO_SEND}: this was chosen earlier. With the owner's Telegram ID the code is good for the owner only."
+        if paired and described:
+            return ("Owner: the bot is paired, but the description does not say whose Telegram ID it is, there is nothing to compare with. "
+                    "Add the passport's `owner` and this name in organization.yml `people` with `telegram: <id>`.")
         if paired or status.get("ownerExpected"):
             return None
         return ("Owner: the Telegram ID is not known, the bridge gives no pairing code until it is. An employee: the passport's "
@@ -1320,7 +1323,7 @@ def _main():
     preferences = bb("plugin", "rpc", "call", "telegram-projects", "preferences")
     print(f"Workspace registered as BB project {project['id']}.")
     line = configure_owner(*owner_of(args, description if clone is not None else None, employee if clone is not None else None, status), status,
-                           first_by=args.owner_first_to_send_by)
+                           first_by=args.owner_first_to_send_by, described=clone is not None)
     if line:
         print(line, flush=True)
     print(configure_owner_chat(project["id"], status), flush=True)
