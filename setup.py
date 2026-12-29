@@ -368,8 +368,13 @@ def first_to_send_refused(tid, status):
     return None
 
 
-def check_first_to_send(args, description, employee):
-    """The same refusal before anything is installed. A bridge that is not there yet knows nobody."""
+def check_owner_arguments(args, description, employee):
+    """What the command says about the owner is refused before anything is installed, never left out in silence.
+    A bridge that is not there yet knows nobody."""
+    if description and args.owner_telegram_id is not None and organization.owner_person(description, employee)[1] != args.owner_telegram_id:
+        raise SystemExit("--owner-telegram-id: this agent's owner comes from the organization's description, and this ID is not the one there. "
+                         "Put it there (the passport's `owner` and this name in organization.yml `people` with `telegram: <id>`) or leave "
+                         "the parameter out. Nothing is installed or changed.")
     if not (args.owner_first_to_send_by or "").strip():
         if args.owner_first_to_send_by is not None:
             raise SystemExit("--owner-first-to-send-by: name the person who has decided so.")
@@ -1093,7 +1098,7 @@ def _main():
         print(f"Organization copy {organization.checkout(args.organization, clone, args.employee, rules)}: {clone}.")
         root = clone / "employees" / args.employee
         description, employee, layout = organization.read_organization(clone, args.employee)
-    check_first_to_send(args, description if clone is not None else None, employee if clone is not None else None)
+    check_owner_arguments(args, description if clone is not None else None, employee if clone is not None else None)
     if args.workspace_repo:
         clone_workspace(args.workspace_repo, root)
     cloned = (bool(args.workspace_repo) and (root / ".git").exists()) or clone is not None

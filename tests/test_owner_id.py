@@ -81,7 +81,7 @@ class TheBridgeIsTold(unittest.TestCase):
 
         def check(answer, code=0, description=None, config=None):
             with patch.object(setup.subprocess, "run", return_value=SimpleNamespace(returncode=code, stdout=answer)):
-                setup.check_first_to_send(args, description, config)
+                setup.check_owner_arguments(args, description, config)
         check(json.dumps(FRESH)), check("", 1), check("not json"), check(json.dumps(PAIRED), description=PEOPLE, config={"owner": "Вера"})
         for answer, description, config in ((json.dumps(waits), None, None), (json.dumps(FRESH), PEOPLE, {"owner": "Анна"})):
             with self.assertRaisesRegex(SystemExit, "Nothing is installed"):
@@ -93,7 +93,21 @@ class TheBridgeIsTold(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "name the person"):
             check(json.dumps(FRESH))
         source = Path(setup.__file__).read_text(encoding="utf-8")
-        self.assertLess(source.index("    check_first_to_send(args"), source.index('bb("plugin", "install"'))
+        self.assertLess(source.index("    check_owner_arguments(args"), source.index('bb("plugin", "install"'))
+
+    def test_the_parameter_is_not_left_out_in_silence_when_there_is_a_description(self):
+        args = SimpleNamespace(owner_telegram_id=1001, owner_name=None, owner_first_to_send_by=None)
+        setup.check_owner_arguments(args, PEOPLE, {"owner": "Анна"})  # the same ID as in the description
+        setup.check_owner_arguments(args, None, None)  # an assistant without an organization
+        for config in ({}, {"owner": "Вера"}):  # the description names no ID
+            for first_by in (None, "Борис"):
+                args.owner_first_to_send_by = first_by
+                with self.assertRaisesRegex(SystemExit, "Nothing is installed") as refused:
+                    setup.check_owner_arguments(args, PEOPLE, config)
+                self.assertNotIn("1001", str(refused.exception))
+        args.owner_telegram_id, args.owner_first_to_send_by = 1002, None
+        with self.assertRaisesRegex(SystemExit, "Nothing is installed"):
+            setup.check_owner_arguments(args, PEOPLE, {"owner": "Анна"})
 
     def test_an_older_bridge_is_left_as_it_is(self):
         line, calls = self.told({"owner": None})
