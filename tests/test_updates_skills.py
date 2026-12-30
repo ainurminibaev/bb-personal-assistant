@@ -511,6 +511,20 @@ class Sources(unittest.TestCase):
         self.assertIn("репозиторий", self.differs(LINE["source"].replace("kit", "tool")))
         self.assertIn("папка", self.differs(LINE["source"], folder="plugins/old"))
 
+    def test_a_renamed_repository_is_the_same_source_under_both_names(self):
+        now, former = next(iter(skills.RENAMED.items()))
+        for listed, stands in ((now, former), (former, now), (former, former), (now, now)):
+            tool = {"kind": "plugin", "source": f"git:{listed}@semver:^0.4.0"}
+            plugin = {"source": f"git:{stands}@semver:^0.4.0", "rootDir": f"/x/{'a' * 40}"}
+            self.assertIsNone(skills.difference(tool, plugin))
+            self.assertTrue(skills.same_line(tool, plugin))
+            self.assertEqual(skills.one_name(tool["source"]), skills.one_name(plugin["source"]))
+            # Only the name: another range and another repository stay differences.
+            self.assertIn("диапазон", skills.difference(tool, {**plugin, "source": f"git:{stands}@semver:^0.5.0"}))
+            self.assertIn("репозиторий", skills.difference(tool, {**plugin, "source": f"git:{stands[:-4]}-x.git@semver:^0.4.0"}))
+        for other in (None, "", "builtin:x", "path:/srv/kit", LINE["source"], former[:-4] + "-copy.git"):
+            self.assertEqual(skills.one_name(other), str(other or ""))
+
     def test_a_folder_a_builtin_and_the_prefix_in_its_own_field(self):
         self.assertIsNone(self.differs("path:/srv/kit"))
         self.assertIsNone(self.differs("builtin:drawing"))

@@ -1124,7 +1124,7 @@ def _main():
             raise SystemExit("Migrate the existing chat binding first. Follow BRIDGE-MIGRATION.md.")
         if plugin and args.keep_installed_sources and plugin["enabled"]:
             continue
-        if plugin and (plugin["source"] != expected or not plugin["enabled"]):
+        if plugin and (tools.skills.one_name(plugin["source"]) != tools.skills.one_name(expected) or not plugin["enabled"]):
             raise SystemExit(f"Check the installed source and enabled state of {plugin_id}.")
     projects = [p for p in bb("project", "list") if any(
         s.get("hostId") == args.machine and same_folder(s.get("path"), root)

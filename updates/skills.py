@@ -20,11 +20,21 @@ from pathlib import Path
 from . import apply, skill_files
 
 OURS = "https://github.com/ainurminibaev/"
+# One repository under two names: a rename on GitHub keeps the former address working, and what is installed from either is the
+# same line. BB changes the address of an installed plugin only by a removal, which deletes what it keeps, so nobody does it.
+RENAMED = {OURS + "vallis-agents-platform.git": OURS + "bb-personal-assistant.git"}
 TURNS = ("first", "next", "off")   # the profile's `skills`; `next` when the field is absent
 WAIT = 12 * 3600   # the others take a version that long after it was seen, or as soon as it works on this server
 CODE = Path(skill_files.__file__).read_text(encoding="utf-8")
 
 Source = namedtuple("Source", "url prefix range folder")
+
+
+def one_name(text):
+    """An address or a whole `git:…@…` source with the former name of a renamed repository, for comparing only."""
+    text = str(text or "")
+    url = re.match(r"(?:git:)?([^@\s]+)", text)
+    return text.replace(url[1], RENAMED[url[1]], 1) if url and url[1] in RENAMED else text
 
 
 def source(text, prefix="", folder=""):
@@ -74,7 +84,7 @@ def difference(tool, plugin):
     want, have = of_tool(tool), standing(plugin)
     if not want or not have:
         return None
-    if have.url != want.url:
+    if one_name(have.url) != one_name(want.url):
         return "источник — другой репозиторий"
     if have.folder is not None and have.folder != want.folder:
         return "источник — другая папка репозитория"
@@ -87,7 +97,7 @@ def difference(tool, plugin):
 def same_line(tool, plugin):
     """Only the range may differ: `bb plugin update --range` can change nothing else."""
     want, have = of_tool(tool), standing(plugin)
-    return bool(want and have) and (want.url, want.prefix, want.folder) == (have.url, have.prefix, have.folder)
+    return bool(want and have) and (one_name(want.url), want.prefix, want.folder) == (one_name(have.url), have.prefix, have.folder)
 
 
 def _small(path, most=262_144):
