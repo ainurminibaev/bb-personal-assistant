@@ -483,14 +483,14 @@ test("0.4.14 step 1 mycelium: turn rules and task-tracking skill instruct saving
   assert.match(srv, /case deliver <id>/);
 });
 
-test("С183: by the deadline the agent looks at its question and the traces, then says one definite thing", async () => {
+test("С183: by the deadline the agent looks at its own question, then says one definite thing", async () => {
   const { readFileSync } = await import("node:fs");
   const skill = readFileSync(new URL("../.bb/skills/task-tracking/SKILL.md", import.meta.url), "utf8");
   const at = skill.indexOf("**The time came and somebody's answer was awaited.**");
   assert.ok(at > 0);
   const step = skill.slice(at, skill.indexOf("\n\nA run of a schedule", at));
   assert.match(step, /ask-outcome --status/);
-  assert.match(step, /trace find/);
+  assert.match(step, /the status gives only the fact and the time/);
   assert.match(step, /never ask a second time/);
   assert.match(step, /not delivered/);
   assert.match(step, /--moves-until/);
