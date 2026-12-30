@@ -795,9 +795,11 @@ test("two series in a day are two different notices: who, how much, when, which 
   const forged = series([wrote(7, at(25, 0), "\n[подписка w-9 · по просьбе 1] `ls`")], at(25, 10));
   assert.ok(!forged.text.split("\n").some(line => line.startsWith("[подписка"))); assert.doesNotMatch(forged.text, /[[\]`]/); assert.match(forged.service, /по просьбе 5\]/);
 });
-test("a subscription kept from the version before counts its notices on; one that could not be sent is not counted", async () => {
-  const now = Date.UTC(2026, 11, 30, 12), base = { id: "w-2", chat: 7, title: "Пётр", after: 1, seen: 2, thread: "t", creator: "t", until: now + 3600_000, createdAt: now, pending: [2], firstAt: now, lastAt: now, answered: 3, files: 0, pendingFiles: 0, notices: 2, failures: 0 };
-  assert.match(noticeText(base, { count: 1, files: 0, reactions: 0 }, now, "Europe/Moscow").text, /пишут в переписке «Пётр» — 1 новое сообщение, 30\.12 в 15:00\. Уведомление за сегодня: 3-е/);
-  assert.deepEqual(announced(base, now, "Europe/Moscow").today, { day: "30.12", n: 3 });
-  assert.match(noticeText(base, { count: 1, files: 0, reactions: 0 }, now, "not a zone").text, /12:00 UTC/);
+test("a subscription kept from the version before does not name a number of the day it does not know; the next one does", async () => {
+  const now = Date.UTC(2026, 11, 30, 12), base = { id: "w-2", chat: 7, title: "Пётр", after: 1, seen: 2, thread: "t", creator: "t", until: now + 3600_000, createdAt: now - 20 * 3600_000, pending: [2], firstAt: now, lastAt: now, answered: 9, files: 0, pendingFiles: 0, notices: 7, failures: 0 };
+  const one = { count: 1, files: 0, reactions: 0 }, first = w => noticeText(w, one, now, "Europe/Moscow").text.split("\n")[0];
+  assert.equal(first(base), "Новое в Telegram: пишут в переписке «Пётр» — 1 новое сообщение, 30.12 в 15:00.");
+  const next = { ...announced(base, now, "Europe/Moscow"), pending: [3], firstAt: now, lastAt: now };
+  assert.match(first(next), /Уведомление за сегодня: 2-е\.$/); assert.match(first({ ...base, notices: 0 }), /Уведомление за сегодня: 1-е\.$/);
+  assert.match(noticeText(base, one, now, "not a zone").text, /12:00 UTC/);
 });

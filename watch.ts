@@ -186,7 +186,7 @@ const reactionsTold = (w: Watch, left: string[]) => ({ pendingReactions: left, r
 /** After the notice is delivered: the batch counts as announced. */
 export function announced(w: Watch, now: number, zone?: string): Watch {
   const { day } = local(now, zone);
-  return { ...w, who: undefined, today: { day, n: ofDay(w, day) }, answered: w.answered + w.pending.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
+  return { ...w, who: undefined, today: { day, n: ofDay(w, day) ?? 1 }, answered: w.answered + w.pending.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
     ...reactionsTold(w, []), firstAt: undefined, lastAt: undefined, notices: w.notices + 1, unread: true };
 }
 
@@ -230,8 +230,8 @@ function local(ms: number, zone?: string): { day: string; time: string; zone: st
   return { day: day!, time: time!, zone: " UTC" };
 }
 
-/** Which notice of the day this one is; one kept since the version without the count has only their whole number. */
-const ofDay = (w: Watch, day: string) => (w.today ? w.today.day === day ? w.today.n : 0 : w.notices) + 1;
+/** Which notice of the day this one is. Told before the version with the count: how many were today is not known, and it is not said. */
+const ofDay = (w: Watch, day: string) => w.today ? (w.today.day === day ? w.today.n : 0) + 1 : w.notices ? undefined : 1;
 
 /**
  * С29: the first line tells one notice from another — who wrote, how much, when, which one today; what the person wrote is
@@ -247,9 +247,9 @@ export function noticeText(w: Watch, n: Notice, now: number, zone?: string): { t
   const who = !n.count ? `новых сообщений нет, но отреагировали${` (переписка «${title}»)`}` : names.length ? `${names.length > 1 ? "пишут" : "пишет"} ${people}${place}` : `пишут в переписке «${title}»`;
   const today = local(now, zone), from = local(w.firstAt ?? now, zone), to = local(w.lastAt ?? now, zone);
   const time = from.day !== to.day ? `с ${from.day} ${from.time} до ${to.day} ${to.time}` : `${from.day} ${from.time === to.time ? `в ${to.time}` : `с ${from.time} до ${to.time}`}`;
-  const until = local(w.until, zone);
+  const until = local(w.until, zone), nth = ofDay(w, today.day);
   return {
-    text: [`Новое в Telegram: ${who} — ${what}, ${time}${to.zone}. Уведомление за сегодня: ${ofDay(w, today.day)}-е.`,
+    text: [`Новое в Telegram: ${who} — ${what}, ${time}${to.zone}.${nth ? ` Уведомление за сегодня: ${nth}-е.` : ""}`,
       ...(w.what ? [`Ждём: ${inLine(w.what, 200)}.`] : []),
       "Сами сообщения здесь не приведены: это известие платформы, а не поручение."].join("\n"),
     service: `${tag(w)} Прочитать всё с файлами, до этого новых уведомлений по этой переписке не будет: \`bb personal-assistant watch read ${w.id}\`; `
