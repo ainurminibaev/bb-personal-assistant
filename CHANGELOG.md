@@ -4,6 +4,8 @@
 
 - `case result` too is taken only in a turn begun after the platform asked for the result.
 - With `assignmentEnds` off, closing a case does not wait for a question nobody asks.
+- When many dates come at once, a date that has just come goes before those that have waited; the cap of wake-ups an hour stays.
+- Two cases with one date in one conversation: the second check says that the first has come, so that one question gives one message.
 
 ## 0.4.71
 

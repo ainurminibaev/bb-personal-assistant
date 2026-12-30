@@ -233,7 +233,7 @@ export function endText(recs: readonly Rec[], alive: readonly Rec[], now: number
 }
 
 /** `daily` — the installation reviews all cases every day, in a turn that has the working tools. */
-export function checkText(card: Card, c: Check, now: number, zone: string, daily = false): string {
+export function checkText(card: Card, c: Check, now: number, zone: string, daily = false, twins: readonly string[] = []): string {
   const w = card.waiting, group = card.chatKind === "group" || /^tg:-/.test(card.chat);
   // The rights are those of the people who wrote what the event brings; not known — the turn has none.
   const mark = `[пора проверить ${card.id}${askers((c.why === "wait" ? w?.people : c.people) ?? [])}] `, title = card.unsigned ? card.id : `«${clean(masked(card.title), 120)}»`;
@@ -246,7 +246,8 @@ export function checkText(card: Card, c: Check, now: number, zone: string, daily
   return [mark + `По делу ${title} подошла дата${c.told.length ? ", а шага так и нет" : ""}: ждём ${clean(w?.what, 200) || "ответ"} от ${clean(w?.who, 80) || "?"} до ${at(c.back, now, zone, true)}, живого расписания у дела нет.`,
     `Посмотри \`case show ${card.id}\`, историю и источник: пришёл ли ответ. Это твоя проверка, согласия людей на неё не нужно, и сама она в чат ничего не пишет.`,
     "Ответ есть — сделай следующий шаг и отдай итог тому, кто поручил. Ответа нет — напомни или подними вопрос по навыку task-tracking и запиши новую дату; срок, обещанный человеку, без его согласия не двигай. "
-      + "Обычный ответ этого хода людям не уходит: нужное отправь командой, а сам ход закончи ровно NO_REPLY.", ...tools, ...loose,
+      + "Обычный ответ этого хода людям не уходит: нужное отправь командой, а сам ход закончи ровно NO_REPLY.",
+    ...(twins.length ? [`К этому же сроку сюда уже пришла проверка: ${twins.join(", ")}. Вопрос тот же — второго сообщения о нём не отправляй, запиши шаг и в этом деле.`] : []), ...tools, ...loose,
   ].join("\n");
 }
 
@@ -399,7 +400,11 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
     } catch (e) { d.log?.(`assignment ends: ${first.id} not sent: ${words(e)}`); }
   }
   const daily = [...all.values()].some(s => s.enabled !== false && s.nextRunAt && s.name?.startsWith("Ежедневная сверка дел"));
-  for (const [id, c] of Object.entries(readLedger(root, now).checks)) {
+  // The cap is one for the installation: a date that has just come was promised to somebody and goes first,
+  // then what has not been told of yet, then the repeats.
+  const fresh = (c: Check) => !c.told.length && now - c.back < 15 * MINUTE;
+  const dates = Object.entries(readLedger(root, now).checks).sort(([, a], [, b]) => Number(fresh(b)) - Number(fresh(a)) || a.told.length - b.told.length || a.back - b.back);
+  for (const [id, c] of dates) {
     if (!again(c, now) || c.owner || c.back > now) continue;
     const card = cardOfRow(root, { id });
     if (!card) continue;
@@ -407,7 +412,8 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
     try {
       const place = /^tg:(-?\d+):(\d+)$/.exec(card.chat);
       const to = c.told.length >= TIMES ? undefined : card.thread && await d.alive(card.thread) || (place ? await d.leader(Number(place[1]) > 0 && !Number(place[2]) ? { person: place[1] } : { chat: place[1], topic: place[2] }) : undefined);
-      if (to) await deliver(to, checkText(card, c, now, zone, daily), (l, at) => { const x = l.checks[id]; if (x) { x.told.push(at); x.sent = { at, thread: to.thread }; delete x.after; } });
+      const twins = c.why !== "wait" ? [] : Object.entries(readLedger(root, now).checks).filter(([i, x]) => i !== id && x.why === "wait" && x.back === c.back && x.sent?.thread === to?.thread && x.sent!.at > now - HOUR).map(([i]) => i);
+      if (to) await deliver(to, checkText(card, c, now, zone, daily, twins), (l, at) => { const x = l.checks[id]; if (x) { x.told.push(at); x.sent = { at, thread: to.thread }; delete x.after; } });
       else {
         await d.toOwner(`По делу «${clean(card.title, 120)}» ${c.why === "wait" ? "подошла дата проверки" : "не ушёл итог"}, а продолжить его не вышло${c.told.length ? ` (пробовал ${c.told.length} раза)` : ": разговора, где его дали, больше нет"}. Скажи, что с ним делать.`);
         edit(l => { if (l.checks[id]) l.checks[id].owner = now; });
