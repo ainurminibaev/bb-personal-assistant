@@ -30,9 +30,20 @@ export function samePerson(a: string | undefined, b: string | undefined): boolea
 /**
  * The question of the case has «nothing to tell» (the person asked not to say even that they answered). The words of the
  * step and of the wait are then the platform's: whoever reads the card later finds no «we wait for the date from …» in it.
+ * The mark is on the wait, so a new date the giver has asked for keeps it; it goes with the wait, or with its person.
  */
-export const nothingYet = (c: Card) => Boolean(raised(c)?.nothing);
+export const nothingYet = (c: Card) => Boolean(c.waiting?.nothing);
 const NOTHING = { next: "Сообщить пока нечего. Новая проверка — только если попросит поручивший", what: "новая проверка, если попросят" };
+const AGAIN = { next: (back: string) => `Проверить ещё раз ${back}`, what: "новая проверка" };
+const againWay = (id: string) => `case set ${id} --later <номер его сообщения> --waiting-back <срок> --note "<что попросил>"`;
+
+/** While the mark stands, the step and the wait take no words of the agent: they would bring back what may be untrue. */
+function ownWords(c: Card, a: SetArgs): void {
+  const another = a.waitingWho && c.waiting?.who && !samePerson(a.waitingWho, c.waiting.who);
+  if (!nothingYet(c) || a.noWaiting || a.state === "done_unverified" || another) return;
+  const words = [["--next", a.next], ["--waiting-what", a.waitingWhat], ["--waiting-who", a.waitingWho]].filter(([, v]) => v !== undefined).map(([k]) => k);
+  if (words.length) throw new Error(`${c.id}: сообщить пока нечего, и слова шага и ожидания пишет сама платформа — убери ${words.join(", ")}. Поручивший попросил проверить ещё раз — ${againWay(c.id)}; больше не ждём — case set ${c.id} --no-waiting --note "<почему>"`);
+}
 
 /** Reminders of the wait the card has now: those of an ended one do not count. */
 const reminders = (c: Card) => c.waiting ? c.reminded?.count ?? 0 : 0;
@@ -58,7 +69,8 @@ export function writtenAnew(c: Card, a: SetArgs, now: Date): boolean {
 
 /** What to do with such a case now: the record that will be taken. */
 export function anewWay(c: Card, now: Date): string {
-  const whole = `--next "…" --waiting-who "…" --waiting-what "…" --waiting-back <новый срок>`, asked = raised(c), later = `case set ${c.id} --later <номер сообщения> ${whole} --note "<кто и что сказал>"`;
+  const whole = `--next "…" --waiting-who "…" --waiting-what "…" --waiting-back <новый срок>`, asked = raised(c), later = nothingYet(c) ? againWay(c.id) : `case set ${c.id} --later <номер сообщения> ${whole} --note "<кто и что сказал>"`;
+  if (nothingYet(c)) return `сообщить пока нечего; поручивший попросил проверить ещё раз — ${later}`;
   if (asked) return `вопрос поднят поручившему (сообщение ${asked.message}), жди решения; ответил — одной командой ${later}`;
   if (reminders(c) >= REMINDERS) return `напоминали ${reminders(c)} раза, больше не напоминай: подними вопрос поручившему там, где поручили (case set ${c.id} --raised <номер сообщения>); ответил — одной командой ${later}`;
   if (c.unsigned && (reminders(c) || waitOver(c, now))) return `одной командой вместе с шагом, который сделан: case set ${c.id} --reminded <номер сообщения> ${whole}, или ${later}`;
@@ -77,6 +89,7 @@ const WAYS = "напомнил человеку — --reminded <номер со�
 export function waitStep(c: Card, a: SetArgs, now: Date): { words?: string; refused?: string } {
   const steps = [a.reminded, a.raised, a.later].filter(x => x !== undefined), asked = raised(c);
   if (a.waitingBack && !Number.isFinite(backTime(a.waitingBack))) throw new Error(`--waiting-back — дата, например ${now.toISOString().slice(0, 10)}T15:00:00+03:00`);
+  ownWords(c, a);
   if (!steps.length) {
     if (!a.act || a.quiet) return {};
     // Once for a case: the date moves without a step, or its check would stay without rights for good. The reminders stay counted.
@@ -99,6 +112,11 @@ export function waitStep(c: Card, a: SetArgs, now: Date): { words?: string; refu
   if (steps.length > 1 || a.noWaiting) throw new Error("одно из: --reminded, --raised, --later, --no-waiting");
   if (!message(steps[0]!)) throw new Error("--reminded, --raised и --later — номер сообщения или ссылка на комментарий; слова — в --note");
   if (a.raised !== undefined) {
+    // Raised already, and now there is nothing to tell: only the mark is put, the week goes on from the first message.
+    if (a.nothing && sameRaise(c, a, now)) {
+      if (a.waitingBack) throw new Error("новый срок — отдельной командой, когда его назовёт поручивший (--later)");
+      return { words: `сообщение ${a.raised}: сообщить пока нечего` };
+    }
     if (number(c.raised?.message) === number(a.raised)) throw new Error(`сообщение ${a.raised} уже записано: подними вопрос заново`);
     if (asked && now.getTime() - new Date(asked.at).getTime() < RAISED_FOR) throw new Error(`${c.id}: вопрос уже поднят (сообщение ${asked.message}), снова — не раньше чем через неделю`);
     if (a.waitingBack) throw new Error("поднятое дело ждёт решения поручившего: новый срок запиши после ответа (--later)");
@@ -119,6 +137,12 @@ export function waitStep(c: Card, a: SetArgs, now: Date): { words?: string; refu
   return { words: `напоминание ${count + 1} из ${REMINDERS}, сообщение ${a.reminded}, новый срок ${a.waitingBack}` };
 }
 
+/** The question is with the giver already: raised less than a week ago, or by this very message. */
+const sameRaise = (c: Card, a: SetArgs, now: Date) => {
+  const asked = raised(c);
+  return Boolean(asked && (number(asked.message) === number(a.raised) || now.getTime() - new Date(asked.at).getTime() < RAISED_FOR));
+};
+
 /** The card after the record; `had` — the wait before it. A settled question stays on the card as done: its day counts. */
 export function applyWait(c: Card, a: SetArgs, had: Card["waiting"], now: Date, anew = false): void {
   const at = now.toISOString(), settle = () => {
@@ -133,14 +157,17 @@ export function applyWait(c: Card, a: SetArgs, had: Card["waiting"], now: Date, 
   }
   if (a.reminded !== undefined) c.reminded = { count: (c.reminded?.count ?? 0) + 1, message: a.reminded, at };
   if (a.raised !== undefined) {
-    c.raised = { message: a.raised, at, ...(a.nothing || nothingYet(c) ? { nothing: true } : {}) };
+    if (!(a.nothing && sameRaise(c, a, now))) c.raised = { message: a.raised, at };
     // Nobody was awaited: now it is the giver, and the case comes back in a week.
     if (!c.waiting) c.reminded = null;
     c.waiting ??= { who: c.by || "поручивший", what: "решение", since: at, back: new Date(now.getTime() + RAISED_FOR).toISOString() };
-    if (a.nothing) { c.next = NOTHING.next; c.waiting.what = NOTHING.what; }
+    if (a.nothing) c.waiting.nothing = true;
+    if (nothingYet(c)) { c.next = NOTHING.next; c.waiting.what = NOTHING.what; }
     if (c.state === "open" || c.state === "waiting") c.state = "decision";
   }
   if (a.later !== undefined && c.waiting) c.waiting.moved = a.later;
+  if (c.waiting?.nothing && (another || c.state === "done_unverified")) delete c.waiting.nothing;
+  if (nothingYet(c) && a.raised === undefined && a.waitingBack) { c.next = AGAIN.next(a.waitingBack); c.waiting!.what = AGAIN.what; }
   if (raised(c) && a.raised === undefined && a.waitingBack) settle();   // the giver has decided: a new round
 }
 
@@ -195,7 +222,7 @@ export function overdueReport(cards: Card[], now: Date, v: WaitView): string[] {
       + (advise && told ? " (сегодня ему уже писали: поднимай не раньше завтра)" : "") + ":");
     for (const c of theirs) {
       const w = c.waiting!, n = reminders(c), task = v.task?.(c);
-      out.push(`- ${c.id} «${c.title}»: ${passed(c)}; ${nothingYet(c) ? NOTHING.what : `ждём ${w.what ? `${w.what} ` : ""}от ${w.who ?? "?"}${w.since ? ` с ${day(w.since)}` : ""}`}; напоминали ${n} из ${REMINDERS}`
+      out.push(`- ${c.id} «${c.title}»: ${passed(c)}; ${nothingYet(c) ? w.what : `ждём ${w.what ? `${w.what} ` : ""}от ${w.who ?? "?"}${w.since ? ` с ${day(w.since)}` : ""}`}; напоминали ${n} из ${REMINDERS}`
         + (c.raised && !raised(c) ? `; поднимали ${day(c.raised.at)}` : "")
         + (task === "closed" ? "; задача в трекере закрыта — никому не пиши, предложи поручившему закрыть дело"
           : task === "unknown" ? "; сначала сверь статус задачи в трекере"

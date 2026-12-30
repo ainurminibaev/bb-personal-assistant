@@ -5,7 +5,7 @@ import { z } from "zod";
 import { chatContextOf } from "./case-command";
 import { timed } from "./case-cleanup";
 import { atomicWrite, cardOfRow, casesDir, formatDeliveryTarget, openCase, openHolder, readIndex, setCase, withLock, UNSIGNED, type Card, type DeliveryTarget } from "./cases";
-import { backTime, local, raised, samePerson, usable } from "./case-waits";
+import { backTime, local, nothingYet, raised, samePerson, usable } from "./case-waits";
 import { away, bbRuns, clean, fateOf, masked, type Fate, type Recipient } from "./own-runs";
 
 /**
@@ -243,6 +243,10 @@ export function checkText(card: Card, c: Check, now: number, zone: string, daily
   if (c.why === "undelivered") return [mark + `Итог по делу ${title} не ушёл: был временный сбой отправки.`,
     `Посмотри \`case show ${card.id}\` и историю чата. Не дошёл — отправь ещё раз той же командой: \`case close ${card.id} --text "…"\`, если работа закончена, иначе \`case deliver\`. Обычный ответ этого хода людям не уходит, поэтому он — ровно NO_REPLY.`,
     ...loose, ...(c.text ? ["Текст, который не ушёл:", c.text] : [])].join("\n");
+  // Nothing to tell: the text names neither what was asked nor of whom — the agent would pass it on as still awaited.
+  if (nothingYet(card)) return [mark + `По делу ${title} подошла новая проверка, назначенная на ${at(c.back, now, zone, true)}${c.told.length ? ", а шага так и нет" : ""}.`,
+    `Посмотри \`case show ${card.id}\` и \`ask-outcome --status\`. Там по-прежнему nothing_to_tell — напиши поручившему один раз ровно «По этому вопросу сообщить пока нечего» и запиши: case set ${card.id} --raised <номер сообщения> --nothing-yet; уже сказано — людям не пиши. Сообщать можно — сделай следующий шаг, отдай итог поручившему и сними ожидание (--no-waiting --note "<итог>"). `
+      + "Обычный ответ этого хода людям не уходит: нужное отправь командой, а сам ход закончи ровно NO_REPLY.", ...tools, ...loose].join("\n");
   return [mark + `По делу ${title} подошла дата${c.told.length ? ", а шага так и нет" : ""}: ждём ${clean(w?.what, 200) || "ответ"} от ${clean(w?.who, 80) || "?"} до ${at(c.back, now, zone, true)}, живого расписания у дела нет.`,
     `Посмотри \`case show ${card.id}\`, историю и источник: пришёл ли ответ. Это твоя проверка, согласия людей на неё не нужно, и сама она в чат ничего не пишет.`,
     "Ответ есть — сделай следующий шаг и отдай итог тому, кто поручил. Ответа нет — скажи поручившему один раз, что известно, словами навыка task-tracking (сначала ask-outcome --status), и запиши: case set --raised <номер сообщения>; уже сказано — людям не пиши; просили добиваться ответа — напомни по тому же навыку и запиши новую дату; срок, обещанный человеку, без его согласия не двигай. "

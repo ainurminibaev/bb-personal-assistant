@@ -56,10 +56,10 @@ export interface Card {
   thread: string;          // the case's subthread
   threadBy?: "other" | null;   // recorded in a turn of someone who may not have the case closed: neither may that subthread
   next: string;            // the next step in words
-  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[] } | null;   // people — see hands
+  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[]; nothing?: boolean } | null;   // people — see hands; nothing — nothing to tell (case-waits.ts)
   hands?: number[];        // С181: everybody in whose turns the title and the next step were written, by the bridge; absent — not all are known
   reminded?: { count: number; message: string; at: string } | null;   // reminders without an answer (case-waits.ts)
-  raised?: { message: string; at: string; done?: boolean; nothing?: boolean } | null;   // the question put to who gave the case: it waits for their decision
+  raised?: { message: string; at: string; done?: boolean } | null;   // the question put to who gave the case: it waits for their decision
   schedules: string[];     // BB schedules of this case; on a closed card — those its clean-up has not removed yet
   handed?: string[];       // schedules a closed case left to the open cases that share them: the last of those removes them
   statusThread?: string | null;   // the small thread that posts the statuses of a long task

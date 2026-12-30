@@ -185,7 +185,7 @@ test("nothing to tell: a week later the line still names nobody as awaited", () 
     assert.match(line, /неделю без решения; новая проверка, если попросят;/); assert.doesNotMatch(line, /ждём|срок/);
   }
   // Asked again a week later without the key: the words stay neutral.
-  record(c, { raised: "22" }, later(8)); assert.equal(c.raised.nothing, true);
+  record(c, { raised: "22" }, later(8)); assert.equal(c.waiting.nothing, true);
 });
 
 test("a raised case that came back says so instead of its date", () => {
@@ -199,4 +199,35 @@ test("a raised case that came back says so instead of its date", () => {
   record(c, { raised: "22", act: false }, later(8));
   assert.deepEqual(overdueReport([c], later(9), { act: false }), []);
   assert.match(overdueReport([c], later(16), { act: false }).at(-1), /неделю без решения — спроси поручившего/);
+});
+
+const SILENT = /ждём|Вера|доступ/;
+test("nothing to tell: the agent's words for the step and the wait are refused, its note is not", () => {
+  const c = card(); record(c, { raised: "21", nothing: true });
+  for (const act of [true, false]) for (const a of [{ next: "Ждать доступ от Веры" }, { waitingWhat: "доступ" }, { waitingWho: "Вера" }, { later: "30", note: "Анна: да", waitingBack: later(1).toISOString(), next: "Ждать доступ" }])
+    assert.throws(() => record(c, { act, ...a }), /сообщить пока нечего.*убери --(next|waiting-what|waiting-who)\. .*case set c-1 --later <номер его сообщения> --waiting-back <срок> --note/);
+  assert.equal(record(c, { note: "Анна: подождём" }), undefined);
+  assert.doesNotMatch(c.next + c.waiting.what, SILENT);
+});
+
+test("nothing to tell on a case raised already: the mark is put, the week goes on from the first message", () => {
+  const c = card(); record(c, { raised: "55" }); const first = { ...c.raised };
+  assert.throws(() => record(c, { raised: "56" }, later(1)), /не раньше чем через неделю/);
+  assert.equal(record(c, { raised: "56", nothing: true }, later(1)), "сообщение 56: сообщить пока нечего");
+  assert.deepEqual(c.raised, first); assert.equal(c.waiting.nothing, true); assert.doesNotMatch(c.next + c.waiting.what, SILENT);
+  // The same first message; and a week later a new message is a new week.
+  const same = card(); record(same, { raised: "55" }); record(same, { raised: "55", nothing: true }, later(2)); assert.equal(same.raised.at, first.at); assert.equal(same.waiting.nothing, true);
+  record(c, { raised: "70", nothing: true }, later(8)); assert.equal(c.raised.message, "70"); assert.equal(c.raised.at, later(8).toISOString());
+});
+
+test("nothing to tell outlives a new date the giver asked for; it goes with the wait, its person or the result", () => {
+  const again = () => { const c = card(); record(c, { raised: "21", nothing: true }); record(c, { later: "30", note: "Анна: да, проверь", waitingBack: later(1).toISOString() }); return c; };
+  const c = again();
+  assert.equal(c.waiting.nothing, true); assert.equal(c.raised.done, true); assert.equal(c.waiting.back, later(1).toISOString());
+  assert.equal(c.next, `Проверить ещё раз ${later(1).toISOString()}`); assert.equal(c.waiting.what, "новая проверка");
+  assert.throws(() => record(c, { next: "Ждать доступ от Веры" }), /слова шага и ожидания пишет сама платформа/);
+  record(c, { raised: "40" }, later(2)); assert.equal(c.waiting.nothing, true); assert.match(c.next, /^Сообщить пока нечего/);
+  const over = again(); record(over, { noWaiting: true, note: "итог отдан", next: "Закрыть" }); assert.equal(over.waiting, null);
+  const other = again(); record(other, { waitingWho: "Пётр", waitingWhat: "ключ", next: "Ждать ключ", waitingBack: later(3).toISOString(), note: "теперь Пётр" }); assert.equal(other.waiting.nothing, undefined);
+  const done = again(); done.state = "done_unverified"; record(done, { state: "done_unverified", note: "итог" }); assert.equal(done.waiting.nothing, undefined);
 });

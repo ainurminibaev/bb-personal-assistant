@@ -419,3 +419,14 @@ test("a torn ledger is an error, not a new beginning", async () => {
   const w = world(); w.add(A); await w.tick(w.now); const file = join(w.root, "local", "cases", "assignments.json");
   const { writeFileSync } = await import("node:fs"); writeFileSync(file, readFileSync(file, "utf8").slice(0, 40)); await assert.rejects(w.tick(w.now + MIN)); assert.equal(readFileSync(file, "utf8").length, 40);
 });
+
+test("nothing to tell: the check the giver asked for names neither what was awaited nor of whom", async () => {
+  const w = world(), c = openCase(w.root, { title: "Макет", chat: GROUP, byId: "77", writers: [77], thread: "task" }, new Date(w.now));
+  setCase(w.root, c.id, { waitingWho: "Вера", waitingWhat: "срок макета", waitingBack: "2026-12-05T12:00:00+03:00", writers: [77] }, new Date(w.now));
+  setCase(w.root, c.id, { raised: "56", nothing: true }, new Date(w.now));
+  const x = setCase(w.root, c.id, { later: "57", note: "Анна: да, проверь", waitingBack: "2026-12-02T12:00:00+03:00", writers: [77] }, new Date(w.now));
+  assert.equal(x.state, "waiting"); assert.equal(x.next, "Проверить ещё раз 2026-12-02T12:00:00+03:00");
+  await w.at(T(2, 12, 5)); assert.equal(w.said.length, 1);
+  assert.match(w.said[0].text, /подошла новая проверка, назначенная на 02\.12, 12:00/); assert.match(w.said[0].text, /--raised <номер сообщения> --nothing-yet/);
+  assert.doesNotMatch(w.said[0].text, /ждём|Вера|срок макета|пришёл ли ответ|ответа нет/i);
+});

@@ -21,7 +21,7 @@ from . import apply, skill_files
 
 OURS = "https://github.com/ainurminibaev/"
 # One repository under two names: a rename on GitHub keeps the former address working, and what is installed from either is the
-# same line. BB changes the address of an installed plugin only by a removal, which deletes what it keeps, so nobody does it.
+# same line. No new repository may take the former name: GitHub's redirect would be lost, and the installed ones with it. BB changes the address of an installed plugin only by a removal, which deletes what it keeps, so nobody does it.
 RENAMED = {OURS + "vallis-agents-platform.git": OURS + "bb-personal-assistant.git"}
 TURNS = ("first", "next", "off")   # the profile's `skills`; `next` when the field is absent
 WAIT = 12 * 3600   # the others take a version that long after it was seen, or as soon as it works on this server
