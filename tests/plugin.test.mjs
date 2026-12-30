@@ -536,3 +536,12 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   assert.match(step, /«проверить, есть ли ответ, сейчас не вышло»/);
   assert.match(step, /usage line/);
 });
+
+test("the platform promises to wake a waiting case only where it does (С181 switched off)", async () => {
+  const owner = {projectId: "personal", threadId: "owner"};
+  const rules = async settings => (await load(settings)).contact("owner");
+  assert.match(await rules(owner), /по ней платформа разбудит сама\. К сроку ответа нет/);
+  const off = await rules({ ...owner, assignmentEnds: false });
+  assert.doesNotMatch(off, /разбудит сама/);
+  assert.match(off, /сама платформа по ней здесь не будит: на эту дату нужно расписание дела\. К сроку/);
+});
