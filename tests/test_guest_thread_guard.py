@@ -1,7 +1,7 @@
 """Guest thread guard: a group thread loses BB control, the owner's thread keeps it.
 The calling thread comes from the agent session ID, as Codex and Claude Code start hooks without BB variables."""
 import importlib.util
-import itertools, json, os, shlex, shutil, sqlite3, stat, subprocess, sys, tempfile, threading, time, unittest
+import itertools, json, os, re, shlex, shutil, sqlite3, stat, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1627,6 +1627,18 @@ echo schedule_edit_requester_required >&2; exit 1
     def test_an_unknown_session_does_not_manage_bb(self):
         self.assertEqual(self.run_hook("s-unknown", {"command": "bb thread list"}), 2)
         self.assertEqual(self.run_hook("s-unknown", {"command": "ls"}), 0)
+
+    def test_every_key_the_reading_note_names_is_open_to_the_reading_turn(self):
+        spec = importlib.util.spec_from_file_location("guest_guard_note", HOOK)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        with open(os.path.join(os.path.dirname(HOOK), "..", ".bb", "skills", "recall-topic", "reader.md"), encoding="utf-8") as f:
+            named = set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", f.read()))
+        reads = guard.RECALL_READS
+        self.assertIn("--replies-to", named)
+        # `--newest` is of the knowledge search, `--guest` of the list of people, `--json` changes only how it is printed.
+        self.assertEqual(named - reads[("bb", "telegram-projects", "search-history")] - {"--newest", "--guest", "--json"}, set())
+        self.assertIn("--newest", reads[("vallis-knowledge", "search-all")])
 
     def test_a_reading_turn_only_looks_and_what_it_saw_stays_with_it(self):
         ask = {"command": "bb personal-assistant recall 'что решили по смете?' --wait 60"}
