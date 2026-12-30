@@ -58,9 +58,11 @@ Platform: reinstall the previous release through BB Settings → Updates. Organi
 `git -C <copy> reset --hard <previous commit>` and the same setup command. Memory, conversations and sign-ins are not in
 the copy and are not touched by either.
 
-A conversation knows a real edit of the rules by a mark made from a secret in the plugin's state (table `plugin_kv` of BB's `bb.db`). A
-conversation begun with the mark takes no later edits after a rollback to a platform without it (0.4.66 and older) or when that state is
-lost: give it a new thread. `bb.db` belongs to the backup and to a move to another server.
+A conversation knows a real edit of the rules by a mark made from a secret in the plugin's state (table `plugin_kv` of
+BB's `bb.db`). After a rollback to a platform without the mark (0.4.66 and older) a conversation begun with it takes no
+later edits, and restarting its agent does not help. It takes them again as soon as the platform is newer than 0.4.66;
+until then leave the rules as they are, or go on in a new topic: that one takes them at once. If the secret itself is
+lost, only new conversations take edits, so `bb.db` belongs to the backup and to a move to another server.
 
 ## Tools
 
