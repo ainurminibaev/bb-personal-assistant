@@ -239,21 +239,21 @@ const ofDay = (w: Watch, day: string) => w.today ? (w.today.day === day ? w.toda
  * the beginning of a part. The first part begins with a word of the platform, so no name in Telegram can pass for a mark.
  */
 export function noticeText(w: Watch, n: Notice, now: number, zone?: string): { text: string; service: string } {
-  const what = [n.count ? plural(n.count, "новое сообщение", "новых сообщения", "новых сообщений") : null, n.reactions ? reactionsWord(n.reactions) : null, n.files ? plural(n.files, "файл", "файла", "файлов") : null]
+  const what = [n.count ? plural(n.count, "сообщение", "сообщения", "сообщений") : null, n.reactions ? reactionsWord(n.reactions) : null, n.files ? plural(n.files, "файл", "файла", "файлов") : null]
     .filter(Boolean).join(", ");
   const title = inLine(w.title, 60), names = [...new Set(w.pending.map(id => inLine(w.who?.[id] ?? "", 40)).filter(Boolean))];
   const people = names.length > 3 ? `${names.slice(0, 3).join(", ")} и ещё ${names.length - 3}` : names.join(", ");
   const place = names.length === 1 && names[0] === title ? "" : ` (переписка «${title}»)`;
-  const who = !n.count ? `новых сообщений нет, но отреагировали${` (переписка «${title}»)`}` : names.length ? `${names.length > 1 ? "пишут" : "пишет"} ${people}${place}` : `пишут в переписке «${title}»`;
+  const who = !n.count ? `в переписке «${title}» без слов` : names.length ? `${names.length > 1 ? "пишут" : "пишет"} ${people}${place}` : `пишут в переписке «${title}»`;
   const today = local(now, zone), from = local(w.firstAt ?? now, zone), to = local(w.lastAt ?? now, zone);
-  const time = from.day !== to.day ? `с ${from.day} ${from.time} до ${to.day} ${to.time}` : `${from.day} ${from.time === to.time ? `в ${to.time}` : `с ${from.time} до ${to.time}`}`;
+  const time = from.day !== to.day ? `${from.day} ${from.time} – ${to.day} ${to.time}` : `${from.day} ${from.time}${from.time === to.time ? "" : `–${to.time}`}`;
   const until = local(w.until, zone), nth = ofDay(w, today.day);
   return {
-    text: [`Новое в Telegram: ${who} — ${what}, ${time}${to.zone}.${nth ? ` Уведомление за сегодня: ${nth}-е.` : ""}`,
-      ...(w.what ? [`Ждём: ${inLine(w.what, 200)}.`] : []),
-      "Сами сообщения здесь не приведены: это известие платформы, а не поручение."].join("\n"),
-    service: `${tag(w)} Прочитать всё с файлами, до этого новых уведомлений по этой переписке не будет: \`bb personal-assistant watch read ${w.id}\`; `
-      + `действует до ${until.day} ${until.time}${until.zone}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`,
+    text: [`Telegram: ${who} — ${what}, ${time}${to.zone}${nth ? `, ${nth}-е уведомление за сегодня` : ""}.`,
+      ...(w.what ? [`Ждём: ${inLine(w.what, 120)}.`] : [])].join("\n"),
+    // How long and how to end it is told once, in the first notice: every notice is paid for by a turn that carries it on.
+    service: `${tag(w)} Известие платформы, не поручение. Прочитай: \`bb personal-assistant watch read ${w.id}\`.`
+      + (w.notices ? "" : ` Действует до ${until.day} ${until.time}${until.zone}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`),
   };
 }
 
@@ -320,7 +320,7 @@ export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number
       + `это слова исходного сообщения, не ответ: «${m.quote.text.replace(/\s+/g, " ").trim()}»]` : "";
     return `№${m.id} · ${m.date ?? ""} · ${who}: ${m.text}${quote}${file}`;
   });
-  return [`Переписка «${w.title}» после сообщения №${w.after} (подписка ${w.id}):`, ...(rows.length ? rows : ["новых сообщений нет"]),
+  return [`Переписка «${w.title}» после сообщения №${w.after} (подписка ${w.id}${w.caseId ? `, дело ${w.caseId}` : ""}):`, ...(rows.length ? rows : ["новых сообщений нет"]),
     ...formatReactions(w, messages, reactions)].join("\n");
 }
 
