@@ -504,6 +504,12 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   assert.match(nothing, /no reason and no «уточните у …»/);
   assert.match(nothing, /the case stays open, the person is not asked again/);
   assert.doesNotMatch(step, /сообщить пока нечего, уточните/);
+  // A reaction is seen, but it is no answer.
+  const seen = step.split("\n").find(l => l.startsWith("- **No words, but a reaction on the question**"));
+  assert.match(seen, /`reaction`, `reacted`/);
+  assert.match(seen, /not «ответа пока нет» but «увидел, поставил 👍 в 12:30, словами не ответил»/);
+  assert.match(seen, /no answer, no consent and no «сделано»: check the work at its source/);
+  assert.match(seen, /With `nothing_to_tell` say nothing of the reaction/);
   // The conversation that got the answer marks the question instead of keeping silent.
   assert.match(step, /--answer <question> --kept/);
   assert.match(step, /--answer <question> --nothing-yet/);
