@@ -671,9 +671,12 @@ export async function runCase(
      * case open: the owner is told that there is nowhere to send, the text stays in the card.
      */
     const lastWord = async (c: Card): Promise<{ refusal?: string; result?: string; line?: string; said?: Rec["result"] extends infer R ? Partial<NonNullable<R>> : never }> => {
-      if (terminal || c.state === "closed" || !c.deliver) return {};
-      const repeats = Object.values(readLedger(root).recs).some(r => r.case === c.id && !r.status && !settled(r) && !r.result);
       const number = f.one("--message"), giving = f.one("--text") !== undefined || f.one("--text-file") !== undefined;
+      // A text given and not sent is said aloud: whoever closes would think it has reached the person.
+      if (c.state === "closed" || !c.deliver) return giving ? { line: c.deliver ? "Дело закрыто раньше, текст не отправлен." : "Текст не отправлен: у дела нет адреса ответа." } : {};
+      // From the server's terminal a case may be closed without a last word.
+      if (terminal && number === undefined && !giving) return {};
+      const repeats = Object.values(readLedger(root).recs).some(r => r.case === c.id && !r.status && !settled(r) && !r.result);
       if (number !== undefined && giving) return { refusal: "Одно из двух: --text (итог уйдёт сейчас) или --message (номер уже отправленного)." };
       if (number !== undefined) {
         if (!isPosInt(number)) return { refusal: "--message — номер сообщения" };

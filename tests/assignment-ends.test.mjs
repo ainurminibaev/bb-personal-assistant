@@ -327,6 +327,7 @@ test("5: a case is not closed without its result; with --text it goes out first,
   c.code = 0; c.send = { sent: true, messageId: 902 }; const out = await c.run("group", "close", id, "--text", "Итог"); assert.equal(out.exitCode, 0, out.stderr); assert.equal(state(), "closed");
   assert.equal(readCard(w.root, id).delivered.messageId, 902); const n = c.calls.length;
   assert.equal((await c.run("group", "close", id)).exitCode, 0, "closing again only finishes the clean-up"); assert.equal(c.calls.length, n);
+  assert.match((await c.run("group", "close", id, "--text", "Ещё")).stdout, /текст не отправлен/, "a text that did not go out is said aloud"); assert.equal(c.calls.length, n);
 });
 
 test("5, 6: closed by the number of the result or of the message that stopped it; sent before — not sent again", async () => {
