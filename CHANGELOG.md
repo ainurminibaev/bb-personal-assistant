@@ -6,7 +6,10 @@ Needs bridge 0.9.128, the bridge first, the platform right after it, and Tool Ca
 docs/install.md.
 
 - «What are we waiting for?» about a case whose question has nothing to tell gets the same neutral sentence as «what is the status?», before the
-  check and after it, also when a new check was asked for: the case keeps no words that say more. The limit named in 0.4.72 is gone.
+  check and after it, also when a new check was asked for: the case keeps no words that say more, and `case set` and
+  `case show` tell the agent what people may be told until an answer that may be passed on comes. The limit named in 0.4.72 is gone.
+- An answer that came after «no answer yet» was reported goes out by `case deliver` without `--force`, once, when the card says that the wait is
+  over. It is one message, with a short phrase on closing at its end when that turn may not close the case.
 - A subscription to a person's answer (`watch`) sees reactions: one notice for the series, named as a reaction, and `watch read` says who, which
   and under which message. One taken back, replaced or put before the subscription does not wake. For a
   reaction to a message the service has not seen yet the chat is read again, at most every 30 seconds; otherwise Telegram is asked nothing more.
