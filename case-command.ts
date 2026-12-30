@@ -5,7 +5,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import type { BbPluginApi } from "@bb/plugin-sdk";
 import { z } from "zod";
 import {
-  acquireDeliveryLease, cardOfRow, together, checkCases, closeCase, findCases, formatDeliveryTarget, listCases, lostCards, openHolder,
+  acquireDeliveryLease, cardOfRow, together, unsignedNote, checkCases, closeCase, findCases, formatDeliveryTarget, listCases, lostCards, openHolder,
   normalizeDeliveryTarget, noteElsewhere, openCase, readCard, recordDelivery, recordDeliveryFailure,
   readIndex, recordCleanup, releaseDeliveryLease, setCase, workState,
   type Card, type DeliveryTarget, type IndexRow,
@@ -14,6 +14,7 @@ import { overdueReport, type WaitView } from "./case-waits";
 import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
 import { cleanUpCase, closerOf, writersOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
+import { DAILY_ASK } from "./daily-ask";
 import { programResults } from "./own-runs";
 import { editLedger, endedLines, endWords, lostWords, messageOut, readLedger, settled, type PlaceMessage, type Rec, notResult, resultTurn } from "./assignment-ends";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
@@ -439,10 +440,6 @@ export const CASE_USAGE = "bb personal-assistant case open --title … [--by …
   + "  | result <auto_…> [<auto_…>] (--text … | --text-file … | --message <number of what was already said>) [--next <what does it now>] [--ask --yes … --no …] [--force]: the result of an assignment that ended\n"
   + "  | deliver <id> (--text … | --text-file …) [--file …] [--reply-to …] [--force: a person asked to send it again]\n"
   + "  | close <id> [--text <the result, goes to who gave the case> | --text-file … | --message <number: the result already sent there, or the person's message that stopped it>] [--early <why a repeating assignment ends before its date>] [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed | --ended: assignments on a repeating schedule, now and ended within 90 days] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
-
-const DAILY_ASK = (problems: number, worked: number) => `[ежедневная сверка дел] Замечаний по делам: ${problems}; программ по расписанию, у которых была работа: ${worked}. `
-  + "Выполни `bb personal-assistant case check --all`, пройди замечания и раздел «Результаты программ»: открой сами результаты, а не журнал; порядок — навык task-tracking, «Is the result there». "
-  + "Чего не хватает — доделай и почини. Человеку пиши, только когда ему есть что узнать или решить; иначе ответь ровно NO_REPLY.";
 
 const isPosInt = (v: string | undefined): boolean => Boolean(v && /^\d+$/.test(v.trim()) && Number(v.trim()) > 0);
 
@@ -898,7 +895,7 @@ export async function runCase(
         const said = (await outcomeHere())(c);
         const received = said ? `Итог по делу есть: ${mayName(said)}` : done ? `Итог по делу есть: ${mayAnswer(done.from, done.at, (await place()).kind !== "owner")}` : undefined;
         const awaits = fresh(c, said) || done ? null : notSeenHere(c), unseen = said && awaits ? `итог в received старше этого ожидания: ${awaits}` : awaits;
-        return { exitCode: 0, stdout: JSON.stringify({ ...c, hands: undefined, ...(c.waiting && { waiting: { ...c.waiting, people: undefined } }), traces, ...(received ? { received } : {}), ...(unseen ? { notSeen: unseen } : {}),
+        return { exitCode: 0, stdout: JSON.stringify({ ...c, hands: undefined, ...(c.waiting && { waiting: { ...c.waiting, people: undefined } }), unsigned: unsignedNote(c), traces, ...(received ? { received } : {}), ...(unseen ? { notSeen: unseen } : {}),
           ...(tracker ? { tracker } : {}), ...(ownerReads ? { bridge: BRIDGE_SILENT_OWNER } : {}) }, null, 1) };
       }
       case "list": {
@@ -929,6 +926,11 @@ export async function runCase(
           const awaits = c && (c.waiting || c.state === "done_unverified" || notSeenHere(c));
           const said = awaits ? fresh(c, saidOf(c)) : undefined;
           if (said && (c!.waiting || !said.taken)) problems.push(`${c!.id} «${c!.title}»: итог получен — ${mayName(said)}. Ответь там, где поручили, и ${c!.waiting ? "сними ожидание или закрой" : "закрой, если всё сделано"}`);
+        }
+        // Nobody recorded who wrote it: the check of its date would come without the working tools until the step is written anew.
+        for (const r of listCases(root, scope)) {
+          const c = r.state === "closed" ? null : cardOfRow(root, r);
+          if (c?.waiting?.back && !c.hands?.length && (c.chatKind === "group" || /^tg:-/.test(c.chat))) problems.push(`${c.id}: не записано, кто вёл дело. Запиши шаг и ожидание заново, как сказано в unsigned у case show ${c.id}.`);
         }
         // С162: did the programs bring what they were set for? Once a day over all the cases, then the count begins anew.
         // A person at the terminal only looks: the count stays for the agent.

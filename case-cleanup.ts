@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@bb/plugin-sdk";
 import { z } from "zod";
 import type { Card } from "./cases";
+import { isDailyAsk } from "./daily-ask";
 
 /**
  * Clean-up is a part of `case close`: the schedules recorded in the card are deleted and the status thread recorded
@@ -40,10 +41,40 @@ export async function writersOf(sdk: BbPluginApi["sdk"], threadId: string | unde
     const a = await timed(sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "turnPeople", input: { threadId }, outputSchema: turnPeople }));
     // Nobody's words is not «nobody»: a schedule's turn goes at the request of whoever set it. `asked` names them all,
     // for a subthread by its parent; null — not all are known, whoever wrote besides. A bridge without it tells only the words.
+    if (a?.conversation && !a.people.length && a.asked === null) { const owner = await reviewedFor(sdk, threadId); return owner ? [owner] : undefined; }
     if (!a || a.asked === null || a.asked === undefined && !a.conversation) return undefined;
     const all = [...new Set([...a.people, ...a.asked ?? []])];
     return all.length ? all : undefined;
   } catch { return undefined; }
+}
+
+const where = z.object({ chatId: z.number(), kind: z.string().optional() }).passthrough().nullable();
+interface Row { type: string; seq: number; scope?: { kind?: string; turnId?: string };
+  data?: { requestId?: string; clientRequestId?: string; originPluginId?: string | null; senderThreadId?: string | null; retryOfRequestId?: string | null; input?: { type?: string; text?: string }[] } }
+
+/**
+ * The owner, when this very turn is the daily review and nothing else: the installation starts it with its own message, so the
+ * bridge names nobody. It goes in the owner's conversation, with the owner's rights; this only records whose turn wrote.
+ * For writersOf alone. To be removed once the bridge names who the review goes for.
+ */
+async function reviewedFor(sdk: BbPluginApi["sdk"], threadId: string): Promise<number | undefined> {
+  const list = (o: object) => timed((sdk.threads.events as unknown as { list(a: object): Promise<Row[]> }).list({ threadId, ...o }));
+  const turn = async () => {
+    const [last, before] = await list({ order: "desc", limit: "2", types: ["turn/started", "turn/completed"] });
+    return last?.type === "turn/started" && last.scope?.turnId ? { id: last.scope.turnId, after: before?.type === "turn/completed" ? before.seq : undefined } : undefined;
+  };
+  const bridge = { pluginId: "telegram-projects", input: { threadId } };
+  const now = await turn();
+  if (!now) return undefined;
+  const place = await timed(sdk.plugins.callRpc({ ...bridge, method: "conversationOf", outputSchema: where })), a = await timed(sdk.plugins.callRpc({ ...bridge, method: "turnPeople", outputSchema: turnPeople }));
+  if (place?.kind !== "owner" || !Number.isSafeInteger(place.chatId) || place.chatId <= 0 || !a?.conversation || a.people.length || a.asked !== null) return undefined;
+  const taken = await list({ order: "asc", limit: "100", types: ["turn/input/accepted"], ...(now.after !== undefined && { afterSeq: String(now.after) }) });
+  const ids = taken.filter(e => e.scope?.turnId === now.id).map(e => e.data?.clientRequestId);
+  if (taken.length >= 100 || !ids.length || ids.some(id => !id)) return undefined;
+  const asked = await list({ order: "desc", limit: "50", types: ["client/turn/requested"] });
+  const ours = (id?: string) => { const d = asked.find(e => e.data?.requestId === id)?.data;
+    return d?.originPluginId === "personal-assistant" && !d.senderThreadId && !d.retryOfRequestId && d.input?.length === 1 && d.input[0]!.type === "text" && isDailyAsk(d.input[0]!.text); };
+  return ids.every(ours) && (await turn())?.id === now.id ? place.chatId : undefined;
 }
 
 /** The person among the turn's people who gave the case: by the recorded id, or by being this private chat's person. */
