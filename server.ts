@@ -351,7 +351,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
       .some(t => t.id === threadId),
     ancestors: async threadId => (await sdkThreads.experimental_listAncestors?.({ threadIds: [threadId] }))
       ?.threads.find(t => t.threadId === threadId)?.ancestorIds ?? [],
-    send: async (threadId, text) => { await sdkThreads.send({ threadId, mode: "queue-if-active", input: [{ type: "text", text }] }); },
+    send: async (threadId, text, service) => { await sdkThreads.send({ threadId, mode: "queue-if-active", input: [text, ...(service ? [service] : [])].map(text => ({ type: "text", text })) }); },
+    zone: () => bridgeZone(bb.sdk, Date.now() + 2000),
     reader: serviceReader(resolveCaller, (caller, action, params) =>
       integrations.telegram.callAction(caller as TrustedCaller, action, params) as never),
     sentByBot: async (threadId, chat, message) => bb.sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "sentByBot",

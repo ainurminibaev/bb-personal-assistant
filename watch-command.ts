@@ -4,7 +4,7 @@ import {
 } from "./watch.ts";
 
 export const WATCH_USAGE = [
-  "bb personal-assistant watch add --chat <id> [--topic <id>] [--mode personal|shared] [--after <message id>] [--thread <thread>] --until <24h | 90m | ГГГГ-ММ-ДДTчч:ммZ> [--case <id>] [--title TEXT]",
+  "bb personal-assistant watch add --chat <id> [--topic <id>] [--mode personal|shared] [--after <message id>] [--thread <thread>] --until <24h | 90m | ГГГГ-ММ-ДДTчч:ммZ> [--case <id>] [--what <what is awaited>] [--title TEXT]",
   "bb personal-assistant watch list [--all] | cancel <id> | read <id>",
 ].join("\n");
 
@@ -23,7 +23,10 @@ export interface WatchDeps {
   /** The thread is there and not archived. */
   alive(threadId: string): Promise<boolean>;
   ancestors(threadId: string): Promise<string[]>;
-  send(threadId: string, text: string): Promise<void>;
+  /** `service` — the last line, a part of the message by itself. */
+  send(threadId: string, text: string, service?: string): Promise<void>;
+  /** The time zone of the installation, if it is known now. */
+  zone?(): Promise<string | undefined>;
   reader: WatchReader;
   /** The bridge's record: is message N of the person's private chat with the bot sent by the bot, and until when its answer is awaited. */
   sentByBot?(threadId: string, chat: number, message: number): Promise<{ sent: boolean; until?: number; late?: true; elsewhere?: true } | undefined>;
@@ -135,6 +138,7 @@ export function watches(deps: WatchDeps) {
       after: after ?? 0, seen: after ?? 0, thread: target, creator: threadId, until,
       ...(caller.askedBy?.length ? { by: caller.askedBy } : {}),
       ...(flag(argv, "--case") ? { caseId: flag(argv, "--case") } : {}),
+      ...(flag(argv, "--what") ? { what: flag(argv, "--what") } : {}),
       createdAt: now(), pending: [], answered: 0, files: 0, pendingFiles: 0, notices: 0, failures: 0,
     };
     if (chat > 0 && mode === "personal" && after !== undefined) {
@@ -294,12 +298,17 @@ export function watches(deps: WatchDeps) {
     });
   }
 
+  /** The last zone known stays: a bridge that is starting again does not change the clock of the notices. */
+  let zoneKnown: string | undefined;
+  const zoneNow = async () => zoneKnown = await deps.zone?.().catch(() => undefined) ?? zoneKnown;
+
   /** What was read, applied; a closed series goes to the thread as one notice. */
   async function announce(w: Watch, messages: WatchMessage[], t: number, reactions?: WatchReaction[]): Promise<Watch> {
     const { watch, notice } = step(w, messages, t, reactions);
     if (!notice) return watch;
-    const sent = await deps.send(w.thread, noticeText(watch, notice)).then(() => true, () => false);
-    return sent ? announced(watch) : watch;
+    const zone = await zoneNow(), { text, service } = noticeText(watch, notice, t, zone);
+    const sent = await deps.send(w.thread, text, service).then(() => true, () => false);
+    return sent ? announced(watch, t, zone) : watch;
   }
 
   /** Nothing can be read now: what was read before is still announced in time (not when the conversation is said to be unbound). */

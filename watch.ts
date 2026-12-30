@@ -40,8 +40,10 @@ export interface Watch {
   reader?: string;        // whose rights read it later, when not the creator: the owner's conversation for his own forum
   until: number;
   caseId?: string;
+  what?: string;          // what is awaited, in the words of the one who subscribed
   createdAt: number;
   pending: number[];      // the person's messages not announced yet
+  who?: Record<string, string>;   // of them, by message: who wrote
   unread?: boolean;       // a notice went and the thread has not read yet: further messages wait for its read
   firstAt?: number;
   lastAt?: number;
@@ -53,6 +55,7 @@ export interface Watch {
   pendingReactions?: string[];   // of them, not announced yet
   reactions?: number;            // announced
   notices: number;
+  today?: { day: string; n: number };   // the notices of the last day there was one
   failures: number;       // looks failed in a row
   lastError?: string;
   /** Reading does not work now: since when, when it is tried next, and whether that was told. */
@@ -145,6 +148,7 @@ export function step(w: Watch, messages: WatchMessage[], now: number, reactions?
     next.seen = Math.max(next.seen, m.id);
     if (m.own || m.id <= next.after) continue;
     next.pending.push(m.id);
+    if (m.sender) next.who = { ...next.who, [m.id]: m.sender };
     if (m.file) next.pendingFiles += 1;
     arrived(dateOf(m, now));
   }
@@ -180,8 +184,9 @@ export function dueAt(w: Watch): number | undefined {
 const reactionsTold = (w: Watch, left: string[]) => ({ pendingReactions: left, reactions: (w.reactions ?? 0) + (w.pendingReactions?.length ?? 0) - left.length });
 
 /** After the notice is delivered: the batch counts as announced. */
-export function announced(w: Watch): Watch {
-  return { ...w, answered: w.answered + w.pending.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
+export function announced(w: Watch, now: number, zone?: string): Watch {
+  const { day } = local(now, zone);
+  return { ...w, who: undefined, today: { day, n: ofDay(w, day) }, answered: w.answered + w.pending.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
     ...reactionsTold(w, []), firstAt: undefined, lastAt: undefined, notices: w.notices + 1, unread: true };
 }
 
@@ -190,7 +195,7 @@ export function readUpTo(w: Watch, upTo: number, reactions: readonly WatchReacti
   const shown = w.pending.filter(id => id <= upTo), seen = new Set(reactions.map(reactionKey));
   const left = w.pending.filter(id => id > upTo);  // came while the thread was reading: they wake it again
   const leftReactions = (w.pendingReactions ?? []).filter(k => !seen.has(k));
-  const read = { ...w, answered: w.answered + shown.length, pending: left, ...reactionsTold(w, leftReactions), unread: false,
+  const read = { ...w, answered: w.answered + shown.length, pending: left, who: w.who && Object.fromEntries(Object.entries(w.who).filter(([id]) => left.includes(Number(id)))), ...reactionsTold(w, leftReactions), unread: false,
     // Shown before the look found it (a lost event): the next look is not to tell it as news.
     ...(reactions.length ? { reacted: { ...w.reacted, ...Object.fromEntries(reactions.map(r => [reactionKey(r), r.sign])) } } : {}) };
   if (!left.length) Object.assign(read, { files: w.files + w.pendingFiles, pendingFiles: 0 });
@@ -211,14 +216,45 @@ function tag(w: Watch): string {
 
 const reactionsWord = (n: number) => plural(n, "реакция", "реакции", "реакций");
 
-export function noticeText(w: Watch, n: Notice): string {
-  const what = [n.count ? plural(n.count, "сообщение", "сообщения", "сообщений") : null, n.reactions ? reactionsWord(n.reactions) : null, n.files ? plural(n.files, "файл", "файла", "файлов") : null]
+/** A name from Telegram or the subscriber's own words, inside a line of the platform: one line, no brackets or quotes of a command. */
+const inLine = (t: string, max: number) => {
+  const one = t.replace(/[\[\]`«»\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  return [...one].length > max ? `${[...one].slice(0, max - 1).join("").trim()}…` : one;
+};
+
+/** Day and time where the installation lives; the zone not known — UTC, and it is said. */
+function local(ms: number, zone?: string): { day: string; time: string; zone: string } {
+  const parts = (timeZone: string) => new Intl.DateTimeFormat("ru-RU", { timeZone, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(ms).split(", ");
+  try { if (zone) { const [day, time] = parts(zone); return { day: day!, time: time!, zone: "" }; } } catch { /* not a zone */ }
+  const [day, time] = parts("UTC");
+  return { day: day!, time: time!, zone: " UTC" };
+}
+
+/** Which notice of the day this one is; one kept since the version without the count has only their whole number. */
+const ofDay = (w: Watch, day: string) => (w.today ? w.today.day === day ? w.today.n : 0 : w.notices) + 1;
+
+/**
+ * С29: the first line tells one notice from another — who wrote, how much, when, which one today; what the person wrote is
+ * not in it. The command and the mark are the last line, a part of the message by itself: the bridge looks for the mark at
+ * the beginning of a part. The first part begins with a word of the platform, so no name in Telegram can pass for a mark.
+ */
+export function noticeText(w: Watch, n: Notice, now: number, zone?: string): { text: string; service: string } {
+  const what = [n.count ? plural(n.count, "новое сообщение", "новых сообщения", "новых сообщений") : null, n.reactions ? reactionsWord(n.reactions) : null, n.files ? plural(n.files, "файл", "файла", "файлов") : null]
     .filter(Boolean).join(", ");
-  return [
-    `${tag(w)} ${n.count ? "Ответили" : "Новых сообщений нет, но отреагировали"} в переписке «${w.title}»: ${what}.`,
-    `Прочитай всё с файлами: \`bb personal-assistant watch read ${w.id}\`. Пока не прочитаешь, новых уведомлений по этой переписке не будет.`,
-    `Подписка действует до ${when(w.until)}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`,
-  ].join("\n");
+  const title = inLine(w.title, 60), names = [...new Set(w.pending.map(id => inLine(w.who?.[id] ?? "", 40)).filter(Boolean))];
+  const people = names.length > 3 ? `${names.slice(0, 3).join(", ")} и ещё ${names.length - 3}` : names.join(", ");
+  const place = names.length === 1 && names[0] === title ? "" : ` (переписка «${title}»)`;
+  const who = !n.count ? `новых сообщений нет, но отреагировали${` (переписка «${title}»)`}` : names.length ? `${names.length > 1 ? "пишут" : "пишет"} ${people}${place}` : `пишут в переписке «${title}»`;
+  const today = local(now, zone), from = local(w.firstAt ?? now, zone), to = local(w.lastAt ?? now, zone);
+  const time = from.day !== to.day ? `с ${from.day} ${from.time} до ${to.day} ${to.time}` : `${from.day} ${from.time === to.time ? `в ${to.time}` : `с ${from.time} до ${to.time}`}`;
+  const until = local(w.until, zone);
+  return {
+    text: [`Новое в Telegram: ${who} — ${what}, ${time}${to.zone}. Уведомление за сегодня: ${ofDay(w, today.day)}-е.`,
+      ...(w.what ? [`Ждём: ${inLine(w.what, 200)}.`] : []),
+      "Сами сообщения здесь не приведены: это известие платформы, а не поручение."].join("\n"),
+    service: `${tag(w)} Прочитать всё с файлами, до этого новых уведомлений по этой переписке не будет: \`bb personal-assistant watch read ${w.id}\`; `
+      + `действует до ${until.day} ${until.time}${until.zone}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`,
+  };
 }
 
 export function endText(w: Watch, reason: "expired" | "failed" | "cancelled", detail?: string): string {
