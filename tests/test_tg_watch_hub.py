@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,6 +142,37 @@ class WatchHubTests(unittest.TestCase):
         self.clock.now += 100
         self.assertEqual(self.reactions(), [(10, "Пётр", "👍")])
         self.assertEqual(self.backend.requests.count(f"iter_messages:{CHAT_A}"), 2)
+
+    def test_a_reaction_under_a_message_sent_through_this_connection_is_found_in_half_a_minute(self) -> None:
+        self.poll((CHAT_A, 10))
+        # Telegram does not push back what this very connection has sent.
+        self.backend.add_message(TgMessage(id=12, chat_id=CHAT_A, date_iso="2026-12-19T10:01:00+00:00", sender_id=OWNER, sender_name="Owner", text="q2"))
+        self.backend.react("sess_owner", CHAT_A, 12, [TgReaction(PERSON, "👍", "2026-12-19T10:02:00+00:00")])
+        self.clock.now += 10
+        self.assertEqual(self.reactions(), [], "not more often than every half a minute")
+        self.clock.now += 20
+        self.assertEqual(self.reactions(), [(12, "Пётр", "👍")])
+        for _ in range(8):
+            self.clock.now += 30
+            self.poll((CHAT_A, 10))
+        self.assertEqual(self.backend.requests.count(f"iter_messages:{CHAT_A}"), 2, "read once for it, then as usual")
+
+    @unittest.skipUnless(importlib.util.find_spec("telethon"), "telethon is not installed")
+    def test_both_kinds_of_telegram_updates_name_who_reacted(self) -> None:
+        from telethon import types as t
+        from service.client_adapter import TelethonAdapter
+        date = datetime(2026, 12, 19, 10, 2, tzinfo=timezone.utc)
+        put = lambda: t.MessagePeerReaction(peer_id=t.PeerUser(PERSON), date=date, reaction=t.ReactionEmoji("👍"))
+        marks = lambda named: t.MessageReactions(results=[t.ReactionCount(t.ReactionEmoji("👍"), 1)], recent_reactions=[put()] if named else None)
+        edit = lambda reactions: t.UpdateEditMessage(t.Message(id=10, peer_id=t.PeerUser(PERSON), date=date, message="q", reactions=reactions), 1, 1)
+        got, handlers = [], []
+        adapter = object.__new__(TelethonAdapter)
+        adapter._client = type("Client", (), {"add_event_handler": lambda _self, handler, _event: handlers.append(handler)})()
+        adapter.on_reactions(lambda *a: got.append(a))
+        for update in (t.UpdateMessageReactions(peer=t.PeerChannel(1234), msg_id=7, reactions=marks(True)), edit(marks(True)), edit(marks(False)), edit(None)):
+            self.run_(handlers[0](update))
+        who = [TgReaction(PERSON, "👍", date.isoformat())]
+        self.assertEqual(got, [(-1000000001234, 7, ["👍"], who), (PERSON, 10, ["👍"], who), (PERSON, 10, [], [])], "counted without names — left as it was")
 
     def test_the_connection_is_given_back_when_nobody_polls(self) -> None:
         self.assertTrue(self.poll((CHAT_A, 0))["ok"])

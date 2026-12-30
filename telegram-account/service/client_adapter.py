@@ -340,9 +340,15 @@ class TelethonAdapter:
         from telethon import events, types, utils  # type: ignore[import-not-found]
 
         async def handler(update: Any) -> None:
-            callback(int(utils.get_peer_id(update.peer)), int(update.msg_id), _reactions_of(update), _reacted_of(update))
+            # A group sends the reactions by themselves, a private chat — the whole message as if it were edited.
+            edited = getattr(update, "message", None)
+            source, peer, mid = (update, update.peer, update.msg_id) if edited is None else (edited, edited.peer_id, edited.id)
+            signs, who = _reactions_of(source), _reacted_of(source)
+            if signs and not who:
+                return   # only counted, nobody named: what is known stays
+            callback(int(utils.get_peer_id(peer)), int(mid), signs, who)
 
-        self._client.add_event_handler(handler, events.Raw(types.UpdateMessageReactions))
+        self._client.add_event_handler(handler, events.Raw([types.UpdateMessageReactions, types.UpdateEditMessage]))
 
     async def connect(self) -> None:
         await self._client.connect()

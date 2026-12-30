@@ -28,6 +28,7 @@ from .shared_clients import SharedClients
 MAX_CHATS = 50
 CATCH_UP_LIMIT = 50
 RECONCILE_LIMIT = 20
+UNKNOWN_SECONDS = 30  # a reaction under a message not held here: the chat is read again, at most this often
 MAX_WAIT = 10  # seconds; below the plugin's socket timeout (15 s)
 
 
@@ -38,6 +39,7 @@ class _Chat:
     title: str
     last_polled: float
     messages: dict[int, TgMessage] = field(default_factory=dict)
+    unknown: bool = False            # somebody reacted to a message that is not here
     fetched_at: float | None = None  # last read from Telegram; None — never since the connection opened
 
     def add(self, m: TgMessage, limit: int) -> None:
@@ -117,7 +119,8 @@ class WatchHub:
                 chat = _Chat(chat_id, topic_id, rec.get_chat_permissions(chat_id).title, now)
                 account.chats[key] = chat
             chat.last_polled = now
-            if wait == 0 and (chat.fetched_at is None or now - chat.fetched_at >= self.reconcile_seconds):
+            if wait == 0 and (chat.fetched_at is None or now - chat.fetched_at >= (
+                    min(UNKNOWN_SECONDS, self.reconcile_seconds) if chat.unknown else self.reconcile_seconds)):
                 wait = await self._fetch(account, chat, uid, mode, now)
         out = self._answer(account, specs)
         if hold and not wait and not any(c["messages"] for c in out):
@@ -214,12 +217,17 @@ class WatchHub:
                 self._wake(connection_id, (chat_id, topic_id))
 
     def _on_reactions(self, connection_id: str, chat_id: int, message_id: int, signs: list[str], who: list[TgReaction]) -> None:
-        """The event names no topic: the chat (topic) that holds the message is its own. A message nobody holds is left alone."""
+        """The event names no topic: the chat (topic) that holds the message is its own. One that nobody holds was most likely
+        sent through this very connection (Telegram does not push it back): the next look reads the chat again."""
         account = self._accounts.get(connection_id)
         if account is None:
             return
-        for key, chat in account.chats.items():
-            if key[0] == chat_id and (m := chat.messages.get(message_id)) is not None:
+        chats = {key: chat for key, chat in account.chats.items() if key[0] == chat_id}
+        if any(not r.own for r in who) and not any(message_id in chat.messages for chat in chats.values()):
+            for chat in chats.values():
+                chat.unknown = message_id > min(chat.messages, default=0) or chat.unknown
+        for key, chat in chats.items():
+            if (m := chat.messages.get(message_id)) is not None:
                 chat.messages[message_id] = replace(m, reactions=signs, reacted=who)
                 if m.sender_id == account.own_id and any(not r.own for r in who):
                     self._wake(connection_id, key)
@@ -239,7 +247,7 @@ class WatchHub:
             return exc.seconds
         for m in msgs:
             chat.add(m, self.buffer_limit)
-        chat.fetched_at = now
+        chat.fetched_at, chat.unknown = now, False
         return 0
 
     def _flood(self, connection_id: str, uid: int, mode: str, seconds: int) -> None:
