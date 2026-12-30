@@ -40,6 +40,24 @@ export function waitOver(c: Card, now: Date): boolean {
   return Boolean(c.waiting?.back) && backTime(c.waiting!.back!) < now.getTime();
 }
 
+/**
+ * A case nobody recorded the writers of gets them when this one record writes the step and all of the wait anew, with a new
+ * date ahead: nothing old is left in what its check goes by. Here for both: whether the record is taken and what it does.
+ */
+export function writtenAnew(c: Card, a: SetArgs, now: Date): boolean {
+  return !c.hands?.length && !!a.writers?.length && !a.noWaiting && [a.next, a.waitingWho, a.waitingWhat, a.waitingBack].every(v => v?.trim())
+    && backTime(a.waitingBack!) > now.getTime() && (!c.byId || Number.isSafeInteger(Number(c.byId)) && Number(c.byId) > 0);
+}
+
+/** What to do with such a case now: the record that will be taken. */
+export function anewWay(c: Card, now: Date): string {
+  const whole = `--next "…" --waiting-who "…" --waiting-what "…" --waiting-back <новый срок>`, asked = raised(c), later = `case set ${c.id} --later <номер сообщения> ${whole} --note "<кто и что сказал>"`;
+  if (asked) return `вопрос поднят поручившему (сообщение ${asked.message}), жди решения; ответил — одной командой ${later}`;
+  if (reminders(c) >= REMINDERS) return `напоминали ${reminders(c)} раза, больше не напоминай: подними вопрос поручившему там, где поручили (case set ${c.id} --raised <номер сообщения>); ответил — одной командой ${later}`;
+  if (c.unsigned && (reminders(c) || waitOver(c, now))) return `одной командой вместе с шагом, который сделан: case set ${c.id} --reminded <номер сообщения> ${whole}, или ${later}`;
+  return `одной командой case set ${c.id} ${whole}`;
+}
+
 const WAYS = "напомнил человеку — --reminded <номер сообщения> --waiting-back <новый срок>; "
   + "поднял поручившему — --raised <номер сообщения>; ответ пришёл или больше не ждём — --no-waiting --note \"<что ответили или почему>\"; "
   + "человек или поручивший назвал другой срок — --later <номер сообщения> --waiting-back <срок> --note \"<кто и что сказал>\"; либо case close с причиной";
@@ -54,6 +72,8 @@ export function waitStep(c: Card, a: SetArgs, now: Date): { words?: string; refu
   if (a.waitingBack && !Number.isFinite(backTime(a.waitingBack))) throw new Error(`--waiting-back — дата, например ${now.toISOString().slice(0, 10)}T15:00:00+03:00`);
   if (!steps.length) {
     if (!a.act || a.quiet) return {};
+    // Once for a case: the date moves without a step, or its check would stay without rights for good. The reminders stay counted.
+    if (writtenAnew(c, a, now) && !c.unsigned && !asked && reminders(c) < REMINDERS) return { words: "шаг и ожидание записаны заново" };
     const another = Boolean(a.waitingWho && c.waiting?.who && !samePerson(a.waitingWho, c.waiting.who));
     // An overdue wait, or one with reminders, ends or passes to another person, only with the reason: the count starts anew after it.
     if ((a.noWaiting || another) && (asked || reminders(c) || waitOver(c, now)) && !a.note?.trim())
@@ -93,14 +113,15 @@ export function waitStep(c: Card, a: SetArgs, now: Date): { words?: string; refu
 }
 
 /** The card after the record; `had` — the wait before it. A settled question stays on the card as done: its day counts. */
-export function applyWait(c: Card, a: SetArgs, had: Card["waiting"], now: Date): void {
+export function applyWait(c: Card, a: SetArgs, had: Card["waiting"], now: Date, anew = false): void {
   const at = now.toISOString(), settle = () => {
     if (c.raised && !c.raised.done && c.state === "decision" && !a.state) c.state = c.waiting ? "waiting" : "open";
     if (c.raised) c.raised.done = true;
     c.reminded = null;
   };
-  if (a.noWaiting || (c.waiting && !had) || (a.waitingWho && had?.who && !samePerson(a.waitingWho, had.who))) {
-    settle();
+  const another = a.waitingWho && had?.who && !samePerson(a.waitingWho, had.who);
+  if (a.noWaiting || (c.waiting && !had) || another) {
+    if (!anew || !had) settle();
     if (c.waiting) c.waiting.since = at;
   }
   if (a.reminded !== undefined) c.reminded = { count: (c.reminded?.count ?? 0) + 1, message: a.reminded, at };

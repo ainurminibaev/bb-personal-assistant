@@ -10,7 +10,7 @@ import {
   readIndex, recordCleanup, releaseDeliveryLease, setCase, workState,
   type Card, type DeliveryTarget, type IndexRow,
 } from "./cases";
-import { overdueReport, type WaitView } from "./case-waits";
+import { overdueReport, raised, waitOver, type WaitView } from "./case-waits";
 import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
 import { cleanUpCase, closerOf, writersOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
@@ -930,7 +930,7 @@ export async function runCase(
         // Nobody recorded who wrote it: the check of its date would come without the working tools until the step is written anew.
         for (const r of listCases(root, scope)) {
           const c = r.state === "closed" ? null : cardOfRow(root, r);
-          if (c?.waiting?.back && !c.hands?.length && (c.chatKind === "group" || /^tg:-/.test(c.chat))) problems.push(`${c.id}: не записано, кто вёл дело. Запиши шаг и ожидание заново, как сказано в unsigned у case show ${c.id}.`);
+          if (c?.waiting?.back && !c.hands?.length && !(raised(c) && !waitOver(c, new Date())) && (c.chatKind === "group" || /^tg:-/.test(c.chat))) problems.push(`${c.id}: не записано, кто вёл дело. Запиши шаг и ожидание заново, как сказано в unsigned у case show ${c.id}.`);
         }
         // С162: did the programs bring what they were set for? Once a day over all the cases, then the count begins anew.
         // A person at the terminal only looks: the count stays for the agent.
