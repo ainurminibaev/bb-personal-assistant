@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.71
+
+Bridge 0.9.125 and Tool Catalog 0.4.3, as for 0.4.70.
+
+- Cases kept from earlier versions: when the date of a wait comes, the check goes with the rights of those who led the case. The daily review
+  writes the step and the wait of such a case anew, by what is known now; until then the check has no working tools.
+- The daily review counts as the owner's turn in the record of who wrote a case.
+- A check that has no tool for the source says so, does not report a failure of what it did not try, and does not ask for the assignment again.
+
 ## 0.4.70
 
 Needs bridge 0.9.125, the bridge first, and Tool Catalog 0.4.3, as 0.4.69 does. Run the installer so that the guard is renewed. The setting
