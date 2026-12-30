@@ -13,7 +13,7 @@ import {
 import { overdueReport, raised, waitOver, type WaitView } from "./case-waits";
 import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
-import { cleanUpCase, closerOf, writersOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
+import { cleanUpCase, closerOf, writersOf, closerWords, closingRefusal, waitingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
 import { DAILY_ASK } from "./daily-ask";
 import { programResults } from "./own-runs";
 import { editLedger, endedLines, endWords, lostWords, messageOut, readLedger, settled, type PlaceMessage, type Rec, notResult, resultTurn } from "./assignment-ends";
@@ -858,7 +858,7 @@ export async function runCase(
         const res = outcomeFlags(f);
         if (res.error) return { exitCode: 2, stderr: res.error };
         const closer: Closer = terminal ? "unknown" : await closerOf(bb.sdk, ctx.threadId!);
-        const refusal = terminal ? null : closingRefusal(asked, closer, ctx.threadId!);
+        const refusal = terminal ? null : closingRefusal(asked, closer, ctx.threadId!) ?? waitingRefusal(asked, closer);
         if (refusal) return { exitCode: 1, stderr: refusal };
         const by = terminal ? "из терминала сервера" : closerWords(asked, closer);
         // Not a refusal: the result line is the agent's words. Only a reminder of the mark the case has, as seen here.

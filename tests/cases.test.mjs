@@ -374,8 +374,20 @@ test("a participant can have closed only a case they gave, in their own chat; wh
   // The agent itself: a turn with no person's words, and the case's working subthread whoever writes in the chat.
   t.state.author = turn();
   const own = await make("503");
-  assert.equal((await t.run("group", "close", own)).exitCode, 0);
-  assert.match(cardOf(t.root, own), /закрыто \(без просьбы в Telegram\)/);
+  // ...not while the answer is still waited for: "no answer yet" is no result.
+  await t.run("group", "set", own, "--waiting-who", "Вера", "--waiting-what", "размер", "--waiting-back", "2099-01-01T10:00:00Z");
+  const waits = cardOf(t.root, own), early = await t.run("group", "close", own, "--result", "ответа пока нет");
+  assert.equal(early.exitCode, 1);
+  assert.match(early.stderr, /ещё стоит ожидание \(Вера, до 2099-01-01.*дело остаётся открытым/);
+  assert.equal(cardOf(t.root, own), waits); assert.ok(!t.state.deleted.includes("proj:auto_503"));
+  assert.equal((await t.run("group", "set", own, "--no-waiting")).exitCode, 0);
+  assert.equal((await t.run("group", "close", own, "--result", "Вера прислала размер")).exitCode, 0);
+  assert.match(cardOf(t.root, own), /закрыто \(без просьбы в Telegram\): Вера прислала размер/);
+  // The one who gave it closes it all the same, waited for or not, with no result named.
+  t.state.author = turn(); const asked = await make("506");
+  await t.run("group", "set", asked, "--waiting-who", "Вера", "--waiting-what", "размер", "--waiting-back", "2099-01-01T10:00:00Z");
+  t.state.author = turn(506);
+  assert.equal((await t.run("group", "close", asked)).exitCode, 0);
   const worked = await make("504");
   t.state.author = turn(502);
   assert.equal((await t.run("group-task", "close", worked)).exitCode, 0);

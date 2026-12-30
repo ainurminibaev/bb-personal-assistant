@@ -123,6 +123,18 @@ export function closingRefusal(card: Card, closer: Closer, threadId: string): st
     + ` ${nothing} ${INSTEAD(card)}`;
 }
 
+/**
+ * «No answer yet» is not a result. While the card says somebody or some date is waited for, a turn nobody asked to close
+ * the case (its check, its working subthread) does not close it: the wait is ended by a word of its own.
+ */
+export function waitingRefusal(card: Card, closer: Closer): string | null {
+  if (!card.waiting || card.state === "closed" || (typeof closer === "object" && closer.people.length)) return null;
+  const { who, back } = card.waiting, what = [who, back && `до ${back}`].filter(Boolean).join(", ");
+  return `В деле ${card.id} ещё стоит ожидание${what ? ` (${what})` : ""}, а закрыть его никто не просил. Ничего не закрыто и не снято. `
+    + `Ответа нет — дело остаётся открытым: скажи об этом там, где поручили, и запиши следующий шаг и новую проверку: case set ${card.id} --next … --waiting-back …. `
+    + `Ответ получен или дело сделано — case set ${card.id} --no-waiting, потом закрой.`;
+}
+
 /** The closer in words, for the card's journal. */
 export function closerWords(card: Card, closer: Closer): string {
   if (closer === "subthread") return "закрыл рабочий подтред";
