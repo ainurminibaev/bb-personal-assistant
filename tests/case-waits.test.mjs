@@ -214,7 +214,7 @@ test("nothing to tell on a case raised already: the mark is put, the week goes o
   const c = card(); record(c, { raised: "55" }); const first = { ...c.raised };
   assert.throws(() => record(c, { raised: "56" }, later(1)), /не раньше чем через неделю/);
   assert.equal(record(c, { raised: "56", nothing: true }, later(1)), "сообщение 56: сообщить пока нечего");
-  assert.deepEqual(c.raised, first); assert.equal(c.waiting.nothing, true); assert.doesNotMatch(c.next + c.waiting.what, SILENT);
+  assert.deepEqual(c.raised, { ...first, last: "56" }); assert.equal(c.waiting.nothing, true); assert.doesNotMatch(c.next + c.waiting.what, SILENT);
   // The same first message; and a week later a new message is a new week.
   const same = card(); record(same, { raised: "55" }); record(same, { raised: "55", nothing: true }, later(2)); assert.equal(same.raised.at, first.at); assert.equal(same.waiting.nothing, true);
   record(c, { raised: "70", nothing: true }, later(8)); assert.equal(c.raised.message, "70"); assert.equal(c.raised.at, later(8).toISOString());

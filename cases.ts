@@ -59,7 +59,7 @@ export interface Card {
   waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[]; nothing?: boolean } | null;   // people — see hands; nothing — nothing to tell (case-waits.ts)
   hands?: number[];        // С181: everybody in whose turns the title and the next step were written, by the bridge; absent — not all are known
   reminded?: { count: number; message: string; at: string } | null;   // reminders without an answer (case-waits.ts)
-  raised?: { message: string; at: string; done?: boolean } | null;   // the question put to who gave the case: it waits for their decision
+  raised?: { message: string; at: string; done?: boolean; last?: string } | null;   // the question put to who gave the case: it waits for their decision; last — a later message of the same raise
   schedules: string[];     // BB schedules of this case; on a closed card — those its clean-up has not removed yet
   handed?: string[];       // schedules a closed case left to the open cases that share them: the last of those removes them
   statusThread?: string | null;   // the small thread that posts the statuses of a long task
@@ -97,6 +97,13 @@ export function normalizeDeliveryTarget(d: DeliveryTarget | null | undefined): D
   // Never store both person and chat/topic: person targets a private chat, chat/topic targets a group.
   if (person) return { person, ...(replyTo ? { replyTo } : {}) };
   return { ...(chat ? { chat } : {}), ...(topic ? { topic } : {}), ...(replyTo ? { replyTo } : {}) };
+}
+
+/** The delivered message is the one that raised the case. Numbers repeat between chats: the delivery went to the case's own one. */
+function raisedBy(c: Card): boolean {
+  const d = c.delivered, own = /^tg:(-?\d+)/.exec(c.chat ?? "")?.[1], to = /^(?:чат|личка:) ([^,]+)/.exec(d?.target ?? "");
+  if (!d || d.uncertain || !c.raised || !own || !to || ![c.raised.message, c.raised.last].some(n => n !== undefined && String(n) === String(d.messageId))) return false;
+  return to[1] === own || to[0].startsWith("личка") && !own.startsWith("-") && to[1] === c.by;
 }
 
 export function formatDeliveryTarget(d: DeliveryTarget | null | undefined): string {
@@ -413,7 +420,9 @@ export function acquireDeliveryLease(
     }
     // Once per term of the case's schedule: what was sent before the last term belongs to an earlier one.
     const term = opts.term, earlier = term?.last != null && term.last > new Date(c.delivered?.started ?? c.delivered?.at ?? NaN).getTime();
-    if (c.delivered && !opts.force && !earlier && !(opts.final && !c.delivered.uncertain)) {
+    // «No answer yet» went out and raised the case: the answer itself is a new word, once the card says that the wait is over.
+    const noAnswer = raisedBy(c), came = noAnswer && !c.waiting;
+    if (c.delivered && !opts.force && !earlier && !came && !(opts.final && !c.delivered.uncertain)) {
       const when = `${c.delivered.at}${typeof c.delivered.messageId === "number" ? `, msg ${c.delivered.messageId}` : ""}`;
       const next = term?.unknown ? ` Срок расписания узнать не удалось (${term.unknown}): если это итог нового срока, повтори ту же команду через минуту.`
         : term?.next ? ` Итог следующего срока (${new Date(term.next).toISOString()}) уйдёт как обычно.` : "";
@@ -421,7 +430,7 @@ export function acquireDeliveryLease(
         const note = c.delivered.note ? ` (${c.delivered.note})` : "";
         return { ok: false as const, code: "delivery_uncertain", message: `delivery_uncertain: предыдущая отправка по делу ${c.id} (${when}) не подтверждена или выполнена частично${note}. Посмотри в чате, дошло ли: дошло — ничего не отправляй; точно не дошло — скажи об этом тому, кто поручил: ещё раз (--force) отправляй, только если человек попросит.${next}` };
       }
-      return { ok: false as const, code: "already_delivered", message: `already_delivered: итог по делу ${c.id} уже доставлен (${when}), второй раз не отправляй: человек его видит.${next}` };
+      return { ok: false as const, code: "already_delivered", message: `already_delivered: итог по делу ${c.id} уже доставлен (${when}), второй раз не отправляй: человек его видит.${next}${noAnswer ? ` Это было «ответа пока нет». Ответ пришёл — сначала case set ${c.id} --no-waiting --note "<кто и когда ответил>", потом та же команда.` : ""}` };
     }
     if (c.delivering) {
       const age = now.getTime() - new Date(c.delivering.at).getTime();

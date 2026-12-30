@@ -856,6 +856,22 @@ if (mode === "ok") {
     assert.match(dup.stderr, /already_delivered/);
     assert.equal(readFileSync(logFile, "utf8").trim().split("\n").length, 1);
 
+    // «No answer yet» raised the case: the answer goes out once, when the card says that the wait is over, and only in the case's own chat.
+    const file = join(root, "local", "cases", `${id}.md`), put = (k, v) => writeFileSync(file, readFileSync(file, "utf8").replace(new RegExp(`^${k}: .*$`, "m"), `${k}: ${JSON.stringify(v)}`));
+    const kept = readFileSync(file, "utf8"), wait = { who: "Вера", what: "размер", back: "2026-12-01T10:00:00Z", since: "2026-11-30T10:00:00Z" }, at = new Date().toISOString();
+    const try_ = async () => { const r = await run("group-task", "deliver", id, "--text", "Размер 6 метров"); if (r.exitCode) assert.match(r.stderr, /already_delivered/); return r; };
+    put("waiting", wait); put("raised", null); let no = await try_(); assert.equal(no.exitCode, 1, "sent, not recorded: the turn broke"); assert.doesNotMatch(no.stderr, /--no-waiting/);
+    put("raised", { message: "901", at }); no = await try_(); assert.equal(no.exitCode, 1, "the answer is not recorded"); assert.match(no.stderr, /ответа пока нет.*--no-waiting/); assert.doesNotMatch(no.stderr, /--force/);
+    put("waiting", null); const target = JSON.parse(/^delivered: (.*)$/m.exec(readFileSync(file, "utf8"))[1]);
+    put("delivered", { ...target, target: "чат -100777, ответ на #1" }); assert.equal((await try_()).exitCode, 1, "the same number in another chat");
+    put("delivered", target); put("raised", { message: "900", at }); assert.equal((await try_()).exitCode, 1, "raised by another message");
+    for (const extra of [{ message: "901" }, { message: "901", done: true }, { message: "700", last: "901", done: true }]) {
+      writeFileSync(file, kept); put("waiting", null); put("raised", { at, ...extra }); put("delivered", { ...target, messageId: 901 });
+      const went = await try_(); assert.equal(went.exitCode, 0, went.stderr);
+      put("delivered", { ...JSON.parse(/^delivered: (.*)$/m.exec(readFileSync(file, "utf8"))[1]), messageId: 902 }); assert.equal((await try_()).exitCode, 1, "once");
+    }
+    writeFileSync(file, kept);
+
     writeFileSync(modeFile, "refuse");
     const refused = await run("group", "deliver", dmId, "--text", "Попытка");
     assert.equal(refused.exitCode, 1);

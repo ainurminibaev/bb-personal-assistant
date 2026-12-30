@@ -160,7 +160,8 @@ export function applyWait(c: Card, a: SetArgs, had: Card["waiting"], now: Date, 
   }
   if (a.reminded !== undefined) c.reminded = { count: (c.reminded?.count ?? 0) + 1, message: a.reminded, at };
   if (a.raised !== undefined) {
-    if (!(a.nothing && sameRaise(c, a, now))) c.raised = { message: a.raised, at };
+    if (a.nothing && sameRaise(c, a, now)) c.raised!.last = a.raised;
+    else c.raised = { message: a.raised, at };
     // Nobody was awaited: now it is the giver, and the case comes back in a week.
     if (!c.waiting) c.reminded = null;
     c.waiting ??= { who: c.by || "поручивший", what: "решение", since: at, back: new Date(now.getTime() + RAISED_FOR).toISOString() };
