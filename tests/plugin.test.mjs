@@ -406,7 +406,9 @@ test("turn rules include case-reply recording across chats and checking recipien
   // Mycelium step 1: the rule that code forbade («во всех местах, включая личку») is replaced by traces and coverage.
   assert.match(rules, /Человек сообщил рабочее .*не в разговоре своего дела, или дела нет, — `trace add --outcome .*отметит дело/);
   assert.match(rules, /Перед «нет \/ не сделано \/ не поступало», и по расписанию тоже, смотри следы/);
-  assert.match(rules, /чего не видишь — так и скажи: «в личке не вижу»/);
+  // С183: the state of its own questions is known to the agent, so it says «ответа пока нет», not that it cannot see.
+  assert.match(rules, /свои вопросы \(`ask-outcome --status`\).*нигде нет — «ответа пока нет» и что дальше/);
+  assert.doesNotMatch(rules, /в личке не вижу/);
   assert.doesNotMatch(rules, /во всех своих местах, включая личку/);
   assert.match(rules, /Перед отправкой человеку сверь по списку мест, что он есть в этом чате/);
   assert.match(rules, /Причину отказа не выдумывай и на владельца не ссылайся, если он этого не говорил/);
@@ -479,4 +481,19 @@ test("0.4.14 step 1 mycelium: turn rules and task-tracking skill instruct saving
   assert.match(skill, /undelivered/);
   const srv = readFileSync(new URL("../server.ts", import.meta.url), "utf8");
   assert.match(srv, /case deliver <id>/);
+});
+
+test("С183: by the deadline the agent looks at its question and the traces, then says one definite thing", async () => {
+  const { readFileSync } = await import("node:fs");
+  const skill = readFileSync(new URL("../.bb/skills/task-tracking/SKILL.md", import.meta.url), "utf8");
+  const at = skill.indexOf("**The time came and somebody's answer was awaited.**");
+  assert.ok(at > 0);
+  const step = skill.slice(at, skill.indexOf("\n\nA run of a schedule", at));
+  assert.match(step, /ask-outcome --status/);
+  assert.match(step, /trace find/);
+  assert.match(step, /never ask a second time/);
+  assert.match(step, /not delivered/);
+  assert.match(step, /--moves-until/);
+  assert.match(step, /asked not to pass it on/);
+  assert.match(step, /usage line/);
 });

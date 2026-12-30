@@ -23,6 +23,14 @@ For the next step set a one-off schedule on the subthread, named `<case id>: <st
 
 The prompt of a check starts with `case show <id>`, and the run follows it. Its `received` field — a result reached elsewhere — is enough to answer «сделано» where the task was given; it says what may be said there. That a result was received, how (in person, in the tracker) and when is not private; what was said there is: never retell it, and never write into a check's prompt a ban on saying that the result was received. No access to that conversation or to the tracker is not «не подтверждено»; a case with a received result is never closed as «итога не вижу».
 
+**The time came and somebody's answer was awaited.** First find out what is known: `case show <id>`, your questions — `bb telegram-projects ask-outcome --status`, and the traces — `bb personal-assistant trace find "<subject>"` (they may have told the decision elsewhere without answering the question). Then one message where the task was given:
+
+- There is an answer or a decision — its working substance in your own words, no quotes and nothing personal, and the next step; never ask a second time. They asked not to pass it on — say that the answer has come and whom to ask about the details, nothing of what is in it.
+- There is none — «ответа пока нет», what is ready, what you do next and when you look again. Move this check to that time, within its `--moves-until` limit; past the limit or a person's term ask whoever set it. The time you name is that of the check, not a new term of the task.
+- The question was not delivered — say so and choose another way to reach the person (skill `tell-person`); that is not their silence.
+
+Never write «не вижу» or «личная переписка недоступна»: the state of your own question is open to you. Exit code 2 with a usage line — the bridge is older and does not tell it: go by the card and the traces.
+
 A run of a schedule cannot create a new schedule, but it can move its own — the one from the case card, by two commands, each in a call of its own (not joined with `&&`):
 
 1. `bb automation update <id> --project <project> --at <time with the offset, 2026-01-31T09:00:00+03:00>`
