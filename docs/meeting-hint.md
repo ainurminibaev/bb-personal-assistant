@@ -76,11 +76,13 @@ there is nothing to do: the portal counts other answers as failures.
    of the settings both as the handler and as the path of the first installation.
 7. `install.sh hint status` shows the code of the application and the mode; compare the code with the portal's form and see that the
    mode is `trial: only the meetings of …; events that name nobody: refused` with the right numbers. Then `install.sh hint enable <code>`; it answers with the mode too.
-8. Trial meetings, made by the people of the list, with nobody invited who should not see the hint: a single one and a series. Each gets
-   one hint. Then one with a guest from outside, and see what a connected Google or Outlook calendar with many meetings ahead does:
-   whether its owner gets a notice for each. A meeting of somebody not on the list gets nothing. No hint in a trial meeting: see
-   `journalctl -u meeting-hint`. "The event does not name the person" — see "Whose meetings"; no line at all — the number in the list is
-   not that person's, or another person hosts the meeting.
+8. The first trial meeting, made by a person of the list, and at once `journalctl -u meeting-hint`: does the portal name the person in
+   its events? "The event does not name the person" — stop here and ask the owner; `trial_reads_unnamed` is not switched on without
+   their word. `told_in_chat` or `told_host` — it does, go on. No line at all — the number in the list is not that person's, or another
+   person hosts the meeting.
+   Then a series, a meeting with a guest from outside, and what a connected Google or Outlook calendar with many meetings ahead does:
+   whether its owner gets a notice for each. One hint for each meeting and series, none for a meeting of somebody not on the list.
+   Invite nobody who should not see the hint.
 9. For everyone, a decision of its own: in the settings `"hints_for": "everyone"`, then `install.sh install <settings.json>` again and
    `install.sh hint status` — the mode is `for everyone`. The address and the application stay as they are. Back to a trial the same way.
 
