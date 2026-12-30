@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
         work = self.hint.accept(form, now)
         if work:
             work()
-        return bool(work)
+        return bool(work) and work is not mh.nothing
 
     def kept(self):
         return b"".join(p.read_bytes() for p in self.dir.iterdir() if p.name != "settings.json")
@@ -168,14 +168,15 @@ class Trial(Base):
         self.ready()
         self.trial([3, 5])
 
-    def trial(self, value):
-        self.config.write_text(json.dumps({**self.settings, "hints_for": value}))
+    def trial(self, value, **more):
+        self.config.write_text(json.dumps({**self.settings, "hints_for": value, **more}))
 
     def told(self):
         with self.state.open() as db:
             return [x[0] for x in db.execute("select meeting from told order by meeting")]
 
     def test_a_meeting_of_a_person_of_the_list_gets_one_hint(self):
+        self.trial([3, 5], trial_reads_unnamed=True)
         for number, maker in ((500, {"user_id": "3"}), (501, {})):   # named by the event, and not named
             self.portal.calls.clear()
             self.portal.answers["calendar.event.getbyid"] = meeting(ID=str(number), PARENT_ID=str(number))
@@ -200,7 +201,40 @@ class Trial(Base):
         self.portal.answers["calendar.event.getbyid"] = meeting()
         self.assertTrue(self.go(event(user_id="3"), now=1000))
 
+    def test_an_event_that_names_nobody_is_refused_and_said_once(self):
+        self.portal.answers["calendar.event.getbyid"] = meeting()
+        for more in ({}, *({"trial_reads_unnamed": x} for x in (False, None, "true", 1, [True]))):
+            self.trial([3, 5], **more)
+            self.hint.unnamed_said = False   # as after a start of the service
+            self.said.clear()
+            for n in (500, 501, 502):
+                self.assertFalse(self.go(event(n)), more)
+                self.assertFalse(self.go(event(n, user_id="")), more)
+            self.assertEqual(len(self.said), 1, more)
+            self.assertIn("does not name the person", self.said[0])
+            self.assertNotRegex(self.said[0], r"\d")
+        self.assertEqual((self.portal.calls, self.told()), ([], []))
+        self.assertTrue(self.go(event(user_id="3")))   # a named one goes its way
+        self.assertEqual(self.portal.methods().count("im.message.add"), 1)
+
+    def test_for_everyone_an_event_that_names_nobody_goes_whatever_the_other_setting(self):
+        self.portal.answers["calendar.event.getbyid"] = meeting()
+        for n, more in enumerate(({}, {"trial_reads_unnamed": False}, {"trial_reads_unnamed": "x"}), 600):
+            self.trial("everyone", **more)
+            self.portal.answers["calendar.event.getbyid"] = meeting(ID=str(n), PARENT_ID=str(n))
+            self.assertTrue(self.go(event(n)))
+        self.assertEqual(self.portal.methods().count("im.message.add"), 3)
+
+    def test_the_portal_is_answered_taken_when_there_is_nothing_to_do(self):
+        for form in (event(user_id="4"), event(), event(user_id="3", access_token=None), {**event(), "event": "ONCALENDARENTRYDELETE"}):
+            self.assertIs(self.hint.accept(form), mh.nothing)
+        self.state.put(enabled=0)
+        self.assertIs(self.hint.accept(event(user_id="3")), mh.nothing)
+        for form in (event(application_token="another"), event(member_id="another"), event(domain="other.bitrix24.com")):
+            self.assertIsNone(self.hint.accept(form))
+
     def test_somebody_else_not_named_by_the_event_the_meeting_is_read_and_left(self):
+        self.trial([3, 5], trial_reads_unnamed=True)
         for other in ({"MEETING_HOST": "4", "CREATED_BY": "4"}, {"MEETING_HOST": "4"}, {"CREATED_BY": "4"}, {"MEETING_HOST": None}, {"CREATED_BY": ""},
                       {"MEETING_HOST": "4", "CREATED_BY": "4", "MEETING": {}}, {"MEETING_HOST": [3]}):
             for named in ({}, {"user_id": "3"}):
@@ -216,6 +250,7 @@ class Trial(Base):
         self.assertEqual((self.said, self.told()), ([], []))
 
     def test_what_failed_for_a_person_not_named_leaves_no_line(self):
+        self.trial([3, 5], trial_reads_unnamed=True)
         for answer in ((500, {"error": "INTERNAL"}), [], {"ID": "9"}):
             self.portal.answers["calendar.event.getbyid"] = answer
             self.go(event())
@@ -250,8 +285,10 @@ class Trial(Base):
     def test_status_and_enabling_say_the_mode(self):
         env = {**os.environ, "MEETING_HINT_CONFIG": str(self.config), "STATE_DIRECTORY": str(self.dir)}
         run = lambda *a: subprocess.run([sys.executable, "-I", str(D / "meeting_hint.py"), *a], env=env, capture_output=True, text=True)
-        for value, says in (([5, 3], "trial: only the meetings of 3, 5"), ("everyone", "for everyone")):
-            self.trial(value)
+        for value, more, says in (([5, 3], {}, "trial: only the meetings of 3, 5; events that name nobody: refused"),
+                                  ([3], {"trial_reads_unnamed": True}, "trial: only the meetings of 3; events that name nobody: the meeting is read once"),
+                                  ("everyone", {}, "for everyone")):
+            self.trial(value, **more)
             self.assertEqual(json.loads(run("status").stdout)["mode"], says)
             self.assertIn(says, run("enable", "local.app.1").stdout)
             self.assertIn(says, run("check").stdout)
@@ -291,15 +328,15 @@ class WhoAsks(Base):
     def test_no_more_than_the_limit_in_a_minute(self):
         self.ready()
         self.portal.answers["calendar.event.getbyid"] = None
-        done = [self.hint.accept(event(), 1000) is not None for _ in range(mh.PER_MINUTE + 5)]
+        done = [self.hint.accept(event(), 1000) is not mh.nothing for _ in range(mh.PER_MINUTE + 5)]
         self.assertEqual(done.count(True), mh.PER_MINUTE)
-        self.assertIsNotNone(self.hint.accept(event(), 1061))
+        self.assertIsNot(self.hint.accept(event(), 1061), mh.nothing)
 
     def test_forged_installations_do_not_use_up_the_limit(self):
         self.ready()
         for _ in range(mh.PER_MINUTE + 5):
             self.assertIsNone(self.hint.accept(install(application_token="another"), 1000))
-        self.assertIsNotNone(self.hint.accept(event(), 1000))
+        self.assertNotIn(self.hint.accept(event(), 1000), (None, mh.nothing))
 
 
 class Installation(Base):
@@ -415,7 +452,7 @@ class Service(Base):
         self.assertEqual(self.post(b"&".join(b"a%d=1" % i for i in range(80)))[0], 400)
         self.assertEqual(self.post(form() + b"&data[id]=9")[0], 403)
         self.assertEqual(self.post(form(application_token="another"))[0], 403)
-        self.assertEqual(self.post(form(access_token=None))[0], 403)
+        self.assertEqual(self.post(form(access_token=None))[0], 200)
         self.log.flush()
         text = Path(self.log.name).read_text()
         self.assertEqual(text, "meeting 500: no_key\n")

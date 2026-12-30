@@ -23,9 +23,15 @@ meeting, for an hour. With that key the service reads this meeting and sends the
 | `"everyone"` | every new meeting |
 | nothing, an empty list, a wrong number, a broken file | refused: not installed, not enabled; a running service sends nothing and says so in its journal |
 
-In a trial a meeting of anybody else gets no hint, no notice, no line in the journal and no record. When the event itself names the
-person (`auth[user_id]`), nothing is asked of the portal with that person's key. The documentation of the portal does not promise
-this field: without it the service reads the meeting, once, sees that it is not of the trial, and stops there.
+In a trial a meeting of anybody else gets no hint, no notice, no line in the journal and no record. The event names its person
+(`auth[user_id]`); one who is not of the list — nothing is asked of the portal with that person's key.
+
+The documentation of the portal does not promise this field. An event without it is refused as well, and the journal says so once
+after each start of the service. If the trial shows that the portal never names the person, `"trial_reads_unnamed": true` in the
+settings lets the service read such a meeting, once, with the key of whoever made it, to see whether it is of the trial; one that is
+not is left there without a trace. That is a reading of other people's meetings: the owner decides. Only `true` allows it; with
+`"everyone"` the field means nothing.
+
 The hint is written into the chat of the meeting, so everybody invited to a trial meeting sees it.
 
 ## What it can and cannot do
@@ -46,7 +52,8 @@ included, so the service is a program of its own:
 | Limits | 60 events a minute, 8 at once, 8 KB a request, 128 MB of memory |
 
 A request counts as the portal's when its `application_token`, `member_id` and domain are the ones known since installation.
-Everything else gets a refusal before anything is asked of the portal.
+Everything else gets a refusal (403) before anything is asked of the portal. An event of the portal itself is answered 200 even when
+there is nothing to do: the portal counts other answers as failures.
 
 ## Installation
 
@@ -68,11 +75,12 @@ Everything else gets a refusal before anything is asked of the portal.
 6. An administrator of the portal makes a local application: "script only, no interface", rights `calendar` and `im`, the address
    of the settings both as the handler and as the path of the first installation.
 7. `install.sh hint status` shows the code of the application and the mode; compare the code with the portal's form and see that the
-   mode is `trial: only the meetings of …` with the right numbers. Then `install.sh hint enable <code>`; it answers with the mode too.
+   mode is `trial: only the meetings of …; events that name nobody: refused` with the right numbers. Then `install.sh hint enable <code>`; it answers with the mode too.
 8. Trial meetings, made by the people of the list, with nobody invited who should not see the hint: a single one and a series. Each gets
    one hint. Then one with a guest from outside, and see what a connected Google or Outlook calendar with many meetings ahead does:
-   whether its owner gets a notice for each. A meeting of somebody not on the list gets nothing. No hint in a trial meeting and no
-   line in `journalctl -u meeting-hint` — the number in the list is not that person's, or another person hosts the meeting.
+   whether its owner gets a notice for each. A meeting of somebody not on the list gets nothing. No hint in a trial meeting: see
+   `journalctl -u meeting-hint`. "The event does not name the person" — see "Whose meetings"; no line at all — the number in the list is
+   not that person's, or another person hosts the meeting.
 9. For everyone, a decision of its own: in the settings `"hints_for": "everyone"`, then `install.sh install <settings.json>` again and
    `install.sh hint status` — the mode is `for everyone`. The address and the application stay as they are. Back to a trial the same way.
 

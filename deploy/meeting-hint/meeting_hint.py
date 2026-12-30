@@ -7,6 +7,8 @@ called, only at the portal named in the settings, and neither the key nor anythi
 
 Whose meetings get a hint the settings must say: "hints_for": [3, 5] - a trial, only the meetings of these people of the portal;
 "hints_for": "everyone" - all. Anything else, or nothing, is refused: it never means everyone.
+In a trial an event that does not name its person is refused too: to learn whose the meeting is, it would have to be read with the
+key of somebody who may not be of the trial. "trial_reads_unnamed": true allows that one reading.
 
   serve                 answer the portal (the service; started by its socket, listens on no port)
   open-install [min]    take one request of installation within these minutes (15)
@@ -53,15 +55,18 @@ class Settings:
             return json.load(f)
 
     def whose(self):
-        """EVERYONE, or the numbers of the people of the trial. Read anew every time: what `status` says is what the service does."""
+        """(EVERYONE or the numbers of the people of the trial, may a trial read a meeting whose event names nobody).
+
+        Read anew every time: what `status` says is what the service does."""
         try:
-            value = self.read()["hints_for"]
-        except (OSError, ValueError, KeyError, TypeError, RecursionError):
-            value = None
+            d = self.read()
+            value, reads = d["hints_for"], d.get("trial_reads_unnamed") is True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            value = reads = None
         if value == EVERYONE:
-            return EVERYONE
+            return EVERYONE, True
         if isinstance(value, list) and value and all(type(x) is int and 0 < x < 10**15 for x in value):
-            return frozenset(map(str, value))
+            return frozenset(map(str, value)), reads
         raise SystemExit(f'hints_for: a list of numbers of people on the portal, like [3, 5], or "{EVERYONE}"')
 
     def caddy(self):
@@ -112,6 +117,10 @@ class _Stay(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def nothing():
+    """The portal is the real one, there is nothing to do: it is answered "taken", not "refused"."""
+
+
 def say(line):
     print(line, flush=True)
 
@@ -121,7 +130,7 @@ class Hint:
         self.s, self.state = settings, state
         self.base = base or f"https://{settings.portal}/rest/"
         self.web = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Stay)
-        self.lock, self.times = threading.Lock(), []
+        self.lock, self.times, self.unnamed_said = threading.Lock(), [], False
 
     def call(self, allowed, method, key, **params):
         if method not in allowed:
@@ -171,7 +180,7 @@ class Hint:
             return True
 
     def accept(self, form, now=None):
-        """Is it the portal, and what is to be done: a function, or None. Nothing is asked of the portal here."""
+        """What is to be done: a function; None - it is not the portal. Nothing is asked of the portal here."""
         now = time.time() if now is None else now
         event, auth = form.get("event", "").upper(), {k[5:-1]: v for k, v in form.items() if re.fullmatch(r"auth\[\w{1,40}\]", k)}
         key, mark, member = auth.get("access_token", ""), auth.get("application_token", ""), auth.get("member_id", "")
@@ -185,23 +194,30 @@ class Hint:
         app = self.state.get()
         known = hmac.compare_digest(mark.encode(), app.get("mark", "").encode()) & hmac.compare_digest(member.encode(), app.get("member", "").encode())
         meeting = form.get("data[id]", "")
-        if not known or app.get("enabled") != "1" or event != EVENT or not re.fullmatch(r"[1-9]\d{0,14}", meeting):
+        if not known:
             return None
+        if app.get("enabled") != "1" or event != EVENT or not re.fullmatch(r"[1-9]\d{0,14}", meeting):
+            return nothing
         try:
-            whose = self.s.whose()
+            whose, reads_unnamed = self.s.whose()
         except SystemExit:
             say("settings: hints_for is wrong, no hints")
-            return None
-        # A trial: somebody else's meeting leaves no trace, not even in the journal. The portal can name the person whose key it
-        # sends, its documentation does not promise that; not named - the meeting itself tells, see `hint`.
+            return nothing
+        # A trial: somebody else's meeting leaves no trace, not even in the journal, and nothing is asked with that person's key.
         maker = auth.get("user_id", "")
         if whose != EVERYONE and maker and maker not in whose:
-            return None
+            return nothing
+        if not maker and not reads_unnamed:   # for everyone it is always allowed
+            with self.lock:
+                said, self.unnamed_said = self.unnamed_said, True
+            if not said:
+                say("trial: the event does not name the person, no hint; said once, true of every such event")
+            return nothing
         ours = whose == EVERYONE or bool(maker)
         if not key or not self.within(now):
             if ours:
                 say(f"meeting {meeting}: {'too_many' if key else 'no_key'}")
-            return None
+            return nothing
         return lambda: self.hint(key, meeting, now, whose, ours)
 
     def install(self, key, mark, member, until):
@@ -326,8 +342,11 @@ class Server(ThreadingHTTPServer):
 
 
 def mode(settings):
-    whose = settings.whose()
-    return "for everyone" if whose == EVERYONE else f"trial: only the meetings of {', '.join(sorted(whose, key=int))}"
+    whose, reads_unnamed = settings.whose()
+    if whose == EVERYONE:
+        return "for everyone"
+    return (f"trial: only the meetings of {', '.join(sorted(whose, key=int))}; events that name nobody: "
+            + ("the meeting is read once" if reads_unnamed else "refused"))
 
 
 def main(argv):
