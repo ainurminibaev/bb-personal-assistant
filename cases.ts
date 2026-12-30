@@ -2,7 +2,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { placeOf, sameSpace, tryTrace, type PlaceKind, type TraceKind, type TraceState } from "./traces";
-import { anewWay, applyWait, backTime, nothingYet, overdueReport, raised, waitStep, writtenAnew, type WaitView } from "./case-waits";
+import { anewWay, applyWait, backTime, nothingYet, overdueReport, raised, samePerson as onePerson, waitStep, writtenAnew, type WaitView } from "./case-waits";
 
 /**
  * Case card (С65, С70): the memory of a tracked task on disk, next to the installation, not in a tracker or a chat.
@@ -56,7 +56,7 @@ export interface Card {
   thread: string;          // the case's subthread
   threadBy?: "other" | null;   // recorded in a turn of someone who may not have the case closed: neither may that subthread
   next: string;            // the next step in words
-  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[]; nothing?: boolean } | null;   // people — see hands; nothing — nothing to tell (case-waits.ts)
+  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[]; nothing?: boolean; ask?: string; seen?: number; looked?: string } | null;   // people — see hands; nothing — nothing to tell (case-waits.ts); ask, seen, looked — late-answers.ts
   hands?: number[];        // С181: everybody in whose turns the title and the next step were written, by the bridge; absent — not all are known
   reminded?: { count: number; message: string; at: string } | null;   // reminders without an answer (case-waits.ts)
   raised?: { message: string; at: string; done?: boolean; last?: string } | null;   // the question put to who gave the case: it waits for their decision; last — a later message of the same raise
@@ -287,7 +287,7 @@ export function unsignedNote(c: Card, now = new Date()): string | undefined {
     + "Старый текст не переноси, ни слово в слово, ни пересказом. Не понять, что дальше, — next «уточнить у поручившего, нужно ли ещё»." : "");
 }
 
-export interface SetArgs { state?: string; next?: string; thread?: string; threadBy?: "other"; waitingWho?: string; waitingWhat?: string;
+export interface SetArgs { waitingAsk?: string; seen?: { last?: number; day: string }; state?: string; next?: string; thread?: string; threadBy?: "other"; waitingWho?: string; waitingWhat?: string;
   statusThread?: string; waitingBack?: string; writers?: number[]; noWaiting?: boolean; promise?: string; expect?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
   space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string;
   reminded?: string; raised?: string; nothing?: boolean; later?: string; act?: boolean;   // an overdue wait: case-waits.ts
@@ -336,6 +336,13 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
       if (!c.waiting.back && !a.quiet) throw new Error("назови, когда посмотреть, есть ли ответ: --waiting-back <дата>. Это твоя проверка, согласие людей на неё не нужно");
     }
     applyWait(c, a, hadWaiting, now, anew);
+    if (a.waitingAsk !== undefined) {
+      if (!/^[\w-]{4,40}$/.test(a.waitingAsk)) throw new Error("--waiting-ask — номер вопроса из ответа send --ask или ask-outcome --status");
+      if (!c.waiting) throw new Error("--waiting-ask — вопрос, ответа на который ждём: назови и ожидание, --waiting-who и --waiting-back");
+      if (c.waiting.ask !== a.waitingAsk) { delete c.waiting.seen; delete c.waiting.looked; }
+      c.waiting.ask = a.waitingAsk;
+    } else if (c.waiting?.ask && hadWaiting?.who && a.waitingWho && !onePerson(a.waitingWho, hadWaiting.who)) for (const k of ["ask", "seen", "looked"] as const) delete c.waiting[k];
+    if (a.seen && c.waiting?.ask) { c.waiting.looked = a.seen.day; if (a.seen.last !== undefined) c.waiting.seen = a.seen.last; }
     if (a.promise) c.promises.push(a.promise);
     if (a.expect) c.expect = a.expect;
     for (const s of a.scheduleAdd ?? []) if (!c.schedules.includes(s)) c.schedules.push(s);

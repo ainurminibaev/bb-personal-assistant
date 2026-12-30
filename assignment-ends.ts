@@ -6,6 +6,7 @@ import { chatContextOf } from "./case-command";
 import { timed } from "./case-cleanup";
 import { atomicWrite, cardOfRow, casesDir, formatDeliveryTarget, openCase, openHolder, readIndex, setCase, withLock, UNSIGNED, type Card, type DeliveryTarget } from "./cases";
 import { backTime, local, nothingYet, raised, samePerson, usable } from "./case-waits";
+import { askNewsOut, lateCases, lateText, newsOf, type News } from "./late-answers";
 import { away, bbRuns, clean, fateOf, masked, type Fate, type Recipient } from "./own-runs";
 
 /**
@@ -71,11 +72,13 @@ export interface Rec extends Nudge {
   text?: string;                           // a result with nowhere to go
 }
 export interface Check extends Nudge { back: number; why: "wait" | "undelivered"; text?: string; people?: number[] }   // people — in whose turn the sending failed
+export interface Late extends Nudge, News { ask: string }
 export interface Ledger {
   since: number;                           // what ended before this watch began is history
   recs: Record<string, Rec>;
   checks: Record<string, Check>;           // by case
   asks: Record<string, number>;            // requests to colleagues already seen to
+  late?: Record<string, Late>;             // by case: messages that may be a late answer, until the turn that reads them
   days: Record<string, string>;            // place → the day it last heard of an end
   sent: number[];
 }
@@ -233,6 +236,8 @@ export function endText(recs: readonly Rec[], alive: readonly Rec[], now: number
 }
 
 /** `daily` — the installation reviews all cases every day, in a turn that has the working tools. */
+/** The mark of a wake about a case, with the rights of those who wrote what it brings, and the case's name. */
+const checkMark = (card: Card) => `[пора проверить ${card.id}${askers(card.waiting?.people ?? [])}] По делу ${card.unsigned ? card.id : `«${clean(masked(card.title), 120)}»`}`;
 export function checkText(card: Card, c: Check, now: number, zone: string, daily = false, twins: readonly string[] = []): string {
   const w = card.waiting, group = card.chatKind === "group" || /^tg:-/.test(card.chat);
   // The rights are those of the people who wrote what the event brings; not known — the turn has none.
@@ -282,6 +287,8 @@ export interface Deps {
   bound(): Promise<Bound[]>;
   stops(since: number): Promise<Stop[]>;
   asks(since: number): Promise<Ask[]>;
+  /** Has the person asked written there since, by the bridge's records? It fails on a bridge without this call. */
+  news?(thread: string, asks: { id: string; after?: number }[]): Promise<z.infer<typeof askNewsOut>>;
   zone(): Promise<string>;
   /** The conversation the maker belongs to and where its answers go. */
   chatOf(thread: string): Promise<{ key: string; place?: DeliveryTarget } | undefined>;
@@ -348,15 +355,15 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
   });
 
   // 3. What became of the events already sent.
-  for (const kind of ["recs", "checks"] as const) for (const [id, n] of Object.entries(readLedger(root, now)[kind] as Record<string, Nudge>)) {
+  for (const kind of ["recs", "checks", "late"] as const) for (const [id, n] of Object.entries((readLedger(root, now)[kind] ?? {}) as Record<string, Nudge>)) {
     if (!n.sent) continue;
     const { at: when, thread } = n.sent, fate = now - when > DAY ? "taken" : await d.fate(thread, when).catch(() => "waiting" as const);
     if (fate === "waiting" || fate === "held") continue;   // held: BB itself carries that turn on
     edit(l => {
-      const x = l[kind][id] as (Nudge & Partial<Rec>) | undefined;
+      const x = l[kind]?.[id] as (Nudge & Partial<Rec>) | undefined;
       if (!x?.sent || x.sent.at !== when) return;
       delete x.sent;
-      if (fate === "taken") { if (kind === "recs" && !x.place && x.ended) x.result ??= { at: now, plain: true }; }   // no Telegram: the answer itself is the result
+      if (fate === "taken") { if (kind === "late") delete x.lost; if (kind === "recs" && !x.place && x.ended) x.result ??= { at: now, plain: true }; }   // no Telegram: the answer itself is the result
       else if (fate === "limit" || (x.lost ?? 0) < 2) {
         x.told = x.told.filter(t => t !== when); x.after = now + LOST_AGAIN_MS;
         if (kind === "recs") delete l.days[placeKey(x as Rec)];   // nothing was said there today
@@ -384,6 +391,10 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
     edit(l => { mark(l, at); l.sent.push(at); });
     count++;
     return true;
+  };
+  const leaderOf = async (card: Card) => {
+    const place = /^tg:(-?\d+):(\d+)$/.exec(card.chat);
+    return place ? await d.leader(Number(place[1]) > 0 && !Number(place[2]) ? { person: place[1] } : { chat: place[1], topic: place[2] }) : undefined;
   };
   const due = dueEnds(readLedger(root, now), now, zone);
   for (const r of due.owner) await tellOwner(d, root, r, now, zone).catch(e => d.log?.(`assignment ends: ${r.id}, the owner not told: ${words(e)}`));
@@ -414,8 +425,7 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
     if (!card) continue;
     if (!room()) break;
     try {
-      const place = /^tg:(-?\d+):(\d+)$/.exec(card.chat);
-      const to = c.told.length >= TIMES ? undefined : card.thread && await d.alive(card.thread) || (place ? await d.leader(Number(place[1]) > 0 && !Number(place[2]) ? { person: place[1] } : { chat: place[1], topic: place[2] }) : undefined);
+      const to = c.told.length >= TIMES ? undefined : card.thread && await d.alive(card.thread) || await leaderOf(card);
       const twins = c.why !== "wait" ? [] : Object.entries(readLedger(root, now).checks).filter(([i, x]) => i !== id && x.why === "wait" && x.back === c.back && x.sent?.thread === to?.thread && x.sent!.at > now - HOUR && samePerson(cardOfRow(root, { id: i })?.waiting?.who, card.waiting?.who)).map(([i]) => i);
       if (to) await deliver(to, checkText(card, c, now, zone, daily, twins), (l, at) => { const x = l.checks[id]; if (x) { x.told.push(at); x.sent = { at, thread: to.thread }; delete x.after; } });
       else {
@@ -423,6 +433,37 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
         edit(l => { if (l.checks[id]) l.checks[id].owner = now; });
       }
     } catch (e) { d.log?.(`case check: ${id} not sent: ${words(e)}`); }
+  }
+  // 6. С183: a late answer written as an ordinary message where the question was asked.
+  const held = () => readLedger(root, now).late ?? {}, today = day(now, zone);
+  if (d.news) for (const card of lateCases(cardsOf(root), today, now)) {
+    if (held()[card.id]) continue;
+    try {
+      const to = await leaderOf(card), ask = card.waiting!.ask!;
+      if (!to) continue;
+      const found = newsOf(await d.news(to.thread, [{ id: ask, ...(card.waiting!.seen && { after: card.waiting!.seen }) }]), ask);
+      if (found) edit(l => { (l.late ??= {})[card.id] = { ...found, ask, told: [] }; });
+      setCase(root, card.id, { quiet: true, seen: { day: today } });
+    } catch (e) {
+      d.log?.(`late answer: ${card.id} not looked at: ${words(e)}`);
+      // The bridge does not know the call: it cannot be looked at, nobody is told, and tomorrow is another day.
+      if (/has no rpc method|unknown_method/.test(`${(e as { code?: unknown })?.code} ${words(e)}`)) setCase(root, card.id, { quiet: true, seen: { day: today } });
+    }
+  }
+  for (const [id, n] of Object.entries(held())) {
+    const card = cardOfRow(root, { id }), over = !card?.waiting || card.waiting.ask !== n.ask || !lateCases([{ ...card, waiting: { ...card.waiting, looked: undefined } }], today, now).length;
+    // Read, or not needed any more: the next look goes on from here. Broken three times: the same messages again tomorrow.
+    if (over || n.told.length && !n.sent) {
+      if (!over) setCase(root, id, { quiet: true, seen: { day: today, ...((n.lost ?? 0) < 2 && { last: n.last }) } });
+      edit(l => { delete l.late?.[id]; });
+      continue;
+    }
+    if (!again(n, now)) continue;
+    if (!room()) break;
+    try {
+      const to = await leaderOf(card!);
+      if (to) await deliver(to, lateText(card!, n, checkMark(card!)), (l, at) => { const x = l.late?.[id]; if (x) { x.told.push(at); x.sent = { at, thread: to.thread }; delete x.after; } });
+    } catch (e) { d.log?.(`late answer: ${id} not sent: ${words(e)}`); }
   }
   return count;
 }
@@ -492,6 +533,7 @@ export function assignmentEndsOf(bb: BbPluginApi, o: { root(): string | undefine
     bound: () => bridge("scheduleTerms", null, boundOut) as Promise<Bound[]>,
     stops: since => bridge("scheduleStops", { since }, stopsOut) as Promise<Stop[]>,
     asks: since => bridge("colleagueRequests", { since }, asksOut) as Promise<Ask[]>,
+    news: (threadId, asks) => bridge("askNews", { threadId, asks }, askNewsOut),
     zone: async () => usable(await o.zone()),
     chatOf: async thread => {
       const c = await chatContextOf(bb.sdk, thread);

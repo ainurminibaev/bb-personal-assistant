@@ -656,7 +656,7 @@ def daily_cases_row(bb, project_id, status):
                     "проверить, что расписания BB работают: bb automation list")
 
 
-PAIR_BRIDGE = (0, 9, 128)   # the bridge this release goes with
+PAIR_BRIDGE = (0, 9, 129)   # the bridge this release goes with
 
 
 def check_bridge_pair(bb):

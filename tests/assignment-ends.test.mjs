@@ -29,7 +29,7 @@ function world(o = {}) {
   const deps = {
     root: () => w.root, schedules: async () => { if (w.down) throw new Error(w.down); return structuredClone(w.list); }, bound: async () => w.bound, stops: async () => w.stops, asks: async () => w.asks, zone: async () => ZONE,
     chatOf: async () => ({ key: GROUP, place: PLACE }), recipient: async () => w.to, leader: async () => w.leads, alive: async thread => ({ thread, provider: "codex", kind: "own" }),
-    open: async () => w.open, send: async (thread, text) => { w.said.push({ at: w.now, thread, text }); }, fate: async () => w.fate,
+    open: async () => w.open, ...(o.lateNews && { news: async (thread, asks) => { w.looks = [...w.looks ?? [], { at: w.now, thread, asks }]; return o.lateNews(asks); } }), send: async (thread, text) => { w.said.push({ at: w.now, thread, text }); }, fate: async () => w.fate,
     pause: async r => { w.paused.push(r.id); s(r.id).enabled = false; }, remove: async r => { w.removed.push(r.id); w.drop(r.id); }, toOwner: async text => { w.owner.push(text); }, ...o,
   };
   w.fresh = () => { w.tick = assignmentEnds(deps); };
@@ -429,4 +429,47 @@ test("nothing to tell: the check the giver asked for names neither what was awai
   await w.at(T(2, 12, 5)); assert.equal(w.said.length, 1);
   assert.match(w.said[0].text, /подошла новая проверка, назначенная на 02\.12, 12:00/); assert.match(w.said[0].text, /--raised <номер сообщения> --nothing-yet/);
   assert.doesNotMatch(w.said[0].text, /ждём|Вера|срок макета|пришёл ли ответ|ответа нет/i);
+});
+
+// С183: an ordinary message in the group where the question was asked begins no turn; the platform looks once a day.
+const lateCase = (w, set = {}) => { const c = openCase(w.root, { title: "Ручки", chat: GROUP, writers: [77] }, new Date(w.now)); setCase(w.root, c.id, { waitingWho: "Вера", waitingWhat: "какие ручки", waitingBack: "2026-12-01T12:00:00+03:00", waitingAsk: "ab12cd34", writers: [77], ...set }, new Date(w.now)); return c.id; };
+const wait = (w, id) => readCard(w.root, id).waiting, lateSaid = w => w.said.filter(x => /этот человек писал в том же чате/.test(x.text));
+test("late answer: looked at once a day after the term, one turn with the numbers, the boundary moves after it", async () => {
+  let found = { state: "none" }; const w = world({ lateNews: () => ({ ab12cd34: found }) }), id = lateCase(w);
+  await w.at(T(1, 11, 55)); assert.equal(w.looks, undefined, "before the term nobody looks");
+  await w.at(T(1, 12, 10)); setCase(w.root, id, { raised: "56" }, new Date(w.now));
+  await w.at(T(1, 20)); assert.equal(w.looks.length, 1); assert.deepEqual(w.looks[0].asks, [{ id: "ab12cd34" }]); assert.equal(lateSaid(w).length, 0);
+  found = { state: "new", count: 23, messages: [70, 71], last: 71, more: true };
+  await w.at(T(2, 8, 55)); assert.equal(w.looks.length, 1, "not at night");
+  w.fate = "waiting"; await w.at(T(2, 9, 5)); assert.equal(w.looks.length, 2); assert.equal(lateSaid(w).length, 1);
+  const { text, thread } = lateSaid(w)[0]; assert.equal(thread, "group"); assert.match(text, new RegExp(`^\\[пора проверить ${id} · по просьбе 77\\] По делу «Ручки»`));
+  assert.match(text, /сообщения 70, 71 .*всего их 23/); assert.match(text, /не заменяет согласия кнопкой/); assert.match(text, /просят не говорить об ответе — не говори/); assert.match(text, /никому ничего не пиши/);
+  assert.equal(wait(w, id).seen, undefined, "the turn is not over yet");
+  w.fate = "taken"; found = { state: "none" }; await w.at(T(2, 20)); assert.equal(wait(w, id).seen, 71); assert.equal(lateSaid(w).length, 1); assert.equal(w.looks.length, 2);
+  await w.at(T(3, 9, 5)); assert.deepEqual(w.looks.at(-1).asks, [{ id: "ab12cd34", after: 71 }]);
+  // The answer is taken, or the person changed: nothing to look at any more.
+  setCase(w.root, id, { waitingWho: "Пётр", waitingBack: "2026-12-03T10:00:00+03:00" }, new Date(w.now)); assert.equal(wait(w, id).ask, undefined);
+  setCase(w.root, id, { noWaiting: true }, new Date(w.now)); const n = w.looks.length; await w.at(T(5, 12), HOUR); assert.equal(w.looks.length, n);
+});
+test("late answer: everything but «new» is silence; an older bridge is asked once a day", async () => {
+  for (const state of ["none", "unknown", "not_visible", "closed", "not_yours", "something new"]) {
+    const w = world({ lateNews: () => ({ ab12cd34: { state } }) }), id = lateCase(w); await w.at(T(1, 12, 10)); setCase(w.root, id, { raised: "56" }, new Date(w.now));
+    await w.at(T(3, 20), HOUR); assert.equal(lateSaid(w).length, 0, state); assert.equal(w.owner.length, 0); assert.equal(w.looks.length, 3, state); assert.equal(wait(w, id).seen, undefined);
+  }
+  const old = world({ lateNews: () => { throw new Error("plugin has no rpc method askNews"); } }), id = lateCase(old); await old.at(T(1, 20), HOUR); await old.at(T(2, 20), HOUR);
+  assert.equal(old.looks.length, 2); assert.equal(lateSaid(old).length + old.owner.length, 0); assert.ok(wait(old, id).looked);
+  // A bridge that is starting again: the next minute.
+  let down = true; const w = world({ lateNews: () => { if (down) throw new Error("bridge_not_ready"); return { ab12cd34: { state: "none" } }; } }); lateCase(w); await w.at(T(1, 12, 20)); down = false; await w.at(T(1, 13)); assert.ok(w.looks.length > 2 && w.looks.length < 7);
+});
+test("late answer: no look without the question's number, on a closed or silenced case; a broken turn does not lose the messages", async () => {
+  const news = () => ({ ab12cd34: { state: "new", count: 1, messages: [70], last: 70 } }), w = world({ lateNews: news });
+  lateCase(w, { waitingAsk: undefined }); const quiet = lateCase(w); setCase(w.root, quiet, { raised: "13", nothing: true }, new Date(w.now)); const done = lateCase(w); setCase(w.root, done, { state: "done_unverified" }, new Date(w.now));
+  await w.at(T(2, 20), HOUR); assert.equal(w.looks, undefined);
+  const b = world({ lateNews: news }), id = lateCase(b); await b.at(T(1, 11, 55)); setCase(b.root, id, { raised: "56" }, new Date(b.now)); b.fate = "lost"; await b.at(T(1, 20));
+  assert.ok(lateSaid(b).length >= 1 && lateSaid(b).length <= 3); assert.equal(wait(b, id).seen, undefined, "the messages come again");
+  b.fate = "taken"; await b.at(T(2, 12)); assert.equal(wait(b, id).seen, 70);
+  // The answer was recorded while the event waited for the limit: it is dropped.
+  const h = world({ lateNews: news }), hid = lateCase(h); await h.at(T(1, 11, 55)); setCase(h.root, hid, { raised: "56" }, new Date(h.now)); h.open = false; await h.at(T(1, 13)); assert.equal(lateSaid(h).length, 0); assert.ok(readLedger(h.root, h.now).late[hid]);
+  setCase(h.root, hid, { noWaiting: true }, new Date(h.now)); h.open = true; await h.at(T(1, 14)); assert.equal(lateSaid(h).length, 0); assert.equal(readLedger(h.root, h.now).late[hid], undefined);
+  assert.throws(() => setCase(h.root, hid, { waitingAsk: "ab12cd34" }, new Date(h.now)), /назови и ожидание/);
 });

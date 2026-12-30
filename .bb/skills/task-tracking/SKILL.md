@@ -51,6 +51,8 @@ In a chat a run moves its schedule only up to the limit a person allowed. Their 
 
 **Your own look at whether an answer came** needs nobody's consent and no schedule: it is the date of the wait in the case, `--waiting-back <ISO>` (a wait without a date is refused). When it comes and the case has no live schedule, the platform wakes this conversation with «[пора проверить <case id>]». So a refusal to move a term never cancels the look: before the turn ends the date stands in the case.
 
+**A question to one person in a group** goes with `bb telegram-projects send --chat … --ask --whom <name or number>`, and the number of the question from its answer (`ask`) goes into the same wait: `case set <id> --waiting-who … --waiting-back <ISO> --waiting-ask <number>`. An ordinary message there, neither a reply nor with your name, begins no turn; with these two the platform notices it itself, once a day after the date, and wakes this conversation with the numbers of the messages. It may be no answer at all: read before you say anything. In a private chat neither key is needed.
+
 **A repeating schedule has an end**, named in the command that names its place: `bind-schedule … --ends <time with the offset>` (`none` removes it). At that time the platform pauses it, wakes the conversation for the result (see Closing) and deletes it later; do not write «delete yourself after …» into the prompt.
 
 ## Status
