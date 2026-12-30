@@ -11,7 +11,8 @@ run `setup.py tools install --only secrets-store`.
 - A reaction instead of an answer to a yes-or-no question: one short question to the same person, and where this conversation may not write to them, the one who gave the task is asked. A request that expects a result goes with `--ask` too, and the rule about it no longer depends on a connected Telegram account.
 - The acceptance names a platform program (`vallis-secret` and others) whose file was left by another release; `setup.py tools install --only secrets-store` replaces it without the full setup, keys and stored values stay.
 - Meeting hint: `hints_for` in its settings is required – a list of people for a trial, or "everyone"; `status` says which.
-- No answer by the term is said once to whoever gave the task; the case stays open and waits in silence, and a later answer is told and closes it.
+- No answer by the term is said once to whoever gave the task; the case stays open and waits in silence. A later answer is told to them, and the
+  case is closed by whoever gave the task or by the daily review.
   A turn with no person's request in it, such as a check on a schedule, does not close a case that still waits for an answer.
   Known limit: in a chat where the agent answers only when mentioned, a late answer written as a plain message, neither a mention nor a reply to
   the agent, may be noticed only within a week.
