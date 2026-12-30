@@ -25,11 +25,14 @@ The prompt of a check starts with `case show <id>`, and the run follows it. Its 
 
 **The time came and somebody's answer was awaited.** First find out what is known: `case show <id>` and your question — `bb telegram-projects ask-outcome --status`: did it reach the person, is it waiting or answered, and when. Then one message where the task was given:
 
-- It is answered — the status gives only the fact and the time; the words came to this conversation as a turn of their own, so take them from the case or the chat's history. Say the working substance in your own words, no quotes and nothing personal, and the next step; never ask a second time. They asked not to pass it on — say that the answer has come and whom to ask about the details, nothing of what is in it.
-- There is none — «ответа пока нет», what is ready, what you do next and when you look again. Move this check to that time, within its `--moves-until` limit; past the limit or a person's term ask whoever set it. The time you name is that of the check, not a new term of the task.
-- The question was not delivered — say so and choose another way to reach the person (skill `tell-person`); that is not their silence.
+- **Answered.** The status gives only the fact and the time; the words came to this conversation as a turn of their own, so take them from the case or the chat's history. Say the working substance in your own words, no quotes and nothing personal, and the next step; do not ask again.
+- **Answered, but the substance is not for this turn** — they were asked not to pass it on, or somebody without access asks (then not even what stands in the case). «Ответ получен. Решение уточните у <кому задавали вопрос>» and nothing more: no «подробности», «не могу сказать», «просили», and an older decision is not named as the present one. Asked to keep the very fact — «по этому вопросу сообщить пока нечего, уточните у <кому задавали>», and not «ответа нет».
+- **Answered, but the words are nowhere** — the thread may have changed and the case has no record. Once, to the same person, honestly: the answer came then, its text was not kept, please repeat it.
+- **No answer** — «ответа пока нет», what is ready, what you do next and when you look again. Move this check to that time, within its `--moves-until` limit; past the limit or a person's term ask whoever set it. The time you name is that of the check, not a new term of the task.
+- **Not delivered** — say so and choose another way to reach the person (skill `tell-person`); that is not their silence.
+- **Could not look** (`ask_status_unavailable`, the card or the history did not open) — repeat once; again no — «проверить, есть ли ответ, сейчас не вышло» and when you look again. A failure is never «ответа нет».
 
-Never write «не вижу» or «личная переписка недоступна»: the state of your own question is open to you. Exit code 2 with a usage line — the bridge is older and does not tell it: go by the card.
+Never write «не вижу» or «личная переписка недоступна». Exit code 2 with a usage line — the bridge is older and does not tell the state of a question: go by the card.
 
 A run of a schedule cannot create a new schedule, but it can move its own — the one from the case card, by two commands, each in a call of its own (not joined with `&&`):
 

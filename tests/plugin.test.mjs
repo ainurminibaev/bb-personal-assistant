@@ -407,7 +407,7 @@ test("turn rules include case-reply recording across chats and checking recipien
   assert.match(rules, /Человек сообщил рабочее .*не в разговоре своего дела, или дела нет, — `trace add --outcome .*отметит дело/);
   assert.match(rules, /Перед «нет \/ не сделано \/ не поступало», и по расписанию тоже, смотри следы/);
   // С183: the state of its own questions is known to the agent, so it says «ответа пока нет», not that it cannot see.
-  assert.match(rules, /свои вопросы \(`ask-outcome --status`\).*нигде нет — «ответа пока нет» и что дальше/);
+  assert.match(rules, /свои вопросы \(`ask-outcome --status`\).*нигде нет — «ответа пока нет»; не прочиталось — так и скажи/);
   assert.doesNotMatch(rules, /в личке не вижу/);
   assert.doesNotMatch(rules, /во всех своих местах, включая личку/);
   assert.match(rules, /Перед отправкой человеку сверь по списку мест, что он есть в этом чате/);
@@ -490,10 +490,17 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   assert.ok(at > 0);
   const step = skill.slice(at, skill.indexOf("\n\nA run of a schedule", at));
   assert.match(step, /ask-outcome --status/);
-  assert.match(step, /the status gives only the fact and the time/);
-  assert.match(step, /never ask a second time/);
-  assert.match(step, /not delivered/);
+  assert.match(step, /The status gives only the fact and the time/);
+  assert.match(step, /do not ask again/);
+  assert.match(step, /Not delivered/);
   assert.match(step, /--moves-until/);
-  assert.match(step, /asked not to pass it on/);
+  // The answer exists but is not for this chat: the fact and whom it was asked of, never that something is kept back.
+  assert.match(step, /«Ответ получен\. Решение уточните у <кому задавали вопрос>» and nothing more/);
+  assert.match(step, /somebody without access asks/);
+  // The words are lost: one honest repeat to the same person.
+  assert.match(step, /Once, to the same person, honestly/);
+  // A failure to look is not an answer.
+  assert.match(step, /ask_status_unavailable/);
+  assert.match(step, /«проверить, есть ли ответ, сейчас не вышло»/);
   assert.match(step, /usage line/);
 });
