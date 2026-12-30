@@ -177,6 +177,17 @@ test("what an ended wait left does not block a new one; an overdue wait is not r
   assert.equal(waitOver(card({ waiting: { who: "Вера", back: "2026-12-10 15:00" } }), NOW), true);
 });
 
+test("nothing to tell: a week later the line still names nobody as awaited", () => {
+  const c = card({ waiting: { who: "Вера", what: "срок", back: "2027-02-20" }, next: "Ждать срока" });
+  record(c, { raised: "21", nothing: true });
+  for (const v of [{ act: true }, { act: false, list: true }]) {
+    const line = overdueReport([c], later(8), v).at(-1);
+    assert.match(line, /неделю без решения; новая проверка, если попросят;/); assert.doesNotMatch(line, /ждём|срок/);
+  }
+  // Asked again a week later without the key: the words stay neutral.
+  record(c, { raised: "22" }, later(8)); assert.equal(c.raised.nothing, true);
+});
+
 test("a raised case that came back says so instead of its date", () => {
   const c = card({ waiting: { who: "Вера", back: "2027-02-20" } });
   record(c, { raised: "21" });

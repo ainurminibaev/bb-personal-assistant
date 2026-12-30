@@ -203,7 +203,10 @@ test("7: two cases with one date in one conversation: the second check names the
 test("7: a live schedule of the case, a raised question, a date before the watch began: no look of its own", async () => {
   const w = world(), open = (title, set) => { const c = openCase(w.root, { title, chat: GROUP }, new Date(w.now)); setCase(w.root, c.id, { waitingWho: "Вера", waitingBack: "2026-12-02T12:00:00+03:00", ...set }, new Date(w.now)); return c.id; };
   open("Живое", { scheduleAdd: [A] }); const r = open("Поднято", {}); setCase(w.root, r, { raised: "12" }, new Date(w.now)); open("Старое", { waitingBack: "2026-11-20" });
+  // With «nothing to tell» neither, so that no wake-up names whom the case waits for.
+  setCase(w.root, open("Молчание", {}), { raised: "13", nothing: true }, new Date(w.now));
   w.add(A); await w.at(T(3, 12)); assert.deepEqual(w.said, []);
+  await w.at(T(12, 12)); assert.deepEqual(w.said, [], "nor when the week is over: that is the daily review's");
 });
 
 const ask = (more = {}) => ({ thread: "group", chat: "-100555", topic: "7", message: 60, at: T(1, 12), by: 77, colleague: "@sosed_bot", people: [more.by ?? 77], ...more });

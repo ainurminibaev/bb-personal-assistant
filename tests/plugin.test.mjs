@@ -502,7 +502,8 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   // The very answer is not to be told: one phrase for both reasons, nobody to ask is named, the wait goes on.
   const nothing = step.split("\n").find(l => l.startsWith("- **Nothing to tell**"));
   assert.match(nothing, /`nothing_to_tell`/);
-  assert.match(nothing, /exactly «По этому вопросу сообщить пока нечего», and the same to «он ответил\?»/);
+  assert.match(nothing, /exactly «По этому вопросу сообщить пока нечего», and the same to «он ответил\?», «чего ждём\?», «какой статус\?»/);
+  assert.match(nothing, /`case set <id> --raised <number of that message> --nothing-yet`: the platform itself writes neutral words into the card/);
   assert.match(nothing, /no reason and no «уточните у …»/);
   assert.match(nothing, /the case stays open, the person is not asked again/);
   assert.match(nothing, /Add nothing that shows the answer or the date as still unknown or awaited \(«как только станет известно, напишу».*Only a new check may be offered/);

@@ -27,6 +27,13 @@ export function samePerson(a: string | undefined, b: string | undefined): boolea
   return x.length > 0 && x.every(w => y.includes(w));
 }
 
+/**
+ * The question of the case has «nothing to tell» (the person asked not to say even that they answered). The words of the
+ * step and of the wait are then the platform's: whoever reads the card later finds no «we wait for the date from …» in it.
+ */
+export const nothingYet = (c: Card) => Boolean(raised(c)?.nothing);
+const NOTHING = { next: "Сообщить пока нечего. Новая проверка — только если попросит поручивший", what: "новая проверка, если попросят" };
+
 /** Reminders of the wait the card has now: those of an ended one do not count. */
 const reminders = (c: Card) => c.waiting ? c.reminded?.count ?? 0 : 0;
 /** Why the case is on the list: the date, or a week without the giver's decision. */
@@ -95,7 +102,7 @@ export function waitStep(c: Card, a: SetArgs, now: Date): { words?: string; refu
     if (number(c.raised?.message) === number(a.raised)) throw new Error(`сообщение ${a.raised} уже записано: подними вопрос заново`);
     if (asked && now.getTime() - new Date(asked.at).getTime() < RAISED_FOR) throw new Error(`${c.id}: вопрос уже поднят (сообщение ${asked.message}), снова — не раньше чем через неделю`);
     if (a.waitingBack) throw new Error("поднятое дело ждёт решения поручившего: новый срок запиши после ответа (--later)");
-    return { words: `поднято поручившему, сообщение ${a.raised}` };
+    return { words: `поднято поручившему, сообщение ${a.raised}${a.nothing ? ". Сообщить пока нечего" : ""}` };
   }
   if (!c.waiting) throw new Error(`${c.id}: дело никого не ждёт`);
   if (a.waitingWho && c.waiting.who && !samePerson(a.waitingWho, c.waiting.who)) throw new Error("ждём уже другого человека — это новое ожидание: --no-waiting вместе с --waiting-who и --waiting-back");
@@ -126,10 +133,11 @@ export function applyWait(c: Card, a: SetArgs, had: Card["waiting"], now: Date, 
   }
   if (a.reminded !== undefined) c.reminded = { count: (c.reminded?.count ?? 0) + 1, message: a.reminded, at };
   if (a.raised !== undefined) {
-    c.raised = { message: a.raised, at };
+    c.raised = { message: a.raised, at, ...(a.nothing || nothingYet(c) ? { nothing: true } : {}) };
     // Nobody was awaited: now it is the giver, and the case comes back in a week.
     if (!c.waiting) c.reminded = null;
     c.waiting ??= { who: c.by || "поручивший", what: "решение", since: at, back: new Date(now.getTime() + RAISED_FOR).toISOString() };
+    if (a.nothing) { c.next = NOTHING.next; c.waiting.what = NOTHING.what; }
     if (c.state === "open" || c.state === "waiting") c.state = "decision";
   }
   if (a.later !== undefined && c.waiting) c.waiting.moved = a.later;
@@ -187,7 +195,7 @@ export function overdueReport(cards: Card[], now: Date, v: WaitView): string[] {
       + (advise && told ? " (сегодня ему уже писали: поднимай не раньше завтра)" : "") + ":");
     for (const c of theirs) {
       const w = c.waiting!, n = reminders(c), task = v.task?.(c);
-      out.push(`- ${c.id} «${c.title}»: ${passed(c)}; ждём ${w.what ? `${w.what} ` : ""}от ${w.who ?? "?"}${w.since ? ` с ${day(w.since)}` : ""}; напоминали ${n} из ${REMINDERS}`
+      out.push(`- ${c.id} «${c.title}»: ${passed(c)}; ${nothingYet(c) ? NOTHING.what : `ждём ${w.what ? `${w.what} ` : ""}от ${w.who ?? "?"}${w.since ? ` с ${day(w.since)}` : ""}`}; напоминали ${n} из ${REMINDERS}`
         + (c.raised && !raised(c) ? `; поднимали ${day(c.raised.at)}` : "")
         + (task === "closed" ? "; задача в трекере закрыта — никому не пиши, предложи поручившему закрыть дело"
           : task === "unknown" ? "; сначала сверь статус задачи в трекере"

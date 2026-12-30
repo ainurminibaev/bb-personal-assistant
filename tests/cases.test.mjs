@@ -385,6 +385,26 @@ test("a participant can have closed only a case they gave, in their own chat; wh
   assert.equal((await t.run("group", "set", own, "--no-waiting", "--note", "размер пришёл")).exitCode, 0);
   assert.equal((await t.run("group", "close", own, "--result", "Вера прислала размер")).exitCode, 0);
   assert.match(cardOf(t.root, own), /закрыто \(без просьбы в Telegram\): Вера прислала размер/);
+  // Nothing to tell: the step and the wait are the platform's words, and nothing says that an answer is still awaited.
+  t.state.author = turn(); const silent = await make("507");
+  await t.run("group", "set", silent, "--next", "Ждать срока от Веры", "--waiting-who", "Вера", "--waiting-what", "срок поставки", "--waiting-back", "2099-01-01T10:00:00Z");
+  const people = /^waiting: .*"people":(\[[^\]]*\])/m.exec(cardOf(t.root, silent))?.[1], hands = /^hands: .*$/m.exec(cardOf(t.root, silent))[0];
+  for (const extra of [["--next", "Ждать срока"], ["--note=срок ждём"], ["--waiting-what", "срок"], ["--outcome", "срок"]]) {
+    const words = await t.run("group", "set", silent, "--raised", "41", "--nothing-yet", ...extra);
+    assert.equal(words.exitCode, 2, extra[0]); assert.match(words.stderr, /слова в карточку пишет сама платформа.*убери --/, extra[0]);
+  }
+  assert.equal((await t.run("group", "set", silent, "--nothing-yet")).exitCode, 2);
+  assert.equal((await t.run("group", "set", silent, "--raised", "41", "--nothing-yet")).exitCode, 0);
+  const said = cardOf(t.root, silent), [head] = said.split("\n---\n"), last = said.trim().split("\n").at(-1);
+  assert.match(head, /^next: "Сообщить пока нечего\. Новая проверка — только если попросит поручивший"$/m);
+  assert.match(head, /^waiting: .*"who":"Вера","what":"новая проверка, если попросят"/m);
+  assert.doesNotMatch(head, /срок/); assert.match(last, /поднято поручившему, сообщение 41\. Сообщить пока нечего$/);
+  assert.equal(/^waiting: .*"people":(\[[^\]]*\])/m.exec(said)?.[1], people); assert.equal(/^hands: .*$/m.exec(said)[0], hands);
+  const row = readFileSync(join(t.root, "local", "cases", "index.md"), "utf8").split("\n").find(l => l.startsWith(silent));
+  assert.match(row, /Сообщить пока нечего/); assert.doesNotMatch(row, /ждём/);
+  // A new wait, agreed with the giver, is the agent's words again.
+  await t.run("group", "set", silent, "--later", "42", "--waiting-back", "2099-02-01T10:00:00Z", "--note", "Анна просит проверить ещё раз");
+  assert.match(readFileSync(join(t.root, "local", "cases", "index.md"), "utf8").split("\n").find(l => l.startsWith(silent)), /ждём: Вера/);
   // The one who gave it closes it all the same, waited for or not, with no result named.
   t.state.author = turn(); const asked = await make("506");
   await t.run("group", "set", asked, "--waiting-who", "Вера", "--waiting-what", "размер", "--waiting-back", "2099-01-01T10:00:00Z");

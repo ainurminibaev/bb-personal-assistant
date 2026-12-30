@@ -2,7 +2,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { placeOf, sameSpace, tryTrace, type PlaceKind, type TraceKind, type TraceState } from "./traces";
-import { anewWay, applyWait, backTime, overdueReport, raised, waitStep, writtenAnew, type WaitView } from "./case-waits";
+import { anewWay, applyWait, backTime, nothingYet, overdueReport, raised, waitStep, writtenAnew, type WaitView } from "./case-waits";
 
 /**
  * Case card (С65, С70): the memory of a tracked task on disk, next to the installation, not in a tracker or a chat.
@@ -59,7 +59,7 @@ export interface Card {
   waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[] } | null;   // people — see hands
   hands?: number[];        // С181: everybody in whose turns the title and the next step were written, by the bridge; absent — not all are known
   reminded?: { count: number; message: string; at: string } | null;   // reminders without an answer (case-waits.ts)
-  raised?: { message: string; at: string; done?: boolean } | null;   // the question put to who gave the case: it waits for their decision
+  raised?: { message: string; at: string; done?: boolean; nothing?: boolean } | null;   // the question put to who gave the case: it waits for their decision
   schedules: string[];     // BB schedules of this case; on a closed card — those its clean-up has not removed yet
   handed?: string[];       // schedules a closed case left to the open cases that share them: the last of those removes them
   statusThread?: string | null;   // the small thread that posts the statuses of a long task
@@ -159,7 +159,7 @@ function caseTrace(root: string, c: Card, kind: TraceKind, what: string, now: Da
 
 /** The index line: found with grep without reading cards. */
 export function indexLine(c: Card): string {
-  const next = c.waiting?.who ? `ждём: ${c.waiting.who}${c.waiting.back ? ` до ${c.waiting.back}` : ""}` : c.next;
+  const next = c.waiting?.who && !nothingYet(c) ? `ждём: ${c.waiting.who}${c.waiting.back ? ` до ${c.waiting.back}` : ""}` : c.next;
   return [c.id, c.state, c.place || c.chat, c.by, c.title, next, c.since.slice(0, 10), c.chat].map(clean).join(" | ");
 }
 
@@ -283,7 +283,7 @@ export function unsignedNote(c: Card, now = new Date()): string | undefined {
 export interface SetArgs { state?: string; next?: string; thread?: string; threadBy?: "other"; waitingWho?: string; waitingWhat?: string;
   statusThread?: string; waitingBack?: string; writers?: number[]; noWaiting?: boolean; promise?: string; expect?: string; scheduleAdd?: string[]; scheduleRemove?: string[];
   space?: string; person?: string; deliver?: DeliveryTarget | null; clearDeliver?: boolean; note?: string; result?: string;
-  reminded?: string; raised?: string; later?: string; act?: boolean;   // an overdue wait: case-waits.ts
+  reminded?: string; raised?: string; nothing?: boolean; later?: string; act?: boolean;   // an overdue wait: case-waits.ts
   progress?: boolean;   // the caller is the working subthread of the case
   onRefused?: (why: string) => void;   // the words were not taken, the rest of the call was
   quiet?: boolean }   // quiet: a housekeeping line of the installation itself, no trace

@@ -400,7 +400,7 @@ function isInsideDir(baseDir: string, targetPath: string): boolean {
 /** Flags: `--name value` or `--name=value`, repeated ones collected; positionals separately. */
 export function flags(argv: string[]): { pos: string[]; one: (k: string) => string | undefined; many: (k: string) => string[]; has: (k: string) => boolean } {
   const pos: string[] = [], m = new Map<string, string[]>(), bare = new Set<string>();
-  const BARE = new Set(["--here", "--all", "--closed", "--no-waiting", "--clear-deliver", "--force", "--done", "--waits", "--daily", "--ended", "--ask"]);
+  const BARE = new Set(["--here", "--all", "--closed", "--no-waiting", "--clear-deliver", "--force", "--done", "--waits", "--daily", "--ended", "--ask", "--nothing-yet"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--") && BARE.has(a)) {
@@ -436,7 +436,7 @@ const traceOutcome = (root: string, c: Card, outcome: Outcome, from: ChatContext
 const row = (r: IndexRow) => `${r.id} | ${r.state} | ${r.title} | ${r.next} | ${r.place} | ${r.by} | ${r.date}`;
 
 export const CASE_USAGE = "bb personal-assistant case open --title … [--by …] [--place …] [--message …] [--thread …] [--next …] [--promise …] [--expect <what must come out; where it is seen>] [--schedule auto_…] [--space …] [--text <the assignment as given>] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …]\n"
-  + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--reminded <msgId>|--raised <msgId>|--later <msgId>|--no-waiting] [--promise …] [--expect <what must come out; where it is seen>] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …] [--outcome <subject: what was decided> [--with …] [--due …]]\n"
+  + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--reminded <msgId>|--raised <msgId> [--nothing-yet]|--later <msgId>|--no-waiting] [--promise …] [--expect <what must come out; where it is seen>] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …] [--outcome <subject: what was decided> [--with …] [--due …]]\n"
   + "  | result <auto_…> [<auto_…>] (--text … | --text-file … | --message <number of what was already said>) [--next <what does it now>] [--ask --yes … --no …] [--force]: the result of an assignment that ended\n"
   + "  | deliver <id> (--text … | --text-file …) [--file …] [--reply-to …] [--force: a person asked to send it again]\n"
   + "  | close <id> [--text <the result, goes to who gave the case> | --text-file … | --message <number: the result already sent there, or the person's message that stopped it>] [--early <why a repeating assignment ends before its date>] [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed | --ended: assignments on a repeating schedule, now and ended within 90 days] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
@@ -769,13 +769,16 @@ export async function runCase(
         if (exp.error) return { exitCode: 2, stderr: exp.error };
         const res = outcomeFlags(f);
         if (res.error) return { exitCode: 2, stderr: res.error };
+        const nothing = f.has("--nothing-yet"), words = rest.map(k => k.split("=")[0]!).filter(k => k.startsWith("--") && !["--nothing-yet", "--raised", "--schedule", "--unschedule"].includes(k));
+        if (nothing && (f.one("--raised") === undefined || words.length)) return { exitCode: 2, stderr: "С --nothing-yet слова в карточку пишет сама платформа. "
+          + `Нужно ровно: case set ${id} --raised <номер отправленного сообщения> --nothing-yet${words.length ? `; убери ${[...new Set(words)].join(", ")}` : ""}.` };
         const worker = await recordingOfThread(bb.sdk, held, f.one("--thread"), terminal ? undefined : ctx.threadId);
         if (worker.refusal) return { exitCode: 1, stderr: worker.refusal };
         let unsaid = "";
         const c = setCase(root, id, { state: f.one("--state"), next: f.one("--next"), thread: f.one("--thread"), threadBy: worker.by, statusThread: f.one("--status-thread"),
           waitingWho: f.one("--waiting-who"), waitingWhat: f.one("--waiting-what"), waitingBack: f.one("--waiting-back"),
           writers: ["--next", "--waiting-who", "--waiting-what", "--waiting-back"].some(k => f.one(k) !== undefined) ? await writersOf(bb.sdk, ctx.threadId) : undefined,
-          noWaiting: f.has("--no-waiting"), reminded: f.one("--reminded"), raised: f.one("--raised"), later: f.one("--later"), act: overdueWaits,
+          noWaiting: f.has("--no-waiting"), reminded: f.one("--reminded"), raised: f.one("--raised"), nothing, later: f.one("--later"), act: overdueWaits,
           progress: overdueWaits && Boolean(ctx.threadId) && held.thread === ctx.threadId && await closerOf(bb.sdk, ctx.threadId!) === "subthread", promise: f.one("--promise"), expect: f.one("--expect")?.trim() || undefined, scheduleAdd: f.many("--schedule"),
           scheduleRemove: f.many("--unschedule"), space: f.one("--space"), person: f.one("--person"),
           deliver: exp.target, clearDeliver: f.has("--clear-deliver"), note: f.one("--note"), onRefused: why => { unsaid = why; } });
