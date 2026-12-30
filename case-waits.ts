@@ -167,7 +167,7 @@ export function quietUntil(now: Date, zone?: string): string | null {
 export function overdueReport(cards: Card[], now: Date, v: WaitView): string[] {
   const late = cards.filter(c => waitOver(c, now)), advise = v.act;
   if (!late.length) return [];
-  if (!v.act && !v.list) return late.map(c => `${c.id} «${c.title}»: ${passed(c)} — напомни или реши`);
+  if (!v.act && !v.list) return late.map(c => `${c.id} «${c.title}»: ${passed(c)} — ${raised(c) ? "спроси поручившего один раз: «спросить ещё, закрыть или передать?»" : "напомни или реши"}`);
   const z = usable(v.zone), today = local(now, z).day, all = v.everywhere?.() ?? cards;
   const name = (c: Card) => (c.by ?? "").trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ");
   // A card without the giver's id belongs to the only person of that very name who has one.
@@ -191,7 +191,7 @@ export function overdueReport(cards: Card[], now: Date, v: WaitView): string[] {
         + (c.raised && !raised(c) ? `; поднимали ${day(c.raised.at)}` : "")
         + (task === "closed" ? "; задача в трекере закрыта — никому не пиши, предложи поручившему закрыть дело"
           : task === "unknown" ? "; сначала сверь статус задачи в трекере"
-          : raised(c) ? "; напиши только поручившему, одно короткое сообщение: «спросить ещё, закрыть или передать?»"
+          : advise && raised(c) ? "; напиши только поручившему, одно короткое сообщение: «спросить ещё, закрыть или передать?»"
           : n >= REMINDERS ? "; только поднять или закрыть" : ""));
     }
   }

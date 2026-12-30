@@ -181,4 +181,7 @@ test("a raised case that came back says so instead of its date", () => {
   const c = card({ waiting: { who: "Вера", back: "2027-02-20" } });
   record(c, { raised: "21" });
   assert.match(overdueReport([c], later(8), { act: true }).at(-1), /вопрос поднят поручившему 2026-12-23, неделю без решения; ждём от Вера.*; напиши только поручившему, одно короткое сообщение: «спросить ещё, закрыть или передать\?»$/);
+  // The switch is off, as it is by default: the same question to the giver; the coordinator's list gives no orders.
+  assert.match(overdueReport([c], later(8), { act: false }).at(-1), /неделю без решения — спроси поручившего один раз: «спросить ещё, закрыть или передать\?»$/);
+  assert.doesNotMatch(overdueReport([c], later(8), { act: false, list: true }).join("\n"), /напиши только/);
 });
