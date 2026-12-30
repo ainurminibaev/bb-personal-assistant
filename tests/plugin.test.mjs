@@ -420,6 +420,14 @@ test("turn rules include case-reply recording across chats and checking recipien
   assert.doesNotMatch(skill, /Never write to a chat the person is not in/);
 });
 
+test("С142: whose message began the turn decides where its result goes: told to every kind of conversation, at the start and as an edit", async () => {
+  const p = await load({projectId: "personal", threadId: "owner"}), line = /Ход начал твой подтред своим сообщением — итог хода уходит в чат[^\n]*NO_REPLY\. Ход начал другой тред — итог в чат не уходит[^\n]*`bb telegram-projects send`[^\n]*\(С142\)/;
+  for (const [proj, thr] of [["personal", "owner"], ["other", "group"], ["person", "private-of-a-person"]]) {
+    assert.match(p.contributedFor(proj, thr), line, `${proj}: a new session`);
+    assert.match((await p.rpc().turnRules({projectId: proj})).text, line, `${proj}: a running one`);
+  }
+});
+
 test("С44 / tell-person: owner request without a named place tries private chat first even from a group; explicit place wins; private-details and non-owner guards stay", async () => {
   const p = await load({projectId: "personal", threadId: "owner"});
   for (const [proj, thr] of [["personal", "owner"], ["other", "group"]]) {
