@@ -15,7 +15,7 @@ import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
 import { cleanUpCase, closerOf, writersOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
 import { programResults } from "./own-runs";
-import { editLedger, endedLines, endWords, lostWords, messageOut, readLedger, settled, type PlaceMessage, type Rec } from "./assignment-ends";
+import { editLedger, endedLines, endWords, lostWords, messageOut, readLedger, settled, type PlaceMessage, type Rec, notResult, runNotResult } from "./assignment-ends";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
 import { appendTrace, tryTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, caseOutcome, mayName, outcomeOf, outcomeWords, placeOf, readTraces, sameSpace, type Outcome, type PlaceKind, type Trace, type Viewer } from "./traces";
 import { taskFormat, employeeTrackers, trackerRights, type CatalogSource } from "./tracker-access";
@@ -665,30 +665,36 @@ export async function runCase(
         releaseDeliveryLease(root, c.id, acquired.lease.nonce);
       }
     };
+    const assigned = (id: string) => Object.values(readLedger(root).recs).filter(r => r.case === id && !r.status && !r.result);
+    const goesOn = (r: Rec) => !r.ended && !(r.ends && r.ends <= Date.now());
     /**
      * С181: a case is closed when its giver has been told: the result goes out now (`--text`), or the bridge confirms the
      * number of the one sent before, or of the message by which a person stopped it. A place lost for good does not hold the
      * case open: the owner is told that there is nowhere to send, the text stays in the card.
      */
     const lastWord = async (c: Card, closer: Closer): Promise<{ refusal?: string; result?: string; line?: string; said?: Rec["result"] extends infer R ? Partial<NonNullable<R>> : never }> => {
-      const number = f.one("--message"), giving = f.one("--text") !== undefined || f.one("--text-file") !== undefined;
+      const giving = f.one("--text") !== undefined || f.one("--text-file") !== undefined;
       // A text given and not sent is said aloud: whoever closes would think it has reached the person.
       if (c.state === "closed") return giving ? { line: "Дело закрыто раньше, текст не отправлен." } : {};
       // An assignment that goes on is ended by a person or by its date. The agent's own turn, a run of the schedule above all,
       // would pass the run's message off as the result: it says in words that the work is done before its date.
-      const early = f.one("--early")?.trim(), byPerson = typeof closer === "object" && (closer.owner || closer.people.length > 0);
-      const going = Object.values(readLedger(root).recs).find(r => r.case === c.id && !r.status && !r.ended && !r.result && !(r.ends && r.ends <= Date.now()));
-      if (going && !early && !byPerson && !terminal) return { refusal: `Поручение «${going.name || c.title}» ещё идёт: очередное сообщение — не итог, дело не закрывай. `
-        + `Отправь его как обычно и закончи ход; ${going.ends ? "в срок" : "когда поручение закончится,"} платформа сама разбудит тебя за итогом. `
-        + `Цель достигнута раньше — case close ${c.id} --early "<почему раньше>" --text "<что просили, что вышло, почему закончил>".` };
+      const number = f.one("--message"), early = f.one("--early")?.trim(), byPerson = typeof closer === "object" && (closer.owner || closer.people.length > 0);
+      const recs = assigned(c.id), going = recs.find(goesOn);
+      const notYet = !going || early || byPerson || terminal ? undefined
+        : closer === "unknown" ? `Не удалось узнать у моста, кто просит закрыть дело, а поручение «${going.name || c.title}» ещё идёт. Ничего не закрыто. Повтори команду через минуту.`
+        : `Поручение «${going.name || c.title}» ещё идёт: очередное сообщение — не итог, дело не закрывай. `
+          + `Отправь его как обычно и закончи ход; ${going.ends ? "в срок" : "когда поручение закончится,"} платформа сама разбудит тебя за итогом. `
+          + `Цель достигнута раньше — case close ${c.id} --early "<почему раньше>" --text "<что просили, что вышло, почему закончил>". Остановил человек — --message <номер его сообщения>.`;
+      if (notYet && (number === undefined || !c.deliver)) return { refusal: notYet };
       if (!c.deliver) return giving ? { line: "Текст не отправлен: у дела нет адреса ответа." } : {};
       // From the server's terminal a case may be closed without a last word.
       if (terminal && number === undefined && !giving) return {};
-      const repeats = Object.values(readLedger(root).recs).some(r => r.case === c.id && !r.status && !settled(r) && !r.result);
+      const repeats = recs.some(r => !settled(r));
       if (number !== undefined && giving) return { refusal: "Одно из двух: --text (итог уйдёт сейчас) или --message (номер уже отправленного)." };
       if (number !== undefined) {
         if (!isPosInt(number)) return { refusal: "--message — номер сообщения" };
         const n = Number(number), there = await messageAt(c.deliver, n, c.byId ?? undefined), since = new Date(c.opened).getTime();
+        if (there?.from === "bot" && (notYet || runNotResult(recs, there))) return { refusal: notYet ?? `${notResult(n)} Дело открыто. Отправь итог и закрой: case close ${c.id} --text "<что просили, что вышло, почему закончилось>"` };
         if (there?.from === "bot" && !(there.at && there.at < since)) return { said: { message: n }, line: `Итог — сообщение ${n}.` };
         if (there?.from === "person" && there.mayStop && !(there.at && there.at < since)) return { result: `остановлено сообщением ${n}`, said: { message: n } };
         // The giver or the owner may stop it from another chat, where this command runs.
@@ -814,6 +820,7 @@ export async function runCase(
         if (number !== undefined) {
           const n = Number(number), m = isPosInt(number) ? await messageAt(place, n, recs[0]!.by ? String(recs[0]!.by) : undefined) : null;
           if (!m || m.from === "unknown" || m.from === "person" && !m.mayStop || m.at && m.at < Math.min(...recs.map(r => r.ended!.at)) - 86_400_000) return { exitCode: 1, stderr: `${UNSEEN} Отправь итог: --text "…"` };
+          if (runNotResult(recs, m)) return { exitCode: 1, stderr: `${notResult(n)} Отправь итог: --text "…"` };
           return { exitCode: 0, stdout: `Записано: итог — сообщение ${n}.${finish({ at: now, message: n }, formatDeliveryTarget(place))}` };
         }
         if (recs.some(r => r.unsure) && !f.has("--force")) return { exitCode: 1, stderr: "Прошлая отправка не подтверждена. Посмотри историю чата: дошло — --message <номер>, точно не дошло — повтори с --force." };
@@ -849,9 +856,10 @@ export async function runCase(
         const by = terminal ? "из терминала сервера" : closerWords(asked, closer);
         // Not a refusal: the result line is the agent's words. Only a reminder of the mark the case has, as seen here.
         const done = (await receivedHere())(id);
+        const before = f.one("--early")?.trim() && assigned(id).some(goesOn) ? `раньше срока: ${f.one("--early")!.trim()}` : undefined;
         const last = await lastWord(asked, closer);
         if (last.refusal) return { exitCode: 1, stderr: last.refusal };
-        const closed = closeCase(root, id, [f.one("--result"), last.result, f.one("--early")?.trim() && `раньше срока: ${f.one("--early")!.trim()}`].filter(Boolean).join(". "), by);
+        const closed = closeCase(root, id, [f.one("--result"), last.result, before].filter(Boolean).join(". "), by);
         if (last.said) editLedger(root, l => { for (const r of Object.values(l.recs)) if (r.case === id && !settled(r) && !r.result) r.result = { at: Date.now(), ...last.said }; delete l.checks[id]; });
         if (res.outcome) traceOutcome(root, closed, res.outcome, chatCtx);
         const cleaned = await cleanUpCase(bb.sdk, closed, ctx.threadId, async threadId => {

@@ -102,6 +102,10 @@ const caseIn = (name: string | undefined) => /^\P{L}*(c-\d{8}-[a-z0-9-]+):/u.exe
 export const placeKey = (r: Pick<Rec, "place" | "chat" | "id">) => r.place ? `${r.place.person ? `person:${r.place.person}` : `${r.place.chat}:${r.place.topic ?? 0}`}` : r.chat ?? r.id;
 /** Nobody has to hear of it any more. */
 export const settled = (r: Rec) => Boolean(r.ended && (r.ended.quiet || r.result || r.owner));
+/** The agent's message of before the end date is one of the assignment's runs, not its result. */
+export const runNotResult = (recs: readonly Rec[], m: { from: string; at?: number | null }) =>
+  m.from === "bot" && !!m.at && recs.some(r => !r.status && !settled(r) && r.ended?.why === "term" && m.at! < r.ended.at);
+export const notResult = (n: number) => `Сообщение ${n} ушло до срока: это очередной выпуск, а не итог.`;
 
 /** The ledger as the lists of BB and of the bridge show it now. Pure: no call, no clock of its own. */
 export function observe(l: Ledger, all: ReadonlyMap<string, Schedule>, bound: ReadonlyMap<string, Bound>, stops: readonly Stop[], cards: readonly Card[], now: number): void {
@@ -212,7 +216,7 @@ export function endText(recs: readonly Rec[], alive: readonly Rec[], now: number
       + "Это теперь делается другим способом — скажи каким и с какого дня, продлить не предлагай. Не заменено — предложи продлить или закончить.",
     plain ? "Разговор не из Telegram: просто ответь здесь."
       : `Отправь командой \`bb personal-assistant case result ${ids} --text "…"\` (вопрос с кнопками — ещё \`--ask --yes "…" --no "…"\`; заменено — \`--next "<чем>"\`). `
-        + `Об этом здесь уже написали — \`case result ${ids} --message <номер сообщения>\`. Обычный ответ этого хода людям не уходит, поэтому он — ровно NO_REPLY.`,
+        + `Об этом здесь уже написали (последний выпуск — не итог) — \`case result ${ids} --message <номер сообщения>\`. Обычный ответ этого хода людям не уходит, поэтому он — ровно NO_REPLY.`,
   ].join("\n");
 }
 

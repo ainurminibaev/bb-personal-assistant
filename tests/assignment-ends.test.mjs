@@ -349,6 +349,19 @@ test("10: the chat is gone — the owner hears the name and the reason, the case
   c.code = 0; c.send = { sent: true, messageId: 903 }; assert.equal((await c.run("group", "close", later, "--text", "Итог")).exitCode, 0); await w.at(T(5, 12)); assert.equal(w.said.length, 1);
 });
 
+test("the last run is not the result: at the end date only a message sent after it counts; a person's stop closes at once", async () => {
+  const w = world(), end = Date.now() - MIN, a = open(w), b = open(w), c = commands(w, { message: { from: "bot", at: end - MIN } });
+  w.add(A, { name: `${a}: реки` }); setCase(w.root, a, { scheduleAdd: [A] }); await w.tick(w.now);
+  editLedger(w.root, l => { l.recs[A].ends = end; l.recs[A].ended = { at: end, why: "term" }; });
+  assert.match((await c.run("group", "close", a, "--message", "900")).stderr, /ушло до срока: это очередной выпуск/); assert.equal(readCard(w.root, a).state, "open");
+  assert.match((await c.run("group", "result", A, "--message", "900")).stderr, /ушло до срока/); assert.equal(w.rec(A).result, undefined);
+  c.message = { from: "bot", at: Date.now() }; assert.equal((await c.run("group", "close", a, "--message", "901")).exitCode, 0); assert.equal(w.rec(A).result.message, 901);
+  w.add(B, { name: `${b}: города` }); setCase(w.root, b, { scheduleAdd: [B] }); await w.tick(w.now);
+  c.who = null; assert.match((await c.run("group", "close", b, "--text", "Итог")).stderr, /Не удалось узнать у моста/); c.who = { conversation: true, people: [], owner: false };
+  c.message = { from: "person", by: 77, mayStop: true, at: Date.now() }; assert.equal((await c.run("group", "close", b, "--message", "902")).exitCode, 0); assert.match(readCard(w.root, b).result, /остановлено сообщением 902/);
+  const d = open(w); assert.equal((await c.run("group", "close", d, "--early", "зря", "--text", "Итог")).exitCode, 0); assert.doesNotMatch(readCard(w.root, d).result ?? "", /раньше срока/, "nothing was going on");
+});
+
 test("a repeating case: yesterday's report is not its last word", async () => {
   const w = world(), id = open(w); w.add(A, { name: `${id}: сводка` }); setCase(w.root, id, { scheduleAdd: [A] }); await w.tick(w.now); const c = commands(w);
   assert.equal((await c.run("group", "deliver", id, "--text", "вчера")).exitCode, 0);
