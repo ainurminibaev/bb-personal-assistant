@@ -1639,10 +1639,12 @@ echo schedule_edit_requester_required >&2; exit 1
             self.assertEqual(self.run_hook("s-group", {"command": line}), 2, line)
             self.assertEqual(self.run_hook("s-owner", {"command": line}), 0, line)
         for line in ("bb telegram-projects search-history 'смета & план' --last 20 --json", "bb telegram-projects search-history --around -1001:55 --near 5 2>&1",
+                     "bb telegram-projects search-history --replies-to -1001:55 --last 200",
                      search["command"], 'bb personal-assistant trace find "смета"', "bb personal-assistant case find смета", "bb personal-assistant team --guest"):
             self.assertEqual(self.run_hook("s-child", {"command": line}), 0, line)
         for line in ("bb telegram-projects search-history x > a", "bb telegram-projects search-history x | tee a", "bb telegram-projects search-history x; ls",
                      "bb telegram-projects search-history x\nls", 'bb telegram-projects search-history "$(cat a)"', "bb telegram-projects search-history --file -1:5",
+                     "bb telegram-projects search-history --replies-to -1001:55 --last 200 | tee a", "bb telegram-projects search-history --replies-to -1001:55 --file -1001:5",
                      "bb telegram-projects send --text x", "bb thread tell thr_group x", "bb personal-assistant trace add x", "bb personal-assistant case find x --all",
                      "bb personal-assistant team", "echo x > note.md", "ls", "vallis-knowledge sync"):
             self.assertEqual(self.run_hook("s-child", {"command": line}), 2, line)

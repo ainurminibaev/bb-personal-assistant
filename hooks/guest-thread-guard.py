@@ -4525,7 +4525,7 @@ READER_REASON = ("This is a reading turn: it only looks. Its commands, each as a
                  "`bb personal-assistant case find …`, `bb personal-assistant team --guest`. Write the result as your answer.")
 READ_BY_READER_REASON = ("That thread is a reading turn: what it saw stays with it. Its result comes by itself, as the answer of "
                          "`bb personal-assistant recall`.")
-RECALL_READS = {("bb", "telegram-projects", "search-history"): {"--author", "--from", "--to", "--tz", "--last", "--files", "--chat", "--topic", "--message", "--around", "--near"},
+RECALL_READS = {("bb", "telegram-projects", "search-history"): {"--author", "--from", "--to", "--tz", "--last", "--files", "--chat", "--topic", "--message", "--around", "--near", "--replies-to"},
          ("bb", "personal-assistant", "trace", "find"): None, ("bb", "personal-assistant", "case", "find"): None,
          ("bb", "personal-assistant", "team", "--guest"): set(), ("bb", "telegram-projects", "reader"): set(), ("bb", "status"): set(),
          ("vallis-knowledge", "search-all"): {"--from", "--to", "--newest"}}
