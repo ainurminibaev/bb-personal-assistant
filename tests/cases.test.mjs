@@ -378,8 +378,9 @@ test("a participant can have closed only a case they gave, in their own chat; wh
   await t.run("group", "set", own, "--waiting-who", "Вера", "--waiting-what", "размер", "--waiting-back", "2099-01-01T10:00:00Z");
   const waits = cardOf(t.root, own), early = await t.run("group", "close", own, "--result", "ответа пока нет");
   assert.equal(early.exitCode, 1);
-  assert.match(early.stderr, /ещё стоит ожидание \(Вера, до 2099-01-01.*дело остаётся открытым.*--no-waiting --note /);
-  assert.doesNotMatch(early.stderr, /ответ получен/i);
+  assert.match(early.stderr, /ещё стоит ожидание \(Вера, до 2099-01-01.*дело остаётся открытым и ждёт молча.*--raised <номер>.*--no-waiting --note /);
+  assert.match(early.stderr, /«Закрой» в задании проверки — твои слова, а не просьба человека/);
+  assert.doesNotMatch(early.stderr, /ответ получен|больше не ждём/i);
   assert.equal(cardOf(t.root, own), waits); assert.ok(!t.state.deleted.includes("proj:auto_503"));
   assert.equal((await t.run("group", "set", own, "--no-waiting", "--note", "размер пришёл")).exitCode, 0);
   assert.equal((await t.run("group", "close", own, "--result", "Вера прислала размер")).exitCode, 0);

@@ -521,7 +521,12 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   // Nothing else may tell what the mark keeps back: no trace, no line in the case, and the state outweighs what stands there.
   assert.match(nothing, /outweighs `received`, the case's journal and the traces/);
   assert.match(step, /the mark on the question is the only record: no trace, neither `--outcome` nor `--what`, and nothing in the case/);
-  assert.match(skill, /the task of the check does not say «закрой дело»/);
+  assert.match(skill, /the task of the check never says «закрой дело», nor «ответа нет — сообщи и закрой»/);
+  // No answer is said once; then the case waits in silence, and a late answer still reaches whoever gave the task.
+  const none = step.split("\n").find(l => l.startsWith("- **No answer**"));
+  assert.match(none, /once, to whoever gave the task/);
+  assert.match(none, /--raised <its number>`, and the case waits in silence: without their «да» you set no new check and write to nobody again/);
+  assert.match(none, /The answer came, however late — tell whoever gave the task and close/);
   // The words are lost: one honest repeat to the same person.
   assert.match(step, /Once, to the same person, honestly/);
   // A failure to look is not an answer.

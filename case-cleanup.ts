@@ -131,8 +131,9 @@ export function waitingRefusal(card: Card, closer: Closer): string | null {
   if (!card.waiting || card.state === "closed" || (typeof closer === "object" && closer.people.length)) return null;
   const { who, back } = card.waiting, what = [who, back && `до ${back}`].filter(Boolean).join(", ");
   return `В деле ${card.id} ещё стоит ожидание${what ? ` (${what})` : ""}, а просьбы человека закрыть его в этом ходе не видно. Ничего не закрыто и не снято. `
-    + `Рабочего итога нет — ответа ещё нет или сообщить пока нечего — дело остаётся открытым: запиши следующий шаг и новую проверку: case set ${card.id} --next … --waiting-back …. `
-    + `Итог есть, больше не ждём или закрыть просит человек — case set ${card.id} --no-waiting --note "<что вышло или почему>", потом закрой.`;
+    + `Рабочего итога нет — ответа ещё нет или сообщить пока нечего — дело остаётся открытым и ждёт молча: запиши номер сообщения, которое об этом уже ушло поручившему: case set ${card.id} --raised <номер>. `
+    + `«Закрой» в задании проверки — твои слова, а не просьба человека. `
+    + `Итог есть, поручивший сказал «хватит» или вопрос потерял смысл — case set ${card.id} --no-waiting --note "<что вышло или почему>", потом закрой.`;
 }
 
 /** The closer in words, for the card's journal. */
