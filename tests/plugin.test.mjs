@@ -505,6 +505,7 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   assert.match(nothing, /exactly «По этому вопросу сообщить пока нечего», and the same to «он ответил\?»/);
   assert.match(nothing, /no reason and no «уточните у …»/);
   assert.match(nothing, /the case stays open, the person is not asked again/);
+  assert.match(nothing, /Add nothing that shows the answer or the date as still unknown or awaited \(«как только станет известно, напишу».*Only a new check may be offered/);
   assert.doesNotMatch(step, /сообщить пока нечего, уточните/);
   // A reaction is seen, but it is no answer.
   const seen = step.split("\n").find(l => l.startsWith("- **No words, but a reaction on the question**"));
