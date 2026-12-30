@@ -305,7 +305,7 @@ export function troubleText(w: Watch, now: number): string {
     `Подписка не снята и действует до ${when(w.until)}: чтение повторяется само, ответ, пришедший за это время, не потеряется. Делать ничего не нужно, людям об этом не пиши. Второй раз об этом сбое не сообщу.`;
 }
 
-/** The end of the term: one message, and the thread decides itself whether it still waits (owner, 20.12). */
+/** The end of the term: one message, and the thread decides itself whether it still waits (owner, 20.12). The batch goes on with the new subscription; a named hour does not: it has passed. */
 export function expiredText(w: Watch): string {
   const got = w.answered + w.pending.length;
   // Not read to the end of the term: «no answer» would not be true.
@@ -314,7 +314,7 @@ export function expiredText(w: Watch): string {
   const answers = !got && signs && !blind ? `Новых сообщений не было, реакций: ${signs}` : got ? `Ответы были (${plural(got, "сообщение", "сообщения", "сообщений")})${blind && `. ${blind}`}` : blind || "Ответа не было";
   const again = ["bb personal-assistant watch add", `--chat ${w.chat}`, w.topic ? `--topic ${w.topic}` : "",
     w.mode === "shared" ? "--mode shared" : "", `--after ${w.pending.length ? Math.min(...w.pending) - 1 : w.seen}`, w.creator === w.thread ? "" : `--thread ${w.thread}`,
-    "--until 24h", w.caseId ? `--case ${w.caseId}` : ""].filter(Boolean).join(" ");
+    "--until 24h", w.every ? `--every ${w.every % 3_600_000 ? `${w.every / 60_000}m` : `${w.every / 3_600_000}h`}` : "", w.caseId ? `--case ${w.caseId}` : ""].filter(Boolean).join(" ");
   const how = w.creator === w.thread
     ? `подпишись заново: \`${again}\``
     : `попроси разговор, который её ставил, подписать заново: \`bb thread tell ${w.creator} 'Подпиши заново: ${again}'\``;
@@ -322,10 +322,16 @@ export function expiredText(w: Watch): string {
     `Если всё ещё ждёшь ответа — ${how}. Не ждёшь — ничего делать не нужно.`;
 }
 
+/** What the messages not announced yet wait for. */
+function waitsFor(w: Watch): string {
+  const due = byTime(w) || w.every ? dueAt(w) : undefined;
+  return due === undefined ? "ждут, пока человек допишет" : `ждут ${byTime(w) ? "назначенного часа" : "своей пачки"}, уведомлю в ${when(due)}`;
+}
+
 export function describe(w: Watch): string {
   if (w.told?.of === "end") return `${w.id}\t«${w.title}»\tтред ${w.thread}\tснята, сообщение об этом ещё не доставлено: ${w.lastError ?? "отправка не прошла"}`;
   return `${w.id}\t«${w.title}» (чат ${w.chat}${w.topic ? `, тема ${w.topic}` : ""})\tтред ${w.thread}\tдо ${when(w.until)}\tбудит: ${modeWords(w)}`
-    + `${w.reactions ? `\tреакций: ${w.reactions}` : ""}\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут, пока человек допишет"})` : ""}${w.lastError ? `\tошибка чтения${w.trouble ? ` с ${when(w.trouble.since)}, повторяется само` : ""}: ${w.lastError}` : ""}`;
+    + `${w.reactions ? `\tреакций: ${w.reactions}` : ""}\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : waitsFor(w)})` : ""}${w.lastError ? `\tошибка чтения${w.trouble ? ` с ${when(w.trouble.since)}, повторяется само` : ""}: ${w.lastError}` : ""}`;
 }
 
 const latest = (list: readonly WatchReaction[], n: number) => [...list].sort((a, b) => (Date.parse(a.date ?? "") || 0) - (Date.parse(b.date ?? "") || 0)).slice(-n);

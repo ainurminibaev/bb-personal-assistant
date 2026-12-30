@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exampleUntil, watches } from "../watch-command.ts";
-import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, announced, expiredText, formatRead, noticeParts, noticeText, readUpTo, serviceReader, standingText, step } from "../watch.ts";
+import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, announced, describe, expiredText, formatRead, noticeParts, noticeText, readUpTo, serviceReader, standingText, step } from "../watch.ts";
 
 // С29: a thread subscribes to a person's answer in one Telegram chat. Invented chats, people and threads only.
 const CHAT = -1001234, OTHER_CHAT = -1009999;
@@ -845,6 +845,14 @@ test("the end of a term names what was not announced, and the new subscription b
   const { w } = live(kept({ every: 60 * MIN }), [[1, 2], [2, 3]], 0, 5);
   assert.match(expiredText(w), /О последних \(2\) я не уведомлял[^`]*`bb personal-assistant watch add --chat 7 --after 1 /);
   assert.deepEqual(live(kept(), [[1, 2]], 0, 5).told.map(x => x.at), [2]);
+});
+test("the list says what the messages wait for, in every mode; the renewal keeps the batch and leaves the named hour", () => {
+  const of = (more, to = 2) => live(kept(more), [[1, 2], [2, 3]], 0, to).w;
+  assert.match(describe(of({})), /\(\+2 ждут, пока человек допишет\)/);
+  const batch = describe(of({ every: 30 * MIN })); assert.match(batch, /\(\+2 ждут своей пачки, уведомлю в [\d-]+ \d\d:\d\d UTC\)/); assert.doesNotMatch(batch, /допишет/);
+  const hour = of({ at: T0 + 90 * MIN }); assert.match(describe(hour), /\(\+2 ждут назначенного часа, уведомлю в /); assert.doesNotMatch(describe(hour), /допишет/);
+  assert.match(expiredText(of({ every: 30 * MIN })), /--until 24h --every 30m`/); assert.match(expiredText(of({ every: 120 * MIN })), /--until 24h --every 2h`/);
+  for (const more of [{}, { at: T0 + 90 * MIN }]) assert.doesNotMatch(expiredText(of(more)), /--every|--at/);
 });
 test("the command changes a living subscription: whoever may cancel it, one key exactly", async () => {
   const w = world(), run = (line, threadId = "owner-chat") => w.api.run(line.split(" "), { threadId });

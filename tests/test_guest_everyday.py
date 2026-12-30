@@ -73,7 +73,7 @@ class Everyday(unittest.TestCase):
             self.yes(line)
 
     def test_waiting_for_an_answer_in_this_very_chat(self):
-        for line in ("bb personal-assistant watch add --chat -100 --mode shared --until 4h", "bb personal-assistant watch list", "bb personal-assistant watch read w1",
+        for line in ("bb personal-assistant watch add --chat -100 --mode shared --until 4h", "bb personal-assistant watch add --chat -100 --mode shared --after 5 --until 24h --every 30m", "bb personal-assistant watch list", "bb personal-assistant watch read w1",
                      "bb personal-assistant watch cancel w1", "bb personal-assistant watch add --chat -100 --mode shared --until 4h --thread thr_child --title 'Ответ'"):
             self.yes(line)
         self.yes("bb personal-assistant watch add --chat -100 --mode shared --until 4h", session="s-child")
