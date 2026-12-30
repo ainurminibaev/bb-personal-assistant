@@ -586,7 +586,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
         if (!own.projectId && !folders.size) await refreshFolders().catch(() => {});
         return runCase(bb, argv.slice(1), { ...ctx, projectId: project }, casesRoot(project),
           id => Boolean(own.threadId) && id === own.threadId, undefined, installationFor(ctx.projectId) ?? casesRoot(project), Boolean(binding.overdueWaits),
-          own.threadId || undefined, text => deliver(bb, text, "Поручения"));
+          own.threadId || undefined, text => deliver(bb, text, "Поручения"), binding.assignmentEnds !== false);
       }
       if (argv[0] === "code-to-owner") {
         // С85: never in a guest conversation — the guest guard does not let it through; here only the owner's bridge.

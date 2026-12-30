@@ -270,6 +270,7 @@ export const askBack = (a: Ask, zone: string) => a.back ?? byDay(a.at + HOUR, zo
 const askKey = (a: Ask) => `${a.chat}:${a.topic ?? 0}:${a.message}`;
 
 export interface Deps {
+  clock?(): number;
   root(): string | undefined;
   /** Everything or an error: a project that did not answer must not look like deleted schedules. */
   schedules(): Promise<Schedule[]>;
@@ -371,10 +372,11 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
   if (night(now, zone)) return 0;
   let count = 0;
   const room = () => readLedger(root, now).sent.length < EVENTS_AN_HOUR;
-  const deliver = async (to: Recipient, text: string, mark: (l: Ledger) => void): Promise<boolean> => {
+  const deliver = async (to: Recipient, text: string, mark: (l: Ledger, at: number) => void): Promise<boolean> => {
     if (!await d.open(to.thread).catch(() => true)) return false;   // the limit is used up: it waits in the ledger
+    const at = d.clock?.() ?? now;   // not the beginning of the pass: a run may have begun since
     await d.send(to.thread, text);
-    edit(l => { mark(l); l.sent.push(now); });
+    edit(l => { mark(l, at); l.sent.push(at); });
     count++;
     return true;
   };
@@ -389,8 +391,8 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
       const to = lead ?? own;
       // The conversation is gone for good: no turn is made in the owner's with another's rights, the owner reads a line.
       if (!to || to.kind === "owner") { for (const r of group) await tellOwner(d, root, r, now, zone); continue; }
-      await deliver(to, endText(group, alive, now, zone), l => {
-        for (const r of group) if (l.recs[r.id]) { l.recs[r.id].told.push(now); l.recs[r.id].sent = { at: now, thread: to.thread }; delete l.recs[r.id].after; }
+      await deliver(to, endText(group, alive, now, zone), (l, at) => {
+        for (const r of group) if (l.recs[r.id]) { l.recs[r.id].told.push(at); l.recs[r.id].sent = { at, thread: to.thread }; delete l.recs[r.id].after; }
         l.days[placeKey(first)] = day(now, zone);
         d.log?.(`assignment ends: ${group.map(r => r.id).join(", ")} → ${to.thread}`);
       });
@@ -405,7 +407,7 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
     try {
       const place = /^tg:(-?\d+):(\d+)$/.exec(card.chat);
       const to = c.told.length >= TIMES ? undefined : card.thread && await d.alive(card.thread) || (place ? await d.leader(Number(place[1]) > 0 && !Number(place[2]) ? { person: place[1] } : { chat: place[1], topic: place[2] }) : undefined);
-      if (to) await deliver(to, checkText(card, c, now, zone, daily), l => { const x = l.checks[id]; if (x) { x.told.push(now); x.sent = { at: now, thread: to.thread }; delete x.after; } });
+      if (to) await deliver(to, checkText(card, c, now, zone, daily), (l, at) => { const x = l.checks[id]; if (x) { x.told.push(at); x.sent = { at, thread: to.thread }; delete x.after; } });
       else {
         await d.toOwner(`По делу «${clean(card.title, 120)}» ${c.why === "wait" ? "подошла дата проверки" : "не ушёл итог"}, а продолжить его не вышло${c.told.length ? ` (пробовал ${c.told.length} раза)` : ": разговора, где его дали, больше нет"}. Скажи, что с ним делать.`);
         edit(l => { if (l.checks[id]) l.checks[id].owner = now; });
@@ -475,6 +477,7 @@ export function assignmentEndsOf(bb: BbPluginApi, o: { root(): string | undefine
     return t && { thread: t.id, provider: t.providerId ?? "?", kind: "own" };
   };
   const tick = assignmentEnds({
+    clock: Date.now,
     root: o.root, schedules: base.schedules as unknown as Deps["schedules"], recipient: s => base.recipient(s as never), send: base.send, alive,
     bound: () => bridge("scheduleTerms", null, boundOut) as Promise<Bound[]>,
     stops: since => bridge("scheduleStops", { since }, stopsOut) as Promise<Stop[]>,

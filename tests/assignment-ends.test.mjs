@@ -285,7 +285,7 @@ function commands(w, { send = { sent: true, messageId: 900 }, message = { from: 
     return outputSchema.parse(out);
   } } }, storage: { kv: { get: async () => undefined, set: async () => {} } } };
   c.run = (thread, ...argv) => runCase(bb, argv, { threadId: thread, projectId: "p" }, w.root, id => id === "coordinator",
-    async args => { c.calls.push(args); return { exitCode: c.code, stdout: c.send ? JSON.stringify(c.send) : "", stderr: c.code ? "telegram_refused" : "" }; }, undefined, false, undefined, async text => { w.owner.push(text); });
+    async args => { c.calls.push(args); return { exitCode: c.code, stdout: c.send ? JSON.stringify(c.send) : "", stderr: c.code ? "telegram_refused" : "" }; }, undefined, false, undefined, async text => { w.owner.push(text); }, c.watched ?? true);
   return c;
 }
 async function ended() { const w = world(); w.add(A); await w.tick(w.now); w.drop(A); w.now = Date.now(); return w; }
@@ -357,6 +357,7 @@ test("the last run is not the result: at the end date only a message sent after 
   for (const told of [[], [Date.now()]]) {
     editLedger(w.root, l => { l.recs[A].told = told; }); c.starts = [end + 1];
     for (const own of [["--text", "Амур"], ["--message", "900"]]) assert.match((await c.run("group", "close", a, ...own)).stderr, /этот ход начался раньше/);
+    assert.match((await c.run("group", "result", A, "--text", "Амур")).stderr, /ход начался раньше/); assert.equal(c.calls.length, 0);
   }
   c.starts = [end + 40_000, end + 1]; editLedger(w.root, l => { l.recs[A].told = [end + 6000]; });
   c.message = { from: "bot", at: end + 20_000 }; assert.match((await c.run("group", "close", a, "--message", "900")).stderr, /очередной выпуск/, "sent by that run, after the date");
@@ -368,6 +369,13 @@ test("the last run is not the result: at the end date only a message sent after 
   c.who = null; assert.match((await c.run("group", "close", b, "--text", "Итог")).stderr, /Не удалось узнать у моста/); c.who = { conversation: true, people: [], owner: false };
   c.message = { from: "person", by: 77, mayStop: true, at: Date.now() }; assert.equal((await c.run("group", "close", b, "--message", "902")).exitCode, 0); assert.match(readCard(w.root, b).result, /остановлено сообщением 902/);
   const d = open(w); assert.equal((await c.run("group", "close", d, "--early", "зря", "--text", "Итог")).exitCode, 0); assert.doesNotMatch(readCard(w.root, d).result ?? "", /раньше срока/, "nothing was going on");
+});
+
+test("with the watch switched off nobody asks for the result, so nothing waits for the question", async () => {
+  const w = world(), id = open(w), c = commands(w); w.add(A, { name: `${id}: реки` }); setCase(w.root, id, { scheduleAdd: [A] }); await w.tick(w.now);
+  editLedger(w.root, l => { l.recs[A].ends = Date.now() - MIN; }); c.starts = [Date.now() - 2 * MIN];
+  assert.match((await c.run("group", "close", id, "--text", "Итог")).stderr, /ход начался раньше/);
+  c.watched = false; assert.equal((await c.run("group", "close", id, "--text", "Итог")).exitCode, 0); assert.equal(readCard(w.root, id).state, "closed");
 });
 
 test("a repeating case: yesterday's report is not its last word", async () => {

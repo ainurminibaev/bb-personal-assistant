@@ -483,6 +483,7 @@ export async function runCase(
   overdueWaits = false,   // С151: the installation works through overdue waits; off — `check` only lists them
   ownerThread?: string,   // С162: where the daily check goes
   toOwner?: (text: string) => Promise<unknown>,   // С181: the result has nowhere to go
+  endsWatched = true,   // С181: off — nobody asks for results, so nothing waits for the question
 ): Promise<{ exitCode: number; stdout?: string; stderr?: string }> {
   const [sub, ...rest] = argv;
   if (!root) return { exitCode: 1, stderr: ctx.threadId
@@ -662,7 +663,7 @@ export async function runCase(
         releaseDeliveryLease(root, c.id, acquired.lease.nonce);
       }
     };
-    const assigned = (id: string) => Object.values(readLedger(root).recs).filter(r => r.case === id && !r.status && !r.result);
+    const assigned = (id: string) => !endsWatched ? [] : Object.values(readLedger(root).recs).filter(r => r.case === id && !r.status && !r.result);
     const goesOn = (r: Rec) => !r.ended && !(r.ends && r.ends <= Date.now());
     /**
      * С181: a case is closed when its giver has been told: the result goes out now (`--text`), or the bridge confirms the
@@ -801,6 +802,12 @@ export async function runCase(
           if (r.sending && now - r.sending < 120_000) return { exitCode: 1, stderr: `Итог по ${id} уже отправляется, дождись.` };
           recs.push(r);
         }
+        // A run begun at the end date learns that the assignment is over; its message is a run's all the same.
+        const turn = endsWatched && !terminal ? await resultTurn(bb, ctx.threadId, recs) : { since: 0 };
+        if ("wait" in turn && turn.wait) {
+          const who = await closerOf(bb.sdk, ctx.threadId!);
+          if (typeof who !== "object" || !who.owner && !who.people.length) return { exitCode: 1, stderr: `Этот ход начался раньше, чем платформа спросила итог «${turn.wait.name}»: его сообщение — очередной выпуск. Закончи ход, платформа разбудит тебя за итогом отдельно.` };
+        }
         const place = recs[0]!.place;
         if (!place) return { exitCode: 1, stderr: "Поручение дали не в Telegram: просто ответь в этом разговоре." };
         if (recs.some(r => formatDeliveryTarget({ ...r.place, replyTo: undefined }) !== formatDeliveryTarget({ ...place, replyTo: undefined }))) return { exitCode: 1, stderr: "У этих поручений разные места: отправь итог каждому отдельно." };
@@ -820,7 +827,7 @@ export async function runCase(
         if (number !== undefined) {
           const n = Number(number), m = isPosInt(number) ? await messageAt(place, n, recs[0]!.by ? String(recs[0]!.by) : undefined) : null;
           if (!m || m.from === "unknown" || m.from === "person" && !m.mayStop || m.at && m.at < Math.min(...recs.map(r => r.ended!.at)) - 86_400_000) return { exitCode: 1, stderr: `${UNSEEN} Отправь итог: --text "…"` };
-          if (m.from === "bot" && m.at && m.at < (await resultTurn(bb, ctx.threadId, recs)).since) return { exitCode: 1, stderr: `${notResult(n)} Отправь итог: --text "…"` };
+          if (m.from === "bot" && m.at && m.at < turn.since) return { exitCode: 1, stderr: `${notResult(n)} Отправь итог: --text "…"` };
           return { exitCode: 0, stdout: `Записано: итог — сообщение ${n}.${finish({ at: now, message: n }, formatDeliveryTarget(place))}` };
         }
         if (recs.some(r => r.unsure) && !f.has("--force")) return { exitCode: 1, stderr: "Прошлая отправка не подтверждена. Посмотри историю чата: дошло — --message <номер>, точно не дошло — повтори с --force." };

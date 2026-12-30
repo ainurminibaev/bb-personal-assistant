@@ -1,5 +1,10 @@
 # Changelog
 
+## Next
+
+- `case result` too is taken only in a turn begun after the platform asked for the result.
+- With `assignmentEnds` off, closing a case does not wait for a question nobody asks.
+
 ## 0.4.71
 
 Bridge 0.9.125 and Tool Catalog 0.4.3, as for 0.4.70.
