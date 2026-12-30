@@ -507,6 +507,7 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   // The conversation that got the answer marks the question instead of keeping silent.
   assert.match(step, /--answer <question> --kept/);
   assert.match(step, /--answer <question> --nothing-yet/);
+  assert.match(step, /did not touch the question — that is silence, mark nothing/);
   assert.match(step, /nowhere\*\* and there is no `ask_person`/);
   // Nothing else may tell what the mark keeps back: no trace, no line in the case, and the state outweighs what stands there.
   assert.match(nothing, /outweighs `received`, the case's journal and the traces/);
