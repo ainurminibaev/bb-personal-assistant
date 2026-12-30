@@ -48,9 +48,10 @@ export async function writersOf(sdk: BbPluginApi["sdk"], threadId: string | unde
   } catch { return undefined; }
 }
 
+const BRIDGE_NOTE = "[bb-telegram-promise-note]";
 const where = z.object({ chatId: z.number(), kind: z.string().optional() }).passthrough().nullable();
 interface Row { type: string; seq: number; scope?: { kind?: string; turnId?: string };
-  data?: { requestId?: string; clientRequestId?: string; originPluginId?: string | null; senderThreadId?: string | null; retryOfRequestId?: string | null; input?: { type?: string; text?: string }[] } }
+  data?: { requestId?: string; clientRequestId?: string; originPluginId?: string | null; senderThreadId?: string | null; retryOfRequestId?: string | null; input?: { type?: string; text?: string; visibility?: string }[] } }
 
 /**
  * The owner, when this very turn is the daily review and nothing else: the installation starts it with its own message, so the
@@ -72,9 +73,15 @@ async function reviewedFor(sdk: BbPluginApi["sdk"], threadId: string): Promise<n
   const ids = taken.filter(e => e.scope?.turnId === now.id).map(e => e.data?.clientRequestId);
   if (taken.length >= 100 || !ids.length || ids.some(id => !id)) return undefined;
   const asked = await list({ order: "desc", limit: "50", types: ["client/turn/requested"] });
-  const ours = (id?: string) => { const d = asked.find(e => e.data?.requestId === id)?.data;
-    return d?.originPluginId === "personal-assistant" && !d.senderThreadId && !d.retryOfRequestId && d.input?.length === 1 && d.input[0]!.type === "text" && isDailyAsk(d.input[0]!.text); };
-  return ids.every(ours) && (await turn())?.id === now.id ? place.chatId : undefined;
+  const kind = (id?: string) => {
+    const d = asked.find(e => e.data?.requestId === id)?.data, part = d?.input?.[0];
+    if (!d || d.senderThreadId || d.retryOfRequestId || d.input!.length !== 1 || part?.type !== "text") return undefined;
+    if (d.originPluginId === "personal-assistant") return isDailyAsk(part.text) ? "review" : undefined;
+    // The bridge adds its own note, seen by the agent only, to the turns of the owner's conversation: nobody's words.
+    return d.originPluginId === "telegram-projects" && part.visibility === "agent-only" && part.text?.startsWith(BRIDGE_NOTE) ? "note" : undefined;
+  };
+  const kinds = ids.map(kind);
+  return kinds.every(Boolean) && kinds.includes("review") && (await turn())?.id === now.id ? place.chatId : undefined;
 }
 
 /** The person among the turn's people who gave the case: by the recorded id, or by being this private chat's person. */
