@@ -1,7 +1,8 @@
 # A hint in new Bitrix24 meetings
 
 An assistant helps with a meeting only when it is among the invited. This service writes one short message into the chat of
-every new meeting with two or more people and without the assistant: who it is and why to invite it. Off by default.
+every new meeting with two or more people and without the assistant: who it is and why to invite it. Off by default; then a trial on the meetings of people named one by one; for everyone only when the
+settings say so in a word.
 
 ## How it works
 
@@ -11,6 +12,21 @@ meeting, for an hour. With that key the service reads this meeting and sends the
 - the meeting has a chat — a system message in it; no chat — a notice to its host;
 - once for a meeting, its copies and a whole series; a sending that failed is not repeated;
 - not sent: the assistant is invited already, one person, one day of a series, a meeting that is over.
+
+## Whose meetings
+
+`hints_for` in the settings is required:
+
+| | |
+|---|---|
+| `[3, 5]` | a trial: only meetings which these people of the portal both made and host |
+| `"everyone"` | every new meeting |
+| nothing, an empty list, a wrong number, a broken file | refused: not installed, not enabled; a running service sends nothing and says so in its journal |
+
+In a trial a meeting of anybody else gets no hint, no notice, no line in the journal and no record. When the event itself names the
+person (`auth[user_id]`), nothing is asked of the portal with that person's key. The documentation of the portal does not promise
+this field: without it the service reads the meeting, once, sees that it is not of the trial, and stops there.
+The hint is written into the chat of the meeting, so everybody invited to a trial meeting sees it.
 
 ## What it can and cannot do
 
@@ -39,8 +55,10 @@ Everything else gets a refusal before anything is asked of the portal.
 
    ```json
    {"portal": "example.bitrix24.com", "url": "https://agents.example.com/meeting-hint/<random letters>",
-    "agent_id": 77, "text": "…"}
+    "agent_id": 77, "text": "…", "hints_for": [3, 5]}
    ```
+
+   Start with a trial: in `hints_for` the numbers of those who will make the trial meetings.
 2. `deploy/meeting-hint/install.sh install <settings.json>` — the account and the service; the address is still closed.
 3. One line in the Caddy site of that address, before its other `handle` blocks: `import /etc/caddy/meeting-hint/*.caddy`.
 4. Caddy is managed by root and by itself only. In the global block of the Caddyfile: `admin unix//run/caddy/admin.sock`; the folder
@@ -49,9 +67,14 @@ Everything else gets a refusal before anything is asked of the portal.
 5. `install.sh open` — refuses while any other account of the server can manage Caddy. Then `install.sh hint open-install 15`: one request of installation is taken within 15 minutes.
 6. An administrator of the portal makes a local application: "script only, no interface", rights `calendar` and `im`, the address
    of the settings both as the handler and as the path of the first installation.
-7. `install.sh hint status` shows the code of the application; compare it with the portal's form, then `install.sh hint enable <code>`.
-8. Try it on two meetings of your own: a single one and a series. Then one with a guest from outside, and see what a connected
-   Google or Outlook calendar with many meetings ahead does: whether its owner gets a notice for each.
+7. `install.sh hint status` shows the code of the application and the mode; compare the code with the portal's form and see that the
+   mode is `trial: only the meetings of …` with the right numbers. Then `install.sh hint enable <code>`; it answers with the mode too.
+8. Trial meetings, made by the people of the list, with nobody invited who should not see the hint: a single one and a series. Each gets
+   one hint. Then one with a guest from outside, and see what a connected Google or Outlook calendar with many meetings ahead does:
+   whether its owner gets a notice for each. A meeting of somebody not on the list gets nothing. No hint in a trial meeting and no
+   line in `journalctl -u meeting-hint` — the number in the list is not that person's, or another person hosts the meeting.
+9. For everyone, a decision of its own: in the settings `"hints_for": "everyone"`, then `install.sh install <settings.json>` again and
+   `install.sh hint status` — the mode is `for everyone`. The address and the application stay as they are. Back to a trial the same way.
 
 ## Switching off
 

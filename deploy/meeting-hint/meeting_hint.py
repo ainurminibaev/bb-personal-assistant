@@ -5,6 +5,9 @@ The portal tells of a new meeting and gives with it a key of the person who made
 person can within the rights `calendar` and `im`, so: it lives in the memory of one request, only the methods named below are
 called, only at the portal named in the settings, and neither the key nor anything of the meeting is written anywhere.
 
+Whose meetings get a hint the settings must say: "hints_for": [3, 5] - a trial, only the meetings of these people of the portal;
+"hints_for": "everyone" - all. Anything else, or nothing, is refused: it never means everyone.
+
   serve                 answer the portal (the service; started by its socket, listens on no port)
   open-install [min]    take one request of installation within these minutes (15)
   enable <code>         begin to send hints; the code is the application's own, compare it with the portal's form
@@ -21,6 +24,7 @@ MAX_BODY, MAX_ANSWER, PER_MINUTE, AT_ONCE = 8192, 1_000_000, 60, 8
 KEEP_DAYS = 400
 SOCKET = "/run/meeting-hint/hint.sock"
 CODE = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
+EVERYONE = "everyone"
 
 
 class Refused(Exception):
@@ -29,8 +33,8 @@ class Refused(Exception):
 
 class Settings:
     def __init__(self, path):
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
+        self.file = path
+        d = self.read()
         self.portal, self.url, self.text, self.agent = d["portal"], d["url"], d["text"], str(d["agent_id"])
         if not re.fullmatch(r"(?=.{4,253}\Z)[a-z0-9-]+(\.[a-z0-9-]+)+", self.portal):
             raise SystemExit("portal: only the name, like example.bitrix24.com")
@@ -42,6 +46,23 @@ class Settings:
         if not re.fullmatch(r"/[A-Za-z0-9/_-]{1,200}", u.path):
             raise SystemExit("url: the path is letters, digits, / _ - only")
         self.path = u.path
+        self.whose()
+
+    def read(self):
+        with open(self.file, encoding="utf-8") as f:
+            return json.load(f)
+
+    def whose(self):
+        """EVERYONE, or the numbers of the people of the trial. Read anew every time: what `status` says is what the service does."""
+        try:
+            value = self.read()["hints_for"]
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            value = None
+        if value == EVERYONE:
+            return EVERYONE
+        if isinstance(value, list) and value and all(type(x) is int and 0 < x < 10**15 for x in value):
+            return frozenset(map(str, value))
+        raise SystemExit(f'hints_for: a list of numbers of people on the portal, like [3, 5], or "{EVERYONE}"')
 
     def caddy(self):
         return (f"@meeting_hint path {self.path}\nhandle @meeting_hint {{\n\trequest_body {{\n\t\tmax_size 8KB\n\t}}\n"
@@ -166,13 +187,22 @@ class Hint:
         meeting = form.get("data[id]", "")
         if not known or app.get("enabled") != "1" or event != EVENT or not re.fullmatch(r"[1-9]\d{0,14}", meeting):
             return None
-        if not key:
-            say(f"meeting {meeting}: no_key")
+        try:
+            whose = self.s.whose()
+        except SystemExit:
+            say("settings: hints_for is wrong, no hints")
             return None
-        if not self.within(now):
-            say(f"meeting {meeting}: too_many")
+        # A trial: somebody else's meeting leaves no trace, not even in the journal. The portal can name the person whose key it
+        # sends, its documentation does not promise that; not named - the meeting itself tells, see `hint`.
+        maker = auth.get("user_id", "")
+        if whose != EVERYONE and maker and maker not in whose:
             return None
-        return lambda: self.hint(key, meeting, now)
+        ours = whose == EVERYONE or bool(maker)
+        if not key or not self.within(now):
+            if ours:
+                say(f"meeting {meeting}: {'too_many' if key else 'no_key'}")
+            return None
+        return lambda: self.hint(key, meeting, now, whose, ours)
 
     def install(self, key, mark, member, until):
         try:
@@ -194,18 +224,26 @@ class Hint:
         self.state.put(mark=mark, member=member, code=code, enabled=0)
         say("install: done, not enabled yet")
 
-    def hint(self, key, number, now):
+    def hint(self, key, number, now, whose, ours):
         try:
-            say(f"meeting {number}: {self._hint(key, number, now)}")
+            m = self._meeting(key, number)
+            if whose != EVERYONE:
+                if m and not {str(m.get("MEETING_HOST")), str(m.get("CREATED_BY"))} <= whose:
+                    return   # its host and its maker, both, and both must be known
+                ours = ours or bool(m)
+            outcome = self._hint(m, key, number, now) if m else "unreadable"
         except Refused as e:
-            say(f"meeting {number}: {e}")
+            outcome = e
+        if ours:
+            say(f"meeting {number}: {outcome}")
 
-    def _hint(self, key, number, now):
+    def _meeting(self, key, number):
         m = self.call(AT_EVENT, "calendar.event.getbyid", key, id=int(number))
         if isinstance(m, list):
             m = m[0] if m else None
-        if not isinstance(m, dict) or str(m.get("ID")) != number:
-            return "unreadable"
+        return m if isinstance(m, dict) and str(m.get("ID")) == number else None
+
+    def _hint(self, m, key, number, now):
         if m.get("RECURRENCE_ID"):
             return "one_day_of_a_series"
         ends = str(m.get("DATE_TO_TS_UTC") or "")
@@ -287,10 +325,19 @@ class Server(ThreadingHTTPServer):
         say(f"request: {type(sys.exc_info()[1]).__name__}")   # never the text of an error: a request may stand in it
 
 
+def mode(settings):
+    whose = settings.whose()
+    return "for everyone" if whose == EVERYONE else f"trial: only the meetings of {', '.join(sorted(whose, key=int))}"
+
+
 def main(argv):
+    if argv == ["disable"]:   # before the settings: broken ones must not stand in the way of switching off
+        os.umask(0o077)
+        State(os.environ.get("STATE_DIRECTORY", "/var/lib/meeting-hint")).put(enabled=0, install_until=0)
+        return say("disabled")
     settings = Settings(os.environ.get("MEETING_HINT_CONFIG", "/etc/meeting-hint.json"))
     if argv in (["check"], ["caddy"]):
-        return say("the settings are right" if argv == ["check"] else settings.caddy())
+        return say(f"the settings are right, {mode(settings)}" if argv == ["check"] else settings.caddy())
     os.umask(0o077)
     state = State(os.environ.get("STATE_DIRECTORY", "/var/lib/meeting-hint"))
     command = argv[0] if argv else ""
@@ -311,15 +358,12 @@ def main(argv):
         if argv[1] != app["code"]:
             raise SystemExit("another application was installed: the code is not the one given")
         state.put(enabled=1, install_until=0)
-        say("enabled")
-    elif command == "disable":
-        state.put(enabled=0, install_until=0)
-        say("disabled")
+        say(f"enabled, {mode(settings)}")
     elif command == "status":
         app = state.get()
         with state.open() as db:
             told = db.execute("select count(*) from told").fetchone()[0]
-        say(json.dumps({"installed": bool(app.get("mark")), "code": app.get("code"), "enabled": app.get("enabled") == "1",
+        say(json.dumps({"installed": bool(app.get("mark")), "code": app.get("code"), "enabled": app.get("enabled") == "1", "mode": mode(settings),
                         "install_open": int(app.get("install_until", 0)) > time.time(), "meetings_told": told}, ensure_ascii=False))
     else:
         raise SystemExit(__doc__)

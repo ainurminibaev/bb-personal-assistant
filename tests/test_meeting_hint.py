@@ -62,7 +62,7 @@ class Portal:
 
 
 def meeting(**over):
-    return {"ID": "500", "PARENT_ID": "500", "RECURRENCE_ID": None, "RRULE": "", "MEETING_HOST": "3",
+    return {"ID": "500", "PARENT_ID": "500", "RECURRENCE_ID": None, "RRULE": "", "MEETING_HOST": "3", "CREATED_BY": "3",
             "DATE_TO_TS_UTC": str(int(time.time()) + 3600), "NAME": "Secret name", "MEETING": {"CHAT_ID": 90},
             "ATTENDEE_LIST": [{"id": 3, "status": "H"}, {"id": 4, "status": "Q"}], **over}
 
@@ -81,7 +81,7 @@ class Base(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.dir = Path(t.name)
-        self.settings = {"portal": "example.bitrix24.com", "url": URL, "agent_id": 77, "text": TEXT}
+        self.settings = {"portal": "example.bitrix24.com", "url": URL, "agent_id": 77, "text": TEXT, "hints_for": "everyone"}
         self.config = self.dir / "settings.json"
         self.config.write_text(json.dumps(self.settings))
         self.portal = Portal()
@@ -160,6 +160,111 @@ class Hints(Base):
         self.portal.answers["calendar.event.getbyid"] = meeting(DATE_TO_TS_UTC="1700000000", RRULE={"FREQ": "WEEKLY"})
         self.go(event())
         self.assertEqual(self.said, ["meeting 500: told_in_chat"])
+
+
+class Trial(Base):
+    def setUp(self):
+        super().setUp()
+        self.ready()
+        self.trial([3, 5])
+
+    def trial(self, value):
+        self.config.write_text(json.dumps({**self.settings, "hints_for": value}))
+
+    def told(self):
+        with self.state.open() as db:
+            return [x[0] for x in db.execute("select meeting from told order by meeting")]
+
+    def test_a_meeting_of_a_person_of_the_list_gets_one_hint(self):
+        for number, maker in ((500, {"user_id": "3"}), (501, {})):   # named by the event, and not named
+            self.portal.calls.clear()
+            self.portal.answers["calendar.event.getbyid"] = meeting(ID=str(number), PARENT_ID=str(number))
+            self.go(event(number, **maker))
+            self.go(event(number, **maker))
+            self.assertEqual(self.portal.methods().count("im.message.add"), 1, maker)
+        self.assertEqual(self.said, ["meeting 500: told_in_chat", "meeting 500: told_before", "meeting 501: told_in_chat", "meeting 501: told_before"])
+        self.portal.answers["calendar.event.getbyid"] = meeting(ID="502", PARENT_ID="502", MEETING={}, MEETING_HOST=5, CREATED_BY=5)
+        self.go(event(502, user_id="5"))
+        self.assertEqual((self.portal.calls[-1][0], self.portal.calls[-1][1]["USER_ID"]), ("im.notify.system.add", 5))
+
+    def test_somebody_else_named_by_the_event_nothing_is_asked_with_their_key(self):
+        self.portal.answers["calendar.event.getbyid"] = meeting()
+        for who in ("4", "0", "33", " 3", "3,5", "everyone"):
+            for key in ({}, {"access_token": None}):
+                self.assertFalse(self.go(event(user_id=who, **key)), who)
+        self.assertEqual((self.portal.calls, self.said, self.told()), ([], [], []))
+
+    def test_strangers_do_not_use_up_the_limit(self):
+        for n in range(mh.PER_MINUTE + 5):
+            self.go(event(1000 + n, user_id="4"), now=1000)
+        self.portal.answers["calendar.event.getbyid"] = meeting()
+        self.assertTrue(self.go(event(user_id="3"), now=1000))
+
+    def test_somebody_else_not_named_by_the_event_the_meeting_is_read_and_left(self):
+        for other in ({"MEETING_HOST": "4", "CREATED_BY": "4"}, {"MEETING_HOST": "4"}, {"CREATED_BY": "4"}, {"MEETING_HOST": None}, {"CREATED_BY": ""},
+                      {"MEETING_HOST": "4", "CREATED_BY": "4", "MEETING": {}}, {"MEETING_HOST": [3]}):
+            for named in ({}, {"user_id": "3"}):
+                self.portal.calls.clear()
+                self.portal.answers["calendar.event.getbyid"] = meeting(**other)
+                self.go(event(**named))
+                self.assertEqual(self.portal.methods(), ["calendar.event.getbyid"], (other, named))
+        m = meeting()
+        del m["CREATED_BY"]
+        self.portal.answers["calendar.event.getbyid"] = m
+        self.go(event())
+        self.assertNotIn("im.message.add", self.portal.methods())
+        self.assertEqual((self.said, self.told()), ([], []))
+
+    def test_what_failed_for_a_person_not_named_leaves_no_line(self):
+        for answer in ((500, {"error": "INTERNAL"}), [], {"ID": "9"}):
+            self.portal.answers["calendar.event.getbyid"] = answer
+            self.go(event())
+        self.go(event(access_token=None))
+        self.assertEqual(self.said, [])
+        self.go(event(user_id="3"))   # of the list: the line helps to find what is wrong
+        self.assertEqual(self.said, ["meeting 500: unreadable"])
+
+    def test_only_the_word_means_everyone(self):
+        self.portal.answers["calendar.event.getbyid"] = meeting()
+        for wrong in ([], None, "", "all", "Everyone", ["everyone"], [3, "everyone"], ["3"], [0], [-3], [3.0], [True], [None], [10**15], 3, True, {}, {"3": 1}):
+            self.trial(wrong)
+            with self.assertRaises(SystemExit, msg=repr(wrong)):
+                mh.Settings(self.config)
+            self.assertFalse(self.go(event(user_id="3")), repr(wrong))
+        for broken in (json.dumps({k: v for k, v in self.settings.items() if k != "hints_for"}), "", "{", "[]", "null"):
+            self.config.write_text(broken)
+            self.assertFalse(self.go(event(user_id="3")), broken)
+        self.config.unlink()
+        self.assertFalse(self.go(event()))
+        self.assertEqual((self.portal.calls, set(self.said)), ([], {"settings: hints_for is wrong, no hints"}))
+
+    def test_the_word_in_the_settings_opens_it_for_everyone_and_a_list_closes_it_again(self):
+        self.portal.answers["calendar.event.getbyid"] = meeting(MEETING_HOST="4", CREATED_BY="4")
+        self.assertFalse(self.go(event(user_id="4")))
+        self.trial("everyone")
+        self.assertTrue(self.go(event(user_id="4")))
+        self.assertEqual(self.portal.methods(), ["calendar.event.getbyid", "im.message.add"])
+        self.trial([3])
+        self.assertFalse(self.go(event(501, user_id="4")))
+
+    def test_status_and_enabling_say_the_mode(self):
+        env = {**os.environ, "MEETING_HINT_CONFIG": str(self.config), "STATE_DIRECTORY": str(self.dir)}
+        run = lambda *a: subprocess.run([sys.executable, "-I", str(D / "meeting_hint.py"), *a], env=env, capture_output=True, text=True)
+        for value, says in (([5, 3], "trial: only the meetings of 3, 5"), ("everyone", "for everyone")):
+            self.trial(value)
+            self.assertEqual(json.loads(run("status").stdout)["mode"], says)
+            self.assertIn(says, run("enable", "local.app.1").stdout)
+            self.assertIn(says, run("check").stdout)
+        self.trial([])
+        self.state.put(enabled=0)
+        for command in (("status",), ("enable", "local.app.1"), ("check",), ("open-install",)):
+            r = run(*command)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("hints_for", r.stderr)
+        self.assertEqual(self.state.get()["enabled"], "0")
+        self.state.put(enabled=1)   # switching off needs no right settings
+        self.assertEqual(run("disable").returncode, 0)
+        self.assertEqual(self.state.get()["enabled"], "0")
 
 
 class WhoAsks(Base):
@@ -320,7 +425,7 @@ class SettingsAndInstaller(Base):
     def test_wrong_settings_are_refused(self):
         for change in ({"portal": "https://example.bitrix24.com"}, {"portal": "example.bitrix24.com/x"}, {"url": "http://agents.example.com/a"},
                        {"url": "https://agents.example.com/"}, {"url": "https://agents.example.com/a b"}, {"url": "https://agents.example.com/a}"},
-                       {"agent_id": "me"}, {"text": " "}):
+                       {"agent_id": "me"}, {"text": " "}, {"hints_for": []}, {"hints_for": None}):
             self.config.write_text(json.dumps({**self.settings, **change}))
             with self.assertRaises(SystemExit, msg=str(change)):
                 mh.Settings(self.config)
@@ -344,6 +449,10 @@ class SettingsAndInstaller(Base):
         env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "MEETING_HINT_ROOT": str(root)}
         run = lambda *a: subprocess.run([str(D / "install.sh"), *a], env=env, capture_output=True, text=True)
         path = root / "etc/caddy/meeting-hint/path.caddy"
+        nobody = self.dir / "nobody.json"
+        nobody.write_text(json.dumps({k: v for k, v in self.settings.items() if k != "hints_for"}))
+        self.assertIn("hints_for", run("install", str(nobody)).stderr)
+        self.assertFalse((root / "etc/meeting-hint.json").exists())
         r = run("install", str(self.config))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(path.exists())

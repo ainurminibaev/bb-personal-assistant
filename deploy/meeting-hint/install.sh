@@ -8,7 +8,8 @@
 #   install.sh remove                    off, then the program, its account and all it kept
 #
 # settings.json: {"portal":"example.bitrix24.com","url":"https://agents.example.com/meeting-hint/<random>",
-#                 "agent_id":77,"text":"…"} — no secrets in it.
+#                 "agent_id":77,"text":"…","hints_for":[3,5]} — no secrets in it. hints_for: a trial, the meetings of these
+#                 people only; for all meetings the word "everyone". Without it nothing is installed.
 # Caddy: put this line once into the site of the url, before its other `handle` blocks, and reload:
 #   import /etc/caddy/meeting-hint/*.caddy
 # and in its global block `admin unix//run/caddy/admin.sock`, the folder for caddy and root alone (docs/meeting-hint.md).
