@@ -4,6 +4,7 @@
 
 - A reaction instead of an answer to a yes-or-no question: one short question to the same person, and where this conversation may not write to them, the one who gave the task is asked. A request that expects a result goes with `--ask` too, and the rule about it no longer depends on a connected Telegram account.
 - The acceptance names a platform program (`vallis-secret` and others) whose file was left by another release; `setup.py tools install --only secrets-store` replaces it without the full setup, keys and stored values stay.
+- Meeting hint: `hints_for` in its settings is required – a list of people for a trial, or "everyone"; `status` says which.
 - `case result` too is taken only in a turn begun after the platform asked for the result.
 - With `assignmentEnds` off, closing a case does not wait for a question nobody asks.
 - When many dates come at once, a date that has just come goes before those that have waited; the cap of wake-ups an hour stays.
