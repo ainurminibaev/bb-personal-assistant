@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exampleUntil, watches } from "../watch-command.ts";
-import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, announced, expiredText, formatRead, noticeText, readUpTo, serviceReader, step } from "../watch.ts";
+import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, announced, expiredText, formatRead, noticeText, readUpTo, serviceReader, standingText, step } from "../watch.ts";
 
 // С29: a thread subscribes to a person's answer in one Telegram chat. Invented chats, people and threads only.
 const CHAT = -1001234, OTHER_CHAT = -1009999;
@@ -686,11 +686,11 @@ test("a reaction alone gives one notice that calls it a reaction, not an answer"
   assert.equal(notice, null, "the person may still write");
   ({ watch, notice } = step(watch, [], T0 + 5_000 + QUIET_MS, [like]));
   assert.deepEqual(notice, { count: 0, files: 0, reactions: 1 });
-  assert.match(noticeText(watch, notice), /Словами не ответили, но отреагировали в переписке «Пётр»: 1 реакция\./);
+  assert.match(noticeText(watch, notice), /Новых сообщений нет, но отреагировали в переписке «Пётр»: 1 реакция\./);
   const told = announced(watch);
   assert.equal(step(told, [], T0 + 500_000, [like]).notice, null);
   assert.equal(step(readUpTo(told, 10, [like]), [], T0 + 900_000, [like]).notice, null, "once, after the read too");
-  assert.match(expiredText(readUpTo(told, 10, [like])), /Словами не ответили, реакций: 1/);
+  assert.match(expiredText(readUpTo(told, 10, [like])), /Новых сообщений не было, реакций: 1/);
 });
 
 test("a reaction and words of one series are one notice", () => {
@@ -701,14 +701,39 @@ test("a reaction and words of one series are one notice", () => {
   assert.match(noticeText(after, notice), /Ответили в переписке «Пётр»: 1 сообщение, 1 реакция\./);
 });
 
-test("replaced, taken back, put again, older than the subscription — none of them wakes", () => {
+test("replaced, taken back, older than the subscription, put again after the notice — none of them wakes", () => {
   const late = T0 + 1_000_000, quiet = (w, list) => { const r = step(w, [], late, list); assert.equal(r.notice, null); return r.watch; };
   const old = put("👍", T0 - 60_000);
   quiet(sub({ reacted: undefined }), [old]);                                        // a subscription made before the update, too
   quiet(sub({ reacted: { "10:7": "👍" } }), [put("🔥", T0 + 60_000)]);              // an old one replaced now
+  const w = step(sub(), [], T0 + 6_000, [put("👍", T0 + 5_000)]).watch;
+  quiet(w, []);                                                                     // taken back before the notice
+  const told = { ...announced(w), unread: false };
+  quiet(quiet(told, []), [put("👍", T0 + 900_000)]);                                // taken back and put again after it
+});
+
+test("taken back before the notice and put again: the person did react, one notice comes", () => {
   let w = step(sub(), [], T0 + 6_000, [put("👍", T0 + 5_000)]).watch;
-  w = quiet(w, []);                                                                 // taken back before the notice
-  quiet(w, [put("👍", T0 + 900_000)]);                                              // and put again
+  w = step(w, [], T0 + 16_000, []).watch;
+  assert.equal(step(w, [], T0 + 500_000, []).notice, null);
+  const again = put("👌", T0 + 26_000);
+  w = step(w, [], T0 + 27_000, [again]).watch;
+  assert.deepEqual(step(w, [], T0 + 26_000 + QUIET_MS, [again]).notice, { count: 0, files: 0, reactions: 1 });
+});
+
+test("a reaction after an answer in words: the notice does not say that there were no words", () => {
+  const like = put("👍", T0 + 500_000);
+  const { watch, notice } = step(sub({ answered: 1, seen: 11 }), [], T0 + 600_000, [like]);
+  assert.match(noticeText(watch, notice), /Новых сообщений нет, но отреагировали/);
+  assert.doesNotMatch(noticeText(watch, notice), /не ответили/);
+  assert.match(expiredText(announced(watch)), /Ответы были \(1 сообщение\)/);
+});
+
+test("read before the look found it (a lost event): no notice later; one not shown still comes", () => {
+  const like = put("👍", T0 + 5_000), other = put("❤", T0 + 6_000, { byId: 8 });
+  const read = readUpTo(sub(), 10, [like]);
+  assert.equal(step(read, [], T0 + 300_000, [like]).notice, null);
+  assert.equal(step(read, [], T0 + 300_000, [like, other]).notice.reactions, 1);
 });
 
 test("nothing was read — reactions already waiting stay and are announced in time", () => {
@@ -729,7 +754,10 @@ test("watch read names the reaction, the person and the message under which it s
   const out = formatRead(sub(), [own], new Map(), [put("👍", T0 + 5_000), put("👎", T0 - 5_000, { byId: 8 })]);
   assert.match(out, /новых сообщений нет\nРеакции \(значат «увидел»/);
   assert.match(out, /Пётр: реакция 👍 на №10 «когда пришлёшь смету\?»/);
-  assert.doesNotMatch(out, /👎/, "the one before the subscription is not shown as news");
+  assert.match(out, /👎 на №10 [^\n]*\(до подписки\)/);
+  assert.equal((out.match(/до подписки/g) ?? []).length, 1);
+  assert.equal(standingText([]), "");
+  assert.match(standingText([put("👍", T0)]), /Уже стоят реакции .*: Пётр 👍 на №10\./);
 });
 
 test("the service's answer: reactions of the look and of the history", async () => {

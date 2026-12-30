@@ -152,6 +152,8 @@ export function step(w: Watch, messages: WatchMessage[], now: number, reactions?
     const standing = new Set(reactions.map(reactionKey));
     const left = (next.pendingReactions ?? []).filter(k => standing.has(k));
     next.reacted = { ...next.reacted };
+    // Taken back before anybody was told: put again, it is news again.
+    for (const k of next.pendingReactions ?? []) if (!standing.has(k)) delete next.reacted[k];
     for (const r of reactions) {
       const key = reactionKey(r), known = key in next.reacted;
       next.reacted[key] = r.sign;
@@ -188,7 +190,9 @@ export function readUpTo(w: Watch, upTo: number, reactions: readonly WatchReacti
   const shown = w.pending.filter(id => id <= upTo), seen = new Set(reactions.map(reactionKey));
   const left = w.pending.filter(id => id > upTo);  // came while the thread was reading: they wake it again
   const leftReactions = (w.pendingReactions ?? []).filter(k => !seen.has(k));
-  const read = { ...w, answered: w.answered + shown.length, pending: left, ...reactionsTold(w, leftReactions), unread: false };
+  const read = { ...w, answered: w.answered + shown.length, pending: left, ...reactionsTold(w, leftReactions), unread: false,
+    // Shown before the look found it (a lost event): the next look is not to tell it as news.
+    ...(reactions.length ? { reacted: { ...w.reacted, ...Object.fromEntries(reactions.map(r => [reactionKey(r), r.sign])) } } : {}) };
   if (!left.length) Object.assign(read, { files: w.files + w.pendingFiles, pendingFiles: 0 });
   return waits(read) ? read : { ...read, firstAt: undefined, lastAt: undefined };
 }
@@ -211,7 +215,7 @@ export function noticeText(w: Watch, n: Notice): string {
   const what = [n.count ? plural(n.count, "сообщение", "сообщения", "сообщений") : null, n.reactions ? reactionsWord(n.reactions) : null, n.files ? plural(n.files, "файл", "файла", "файлов") : null]
     .filter(Boolean).join(", ");
   return [
-    `${tag(w)} ${n.count ? "Ответили" : "Словами не ответили, но отреагировали"} в переписке «${w.title}»: ${what}.`,
+    `${tag(w)} ${n.count ? "Ответили" : "Новых сообщений нет, но отреагировали"} в переписке «${w.title}»: ${what}.`,
     `Прочитай всё с файлами: \`bb personal-assistant watch read ${w.id}\`. Пока не прочитаешь, новых уведомлений по этой переписке не будет.`,
     `Подписка действует до ${when(w.until)}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`,
   ].join("\n");
@@ -238,7 +242,7 @@ export function expiredText(w: Watch): string {
   // Not read to the end of the term: «no answer» would not be true.
   const blind = w.trouble ? `С ${when(w.trouble.since)} переписку прочитать не удавалось (${w.lastError ?? "причина не названа"}), поэтому был ли ответ после этого — неизвестно` : "";
   const signs = (w.reactions ?? 0) + (w.pendingReactions?.length ?? 0);
-  const answers = !got && signs && !blind ? `Словами не ответили, реакций: ${signs}` : got ? `Ответы были (${plural(got, "сообщение", "сообщения", "сообщений")})${blind && `. ${blind}`}` : blind || "Ответа не было";
+  const answers = !got && signs && !blind ? `Новых сообщений не было, реакций: ${signs}` : got ? `Ответы были (${plural(got, "сообщение", "сообщения", "сообщений")})${blind && `. ${blind}`}` : blind || "Ответа не было";
   const again = ["bb personal-assistant watch add", `--chat ${w.chat}`, w.topic ? `--topic ${w.topic}` : "",
     w.mode === "shared" ? "--mode shared" : "", `--after ${w.seen}`, w.creator === w.thread ? "" : `--thread ${w.thread}`,
     "--until 24h", w.caseId ? `--case ${w.caseId}` : ""].filter(Boolean).join(" ");
@@ -255,14 +259,21 @@ export function describe(w: Watch): string {
     + `${w.reactions ? `\tреакций: ${w.reactions}` : ""}\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут, пока человек допишет"})` : ""}${w.lastError ? `\tошибка чтения${w.trouble ? ` с ${when(w.trouble.since)}, повторяется само` : ""}: ${w.lastError}` : ""}`;
 }
 
-/** «12:30 · Марк: 👍 на №10 «…»» — under which message of the owner and who, as an answer would be shown. */
+const latest = (list: readonly WatchReaction[], n: number) => [...list].sort((a, b) => (Date.parse(a.date ?? "") || 0) - (Date.parse(b.date ?? "") || 0)).slice(-n);
+
+/** Under which message of the owner, who and when. One put before the subscription woke nobody, so it is shown here and marked. */
 function formatReactions(w: Watch, messages: WatchMessage[], reactions: readonly WatchReaction[]): string[] {
-  const rows = reactions.filter(r => sinceMade(w, r)).map(r => {
+  const rows = latest(reactions, 20).map(r => {
     const on = messages.find(m => m.id === r.message)?.text.replace(/\s+/g, " ").trim() ?? "";
-    return `${r.date ?? ""} · ${r.by || "собеседник"}: реакция ${r.sign} на №${r.message}${on ? ` «${on.slice(0, 80)}${on.length > 80 ? "…" : ""}»` : ""}`;
+    return `${r.date ?? ""} · ${r.by || "собеседник"}: реакция ${r.sign} на №${r.message}${on ? ` «${on.slice(0, 80)}${on.length > 80 ? "…" : ""}»` : ""}`
+      + (sinceMade(w, r) ? "" : " (до подписки)");
   });
   return rows.length ? ["Реакции (значат «увидел», а не «сделал» или «согласен»):", ...rows] : [];
 }
+
+/** For `watch add`: what stands already will not wake the thread, so it is named at once. */
+export const standingText = (reactions: readonly WatchReaction[] = []) => reactions.length
+  ? `\nУже стоят реакции (о них уведомления не будет): ${latest(reactions, 5).map(r => `${r.by || "собеседник"} ${r.sign} на №${r.message}`).join(", ")}.` : "";
 
 export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number, string>, reactions: readonly WatchReaction[] = []): string {
   const rows = messages.filter(m => m.id > w.after).sort((a, b) => a.id - b.id).map(m => {

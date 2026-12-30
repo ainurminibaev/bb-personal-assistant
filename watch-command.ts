@@ -1,6 +1,6 @@
 import {
   announced, describe, dueAt, endText, formatRead, GIVE_UP_MS, HOLD_SECONDS, isFloodWait, newId, NOT_BOUND, noticeText, parseUntil, passes,
-  POLL_MS, reactionKey, readUpTo, RETRY_CAP_MS, step, TROUBLE_TELL_MS, troubleText, UNBOUND_MS, when, type ReadResult, type Watch, type WatchMessage, type WatchReaction, type WatchReader,
+  POLL_MS, reactionKey, readUpTo, RETRY_CAP_MS, standingText, step, TROUBLE_TELL_MS, troubleText, UNBOUND_MS, when, type ReadResult, type Watch, type WatchMessage, type WatchReaction, type WatchReader,
 } from "./watch.ts";
 
 export const WATCH_USAGE = [
@@ -161,7 +161,7 @@ export function watches(deps: WatchDeps) {
     };
     await locked(async () => save([...(await load()), w]));
     wake();
-    return { exitCode: 0, stdout: `${w.id}\nПодписка на ответ в «${w.title}»${chat > 0 && mode === "personal" ? " (личная переписка владельца, не чат бота)" : ""} после сообщения №${w.after}: тред ${w.thread} получит одно уведомление на серию ответов — через минуту тишины после последнего сообщения, не позже 2 минут от первого (следующее — после \`watch read\`), до ${new Date(w.until).toISOString().slice(0, 16).replace("T", " ")} UTC.` };
+    return { exitCode: 0, stdout: `${w.id}\nПодписка на ответ в «${w.title}»${chat > 0 && mode === "personal" ? " (личная переписка владельца, не чат бота)" : ""} после сообщения №${w.after}: тред ${w.thread} получит одно уведомление на серию ответов — через минуту тишины после последнего сообщения, не позже 2 минут от первого (следующее — после \`watch read\`), до ${new Date(w.until).toISOString().slice(0, 16).replace("T", " ")} UTC.${standingText(first.reactions)}` };
   }
 
   async function list(argv: string[], threadId: string): Promise<Result> {
