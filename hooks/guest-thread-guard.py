@@ -64,7 +64,7 @@ OWN_QUEUE_REASON = ("In a group a conversation leaves itself a message for later
                     "in the queue would not. A turn a schedule started moves that schedule instead: `bb automation update <id> --at …`. One that waits there already is deleted and set anew this way. Do it silently, without naming commands to the person.")
 WATCH_REASON = ("In a guest conversation `bb personal-assistant watch` waits for an answer in this very chat only: "
                 "`watch add --chat {chat} --mode shared --until …` (for this conversation or its own subthread), `watch list`, "
-                "`watch read <id>`, `watch cancel <id>`. For an answer from another chat ask the owner in their own conversation.")
+                "`watch read <id>`, `watch cancel <id>`, `watch mode <id> --now` or `--every 30m` or `--at <time>`. For an answer from another chat ask the owner in their own conversation.")
 SCHEDULE_REASON = ("This is a guest conversation: only its own schedules. List them: `bb automation list --target-thread {thread}` "
                    "(without --project); look at one: `bb automation show <id> --project <project>` with the ID written out. A schedule bound to another "
                    "conversation is managed there. One that runs a program is not in the list: its ID may be in the messages where it was set "
@@ -4456,6 +4456,11 @@ def watch_allowed(args, scope):
         chat, target = flag(args, "--chat"), flag(args, "--thread")
         return (chat is not None and chat == str(scope.chat()) and flag(args, "--mode") == "shared"
                 and len(named) == len(set(named)) and (target is None or scope.owns(target)))
+    if args[:1] == ["mode"]:
+        # How often a living subscription wakes: one key exactly. Whose subscription it is, the command itself checks, as for cancel.
+        rest = args[2:]
+        return (len(args) > 2 and re.fullmatch(r"w-[\w-]+", args[1]) is not None
+                and (rest == ["--now"] or len(rest) == 2 and rest[0] in ("--every", "--at") and re.fullmatch(r"\d[\dTZ:.+hm-]*", rest[1]) is not None))
     return args[:1] in (["list"], ["read"], ["cancel"]) and "--all" not in args
 
 

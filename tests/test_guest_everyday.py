@@ -77,6 +77,12 @@ class Everyday(unittest.TestCase):
                      "bb personal-assistant watch cancel w1", "bb personal-assistant watch add --chat -100 --mode shared --until 4h --thread thr_child --title 'Ответ'"):
             self.yes(line)
         self.yes("bb personal-assistant watch add --chat -100 --mode shared --until 4h", session="s-child")
+        # How often it wakes: one key exactly, nothing beside it. Whose subscription it is, the command checks itself.
+        for line in ("mode w-1a2b3c --now", "mode w-1a2b3c --every 30m", "mode w-1a2b3c --at 90m", "mode w-1a2b3c --at 2026-12-31T18:00+03:00"):
+            self.yes("bb personal-assistant watch " + line)
+        for line in ("mode", "mode w-1a2b3c", "mode w-1a2b3c --every", "mode --now w-1a2b3c", "mode w-1a2b3c --now --all", "mode w-1a2b3c --every 30m --at 90m",
+                     "mode w-1a2b3c --chat -200", "mode w-1a2b3c --thread thr_x", "mode w-1a2b3c --every --now", "mode w-1a2b3c --until 24h"):
+            self.no("bb personal-assistant watch " + line, "`watch mode <id> --now`")
         self.yes("bb personal-assistant watch add --chat 123 --mode shared --until 4h", session="s-person")
         self.no("bb personal-assistant watch add --chat -200 --mode shared --until 4h", "--chat -100 --mode shared")
 
