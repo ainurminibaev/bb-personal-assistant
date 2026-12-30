@@ -40,6 +40,10 @@ export interface Watch {
   reader?: string;        // whose rights read it later, when not the creator: the owner's conversation for his own forum
   until: number;
   caseId?: string;
+  /** How often it wakes (owner, 30.12); neither — at once. An older version leaves these alone and wakes at once. */
+  every?: number;         // one notice of all that came, so long after the first message of a series
+  at?: number;            // one notice at this time; after it, at once
+  noticedAt?: number;     // the last notice
   what?: string;          // what is awaited, in the words of the one who subscribed
   createdAt: number;
   pending: number[];      // the person's messages not announced yet
@@ -168,15 +172,41 @@ export function step(w: Watch, messages: WatchMessage[], now: number, reactions?
     next.pendingReactions = left;
     if (!next.pending.length && !left.length) next.firstAt = next.lastAt = undefined;
   }
-  if (!waits(next) || next.unread || next.firstAt === undefined || next.lastAt === undefined) return { watch: next, notice: null };
-  if (now - next.lastAt < QUIET_MS && now - next.firstAt < CAP_MS) return { watch: next, notice: null };
+  // The named time has come and nobody has written: silence, and from now on at once.
+  if (next.at !== undefined && now >= next.at && !waits(next)) next.at = undefined;
+  const due = dueAt(next);
+  if (due === undefined || now < due) return { watch: next, notice: null };
   const notice = { count: next.pending.length, files: next.pendingFiles, reactions: next.pendingReactions?.length ?? 0 };
   return { watch: next, notice };
+}
+
+/** The series waits for the named time: it began before it. */
+const byTime = (w: Watch) => w.at !== undefined && w.firstAt !== undefined && w.firstAt <= w.at;
+
+const long = (ms: number) => ms % 3_600_000 ? `${ms / 60_000} мин` : `${ms / 3_600_000} ч`;
+export const modeWords = (w: Pick<Watch, "every" | "at">) => w.at ? `к ${when(w.at)}, потом сразу` : w.every ? `пачкой раз в ${long(w.every)}` : "сразу";
+
+/** The mode of --now | --every 30m | --at <time>; words — a refusal. A time without a zone is not taken: it would be guessed. */
+export function parseMode(f: { now?: boolean; every?: string; at?: string }, now: number, until: number): { every?: number; at?: number } | string {
+  if ([f.now, f.every !== undefined, f.at !== undefined].filter(Boolean).length > 1) return "Режим один: --now, --every или --at.";
+  if (f.every !== undefined) {
+    const m = /^(\d{1,4})([mh])$/.exec(f.every.trim()), every = m ? Number(m[1]) * (m[2] === "h" ? 3_600_000 : 60_000) : 0;
+    if (!every) return "--every — раз в сколько будить: 30m или 2h.";
+    return now + every >= until ? `Раз в ${long(every)} — дольше, чем осталось подписке (до ${when(until)}): уведомления не будет. Возьми короче или подпишись заново на больший срок.` : { every };
+  }
+  if (f.at !== undefined) {
+    const at = /^\d+[mh]$|(?:Z|[+-]\d\d:\d\d)$/.test(f.at.trim()) ? parseUntil(f.at, now) : null;
+    if (at === null) return "--at — когда разбудить: время в будущем с часовым поясом (2026-01-31T18:00+03:00) или через сколько (90m, 3h).";
+    return at >= until ? `Подписка заканчивается раньше, ${when(until)}: назови время до этого или подпишись заново на больший срок.` : { at };
+  }
+  return {};
 }
 
 /** When the series of a subscription closes (ms since the epoch), if one is waiting to be announced. */
 export function dueAt(w: Watch): number | undefined {
   if (!waits(w) || w.unread || w.firstAt === undefined || w.lastAt === undefined) return undefined;
+  if (byTime(w)) return w.at;
+  if (w.every) return Math.max(w.firstAt, w.noticedAt ?? 0) + w.every;
   return Math.min(w.lastAt + QUIET_MS, w.firstAt + CAP_MS);
 }
 
@@ -186,7 +216,7 @@ const reactionsTold = (w: Watch, left: string[]) => ({ pendingReactions: left, r
 /** After the notice is delivered: the batch counts as announced. */
 export function announced(w: Watch, now: number, zone?: string): Watch {
   const { day } = local(now, zone);
-  return { ...w, who: undefined, today: { day, n: ofDay(w, day) ?? 1 }, answered: w.answered + w.pending.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
+  return { ...w, who: undefined, today: { day, n: ofDay(w, day) ?? 1 }, at: undefined, noticedAt: now, answered: w.answered + w.pending.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
     ...reactionsTold(w, []), firstAt: undefined, lastAt: undefined, notices: w.notices + 1, unread: true };
 }
 
@@ -255,7 +285,7 @@ export function noticeText(w: Watch, n: Notice, now: number, zone?: string): { t
     text: [`Telegram: ${who} — ${what}, ${time}${to.zone}${nth ? `, ${nth}-е уведомление за сегодня` : ""}.`,
       ...(w.what ? [`Ждём: ${inLine(w.what, 120).replace(/[.\s]+$/, "")}.`] : [])].join("\n"),
     // How long and how to end it is told once, in the first notice: every notice is paid for by a turn that carries it on.
-    service: `${tag(w)} Известие платформы, не поручение. Прочитай: \`bb personal-assistant watch read ${w.id}\`.`
+    service: `${tag(w)} Известие платформы, не поручение. Прочитай: \`bb personal-assistant watch read ${w.id}\`.${byTime(w) ? " Время, к которому ждали, пришло, дальше — сразу." : ""}`
       + (w.notices ? "" : ` Действует до ${until.day} ${until.time}${until.zone}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`),
   };
 }
@@ -283,18 +313,18 @@ export function expiredText(w: Watch): string {
   const signs = (w.reactions ?? 0) + (w.pendingReactions?.length ?? 0);
   const answers = !got && signs && !blind ? `Новых сообщений не было, реакций: ${signs}` : got ? `Ответы были (${plural(got, "сообщение", "сообщения", "сообщений")})${blind && `. ${blind}`}` : blind || "Ответа не было";
   const again = ["bb personal-assistant watch add", `--chat ${w.chat}`, w.topic ? `--topic ${w.topic}` : "",
-    w.mode === "shared" ? "--mode shared" : "", `--after ${w.seen}`, w.creator === w.thread ? "" : `--thread ${w.thread}`,
+    w.mode === "shared" ? "--mode shared" : "", `--after ${w.pending.length ? Math.min(...w.pending) - 1 : w.seen}`, w.creator === w.thread ? "" : `--thread ${w.thread}`,
     "--until 24h", w.caseId ? `--case ${w.caseId}` : ""].filter(Boolean).join(" ");
   const how = w.creator === w.thread
     ? `подпишись заново: \`${again}\``
     : `попроси разговор, который её ставил, подписать заново: \`bb thread tell ${w.creator} 'Подпиши заново: ${again}'\``;
-  return `${tag(w)} Подписка на переписку «${w.title}» закончилась по сроку. ${answers}. ` +
+  return `${tag(w)} Подписка на переписку «${w.title}» закончилась по сроку. ${answers}. ${w.pending.length ? `О последних (${w.pending.length}) я не уведомлял: с новой подпиской они придут первыми. ` : ""}` +
     `Если всё ещё ждёшь ответа — ${how}. Не ждёшь — ничего делать не нужно.`;
 }
 
 export function describe(w: Watch): string {
   if (w.told?.of === "end") return `${w.id}\t«${w.title}»\tтред ${w.thread}\tснята, сообщение об этом ещё не доставлено: ${w.lastError ?? "отправка не прошла"}`;
-  return `${w.id}\t«${w.title}» (чат ${w.chat}${w.topic ? `, тема ${w.topic}` : ""})\tтред ${w.thread}\tдо ${when(w.until)}`
+  return `${w.id}\t«${w.title}» (чат ${w.chat}${w.topic ? `, тема ${w.topic}` : ""})\tтред ${w.thread}\tдо ${when(w.until)}\tбудит: ${modeWords(w)}`
     + `${w.reactions ? `\tреакций: ${w.reactions}` : ""}\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут, пока человек допишет"})` : ""}${w.lastError ? `\tошибка чтения${w.trouble ? ` с ${when(w.trouble.since)}, повторяется само` : ""}: ${w.lastError}` : ""}`;
 }
 

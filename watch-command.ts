@@ -1,11 +1,11 @@
 import {
   announced, describe, dueAt, endText, formatRead, GIVE_UP_MS, HOLD_SECONDS, isFloodWait, newId, NOT_BOUND, noticeText, parseUntil, passes,
-  POLL_MS, reactionKey, readUpTo, RETRY_CAP_MS, standingText, step, TROUBLE_TELL_MS, troubleText, UNBOUND_MS, when, type ReadResult, type Watch, type WatchMessage, type WatchReaction, type WatchReader,
+  modeWords, parseMode, POLL_MS, reactionKey, readUpTo, RETRY_CAP_MS, standingText, step, TROUBLE_TELL_MS, troubleText, UNBOUND_MS, when, type ReadResult, type Watch, type WatchMessage, type WatchReaction, type WatchReader,
 } from "./watch.ts";
 
 export const WATCH_USAGE = [
-  "bb personal-assistant watch add --chat <id> [--topic <id>] [--mode personal|shared] [--after <message id>] [--thread <thread>] --until <24h | 90m | ГГГГ-ММ-ДДTчч:ммZ> [--case <id>] [--what <what is awaited>] [--title TEXT]",
-  "bb personal-assistant watch list [--all] | cancel <id> | read <id>",
+  "bb personal-assistant watch add --chat <id> [--topic <id>] [--mode personal|shared] [--after <message id>] [--thread <thread>] --until <24h | 90m | ГГГГ-ММ-ДДTчч:ммZ> [--case <id>] [--what <what is awaited>] [--every 30m | --at <time with a zone | 90m>] [--title TEXT]",
+  "bb personal-assistant watch list [--all] | cancel <id> | read <id> | mode <id> --now | --every 30m | --at <time with a zone | 90m>",
 ].join("\n");
 
 const KEY = "watch:list";
@@ -52,6 +52,9 @@ function flag(argv: string[], name: string): string | undefined {
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : undefined;
 }
+
+/** A key without its value is not «no key»: the refusal names what is missing. */
+const modeFlags = (argv: string[]) => ({ now: argv.includes("--now"), ...(argv.includes("--every") && { every: flag(argv, "--every") ?? "" }), ...(argv.includes("--at") && { at: flag(argv, "--at") ?? "" }) });
 
 const int = (s: string | undefined) => s !== undefined && /^-?\d+$/.test(s) ? Number(s) : undefined;
 
@@ -133,12 +136,14 @@ export function watches(deps: WatchDeps) {
       return { exitCode: 1, stderr: "Подписать можно себя или свой подтред." };
     if (!await deps.alive(target)) return { exitCode: 1, stderr: `Тред ${target} не найден или в архиве.` };
 
+    const wakes = parseMode(modeFlags(argv), now(), until);
+    if (typeof wakes === "string") return { exitCode: 2, stderr: wakes };
     const probe: Watch = {
       id: newId(), source: "telegram", mode, chat, ...(topic ? { topic } : {}), title: flag(argv, "--title") ?? `чат ${chat}`,
       after: after ?? 0, seen: after ?? 0, thread: target, creator: threadId, until,
       ...(caller.askedBy?.length ? { by: caller.askedBy } : {}),
       ...(flag(argv, "--case") ? { caseId: flag(argv, "--case") } : {}),
-      ...(flag(argv, "--what") ? { what: flag(argv, "--what") } : {}),
+      ...(flag(argv, "--what") ? { what: flag(argv, "--what") } : {}), ...wakes,
       createdAt: now(), pending: [], answered: 0, files: 0, pendingFiles: 0, notices: 0, failures: 0,
     };
     if (chat > 0 && mode === "personal" && after !== undefined) {
@@ -181,6 +186,18 @@ export function watches(deps: WatchDeps) {
     return { exitCode: 0, stdout: `Подписка ${w.id} на «${w.title}» снята.` };
   }
 
+  /** How often a living subscription wakes: whoever may cancel it may change that. What has already come is not lost. */
+  async function mode(argv: string[], threadId: string): Promise<Result> {
+    const [id, ...rest] = argv, w = (await load()).find(x => x.id === id);
+    if (!w || !await mayTouch(w, threadId)) return { exitCode: 1, stderr: `Подписки ${id ?? ""} нет среди твоих.` };
+    const flags = modeFlags(rest), wakes = parseMode(flags, now(), w.until);
+    if (rest.length !== (flags.now ? 1 : 2) || typeof wakes === "string" || !flags.now && !wakes.every && !wakes.at)
+      return { exitCode: 2, stderr: typeof wakes === "string" ? wakes : "Нужно ровно одно: --now, --every 30m или --at <время с часовым поясом>." };
+    await locked(async () => save((await load()).map(x => x.id === w.id ? { ...x, every: wakes.every, at: wakes.at } : x)));
+    wake();
+    return { exitCode: 0, stdout: `Подписка ${w.id} на «${w.title}» теперь будит: ${modeWords(wakes)}.` };
+  }
+
   async function read(id: string | undefined, threadId: string): Promise<Result> {
     const w = (await load()).find(x => x.id === id);
     if (!w || !await mayTouch(w, threadId)) return { exitCode: 1, stderr: `Подписки ${id ?? ""} нет среди твоих.` };
@@ -206,6 +223,7 @@ export function watches(deps: WatchDeps) {
     if (sub === "list") return list(rest, ctx.threadId);
     if (sub === "cancel") return cancel(rest[0], ctx.threadId);
     if (sub === "read") return read(rest[0], ctx.threadId);
+    if (sub === "mode") return mode(rest, ctx.threadId);
     return { exitCode: 2, stderr: WATCH_USAGE };
   }
 
@@ -294,7 +312,13 @@ export function watches(deps: WatchDeps) {
     // Merge: a subscription cancelled or added while reading stays as the command left it.
     await locked(async () => {
       const current = await load();
-      await save(current.flatMap(w => done.has(w.id) ? (done.get(w.id) ? [done.get(w.id)!] : []) : [w]));
+      await save(current.flatMap(w => {
+        const was = snapshot.find(x => x.id === w.id), next = done.get(w.id);
+        if (next === undefined) return [w];
+        // Read meanwhile: with the old «not read yet» kept nothing would wake the thread again. The next pass looks anew.
+        if (next && was?.unread && !w.unread) return [w];
+        return !next ? [] : was && (was.every !== w.every || was.at !== w.at) ? [{ ...next, every: w.every, at: w.at }] : [next];
+      }));
     });
   }
 

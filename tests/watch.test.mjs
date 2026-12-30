@@ -808,3 +808,64 @@ test("a subscription kept from the version before does not name a number of the 
   assert.match(first(next), /, 2-е уведомление за сегодня\.$/); assert.match(first({ ...base, notices: 0 }), /, 1-е уведомление за сегодня\.$/);
   assert.match(noticeText(base, one, now, "not a zone").text, /12:00 UTC/);
 });
+
+// С29, the modes (owner, 30.12): at once, a batch once in N minutes, by a named time.
+const HOUR = 3600_000, MIN = 60_000, came = (id, t) => ({ id, own: false, sender: "Пётр", text: "x", date: new Date(t).toISOString() });
+const kept = (more = {}) => ({ id: "w-3", chat: 7, title: "Пётр", after: 1, seen: 1, thread: "t", creator: "t", until: T0 + 12 * HOUR, createdAt: T0, pending: [], answered: 0, files: 0, pendingFiles: 0, notices: 0, failures: 0, ...more });
+/** Passes every 5 s from `from` to `to`; the messages of `plan` ([minute, id]) come in their time. What was announced. */
+function live(w, plan, from, to, read = true) {
+  const told = [];
+  for (let t = T0 + from * MIN; t <= T0 + to * MIN; t += 5000) {
+    const { watch, notice } = step(w, plan.filter(([m]) => T0 + m * MIN <= t).map(([m, id]) => came(id, T0 + m * MIN)), t); w = watch;
+    if (notice) { const out = noticeText(w, notice, t, "Europe/Moscow"); told.push({ at: Math.round((t - T0) / MIN), count: notice.count, ...out }); w = announced(w, t, "Europe/Moscow"); if (read) w = readUpTo(w, w.seen); }
+  }
+  return { w, told };
+}
+test("a batch: five messages in 20 minutes are one notice of all, 30 minutes after the first; never more often than that", () => {
+  const first = live(kept({ every: 30 * MIN }), [[10, 2], [14, 3], [19, 4], [25, 5], [30, 6]], 0, 90);
+  assert.deepEqual(first.told.map(x => [x.at, x.count]), [[40, 5]]);
+  const busy = live(kept({ every: 30 * MIN }), Array.from({ length: 60 }, (_, i) => [i * 2, i + 2]), 0, 125).told;
+  assert.ok(busy.length >= 3); for (let i = 1; i < busy.length; i++) assert.ok(busy[i].at - busy[i - 1].at >= 30);
+});
+test("a mode changed on the way: at once — the series that waits closes by the usual rule, the next as well; nothing is lost", () => {
+  let { w, told } = live(kept({ every: 30 * MIN }), [[1, 2], [2, 3]], 0, 5); assert.equal(told.length, 0);
+  ({ w, told } = live({ ...w, every: undefined }, [[1, 2], [2, 3], [20, 4]], 5, 30));
+  assert.deepEqual(told.map(x => [x.at, x.count]), [[5, 2], [21, 1]]);
+});
+test("by a named time: one notice then, at once after it, and it says so; nobody has written — silence", () => {
+  const { told } = live(kept({ at: T0 + 60 * MIN }), [[5, 2], [30, 3], [80, 4]], 0, 100);
+  assert.deepEqual(told.map(x => [x.at, x.count]), [[60, 2], [81, 1]]);
+  assert.match(told[0].service, /Время, к которому ждали, пришло, дальше — сразу\./); assert.doesNotMatch(told[1].service, /дальше — сразу/);
+  const quiet = live(kept({ at: T0 + 60 * MIN }), [], 0, 70); assert.equal(quiet.told.length, 0); assert.equal(quiet.w.at, undefined);
+  assert.deepEqual(live(quiet.w, [[80, 2]], 70, 90).told.map(x => x.at), [81]);
+  // Telegram did not answer over the named time: what had come before it is told as soon as it is read.
+  assert.deepEqual(live(kept({ at: T0 + 60 * MIN }), [[50, 2]], 75, 80).told.map(x => [x.at, x.count]), [[75, 1]]);
+});
+test("the end of a term names what was not announced, and the new subscription begins from it; an older record wakes at once", () => {
+  const { w } = live(kept({ every: 60 * MIN }), [[1, 2], [2, 3]], 0, 5);
+  assert.match(expiredText(w), /О последних \(2\) я не уведомлял[^`]*`bb personal-assistant watch add --chat 7 --after 1 /);
+  assert.deepEqual(live(kept(), [[1, 2]], 0, 5).told.map(x => x.at), [2]);
+});
+test("the command changes a living subscription: whoever may cancel it, one key exactly", async () => {
+  const w = world(), run = (line, threadId = "owner-chat") => w.api.run(line.split(" "), { threadId });
+  const add = more => run(`add --chat ${CHAT} --until 4h --thread project-thread ${more}`.trim());
+  const id = idOf(await add("--every 30m")); assert.match((await run("list")).stdout, /будит: пачкой раз в 30 мин/);
+  const changed = await run(`mode ${id} --now`); assert.equal(changed.exitCode, 0, changed.stderr); assert.match(changed.stdout, /теперь будит: сразу\./); assert.match((await run("list")).stdout, /будит: сразу/);
+  assert.equal((await run(`mode ${id} --at 90m`, "project-thread")).exitCode, 0, "the subscribed thread may"); assert.match((await run("list")).stdout, /будит: к .* UTC, потом сразу/);
+  assert.equal((await run(`mode ${id} --now`, "somebody-else")).exitCode, 1); assert.equal((await run("mode w-none --now")).exitCode, 1);
+  for (const bad of ["", "--every", "--every 0m", "--every 5", "--every 9h", "--at 9h", "--at 18:00", "--at 2020-01-01T00:00Z", "--at 2026-12-20T18:00", "--now --every 30m", "--every 30m --all", "--soon"]) {
+    const r = await run(`mode ${id} ${bad}`.trim()); assert.equal(r.exitCode, 2, bad); assert.ok(r.stderr.length > 10); }
+  assert.match((await run(`mode ${id} --every 9h`)).stderr, /дольше, чем осталось подписке/); assert.match((await run(`mode ${id} --at 9h`)).stderr, /заканчивается раньше/);
+  for (const bad of ["--every 9h", "--at 5h", "--every"]) assert.equal((await add(bad)).exitCode, 2, bad);
+  assert.match((await run("list")).stdout, /потом сразу/, "a refusal changes nothing");
+});
+test("a command given while a pass is on its way holds: the old mode does not come back, and what was read stays read", async () => {
+  const w = world(), run = line => w.api.run(line.split(" "), { threadId: "owner-chat" });
+  const id = idOf(await run(`add --chat ${CHAT} --until 24h --thread project-thread --every 30m`)); let meanwhile;
+  const during = line => { const has = Set.prototype.has; w.archived.has = function (x) { delete w.archived.has; meanwhile = run(line); return has.call(this, x); }; };
+  w.say(1); during(`mode ${id} --now`); await w.at(1); await meanwhile;
+  assert.match((await run("list")).stdout, /будит: сразу/); await w.at(70); assert.equal(w.sent.length, 1, "the waiting series goes by the usual rule");
+  during(`read ${id}`); await w.at(80); await meanwhile;
+  w.say(2); await w.at(90); await w.at(160); assert.equal(w.sent.length, 2, "the next message wakes the thread again");
+  assert.match(w.sent[1].text, /1 сообщение, /);
+});
