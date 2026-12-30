@@ -16,7 +16,7 @@ key of somebody who may not be of the trial. "trial_reads_unnamed": true allows 
   disable | status
   check | caddy         read the settings and say if they are right | print the path for Caddy
 """
-import contextlib, hmac, http.client, json, os, re, socket, sqlite3, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import contextlib, hmac, html, http.client, json, os, re, socket, sqlite3, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 EVENT = "ONCALENDARENTRYADD"
@@ -27,6 +27,8 @@ KEEP_DAYS = 400
 SOCKET = "/run/meeting-hint/hint.sock"
 CODE = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 EVERYONE = "everyone"
+NAME_LENGTH = 100
+STARTS = re.compile(r"(\d{1,4}[./-]\d{1,2}[./-]\d{1,4})(?: (\d{1,2}:\d{2})(?::\d{2})?( [ap]m)?)?\Z", re.I | re.A)   # as the portal writes it
 
 
 class Refused(Exception):
@@ -123,6 +125,23 @@ def nothing():
 
 def say(line):
     print(line, flush=True)
+
+
+def which(m):
+    """The meeting's name and start for the notice to its host, or "". The name may come from an invitation of a stranger:
+    it is one short line of plain words, nothing in it is a link or a mark of the portal."""
+    name = html.unescape(m["NAME"][:1000]) if isinstance(m.get("NAME"), str) else ""
+    name = "".join(" " if unicodedata.category(c)[0] in "CZ" else c for c in name)
+    name = re.sub(r"(?i)#br#", " ", name.translate(str.maketrans("[]<>", "()‹›")))
+    name = " ".join(re.sub(r"(?i)[a-z][a-z0-9+.-]*:/\S*|\bwww\.\S*", "…", name).split())
+    if not name:
+        return ""
+    if len(name) > NAME_LENGTH:
+        name = name[:NAME_LENGTH - 1].rstrip() + "…"
+    starts = STARTS.match(str(m.get("DATE_FROM") or ""))
+    day, at, half = starts.groups() if starts else (None, None, None)
+    when = f", {day}" + (f" {at}{half or ''}" if at and m.get("DT_SKIP_TIME") != "Y" else "") if day else ""
+    return f"«{name}»{when}\n"
 
 
 class Hint:
@@ -284,7 +303,7 @@ class Hint:
             return "told_in_chat"
         if host not in ids:
             return "no_host"
-        sent = self.call(AT_EVENT, "im.notify.system.add", key, USER_ID=int(host), MESSAGE=self.s.text)
+        sent = self.call(AT_EVENT, "im.notify.system.add", key, USER_ID=int(host), MESSAGE=which(m) + self.s.text)
         return "told_host" if sent else "host_not_active"
 
 
@@ -322,6 +341,9 @@ def handler(hint):
                     work()
             finally:
                 slots.release()
+
+        def send_error(self, code, *_):   # any other method: an empty answer, not a page that names the program
+            self.answer(code)
 
         def log_message(self, *_):
             pass

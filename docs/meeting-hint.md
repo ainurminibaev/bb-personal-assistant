@@ -9,7 +9,9 @@ settings say so in a word.
 A local application of the portal tells the service the number of a new meeting. With it comes a key of the person who made the
 meeting, for an hour. With that key the service reads this meeting and sends the message:
 
-- the meeting has a chat — a system message in it; no chat — a notice to its host;
+- the meeting has a chat — a system message in it; no chat — a notice to its host, which begins with the name of the meeting and
+  its start as the portal writes it, so that the host knows which one it is. The name is cut to 100 signs, and links and marks of the
+  portal in it do not work; there is no link to the meeting, the portal does not give one. Into the chat the name is not written;
 - once for a meeting, its copies and a whole series; a sending that failed is not repeated;
 - not sent: the assistant is invited already, one person, one day of a series, a meeting that is over.
 
@@ -45,7 +47,7 @@ included, so the service is a program of its own:
 | Methods for a meeting | `calendar.event.getbyid`, `im.message.add`, `im.notify.system.add` |
 | Where | only the portal named in the settings; redirects are not followed |
 | The key | in the memory of one request; not on disk, not in the journal, not in errors |
-| Kept | the mark by which the portal is recognised, the application's code, numbers of meetings already told |
+| Kept | the mark by which the portal is recognised, the application's code, numbers of meetings already told; never a name of a meeting |
 | Journal | time, number of the meeting, outcome |
 | Account | its own, without a login; the agent does not see its files, and it does not see the agent's |
 | Where it listens | a socket in a folder of root, open to Caddy alone; no port. Of this server it reaches only the name resolver |
@@ -66,7 +68,8 @@ there is nothing to do: the portal counts other answers as failures.
    ```
 
    Start with a trial: in `hints_for` the numbers of those who will make the trial meetings.
-2. `deploy/meeting-hint/install.sh install <settings.json>` — the account and the service; the address is still closed.
+2. `deploy/meeting-hint/install.sh install <settings.json>` — the account and the service; the address is still closed. The settings
+   and later the path in Caddy hold the address, so they are readable to the service, to Caddy and to root alone.
 3. One line in the Caddy site of that address, before its other `handle` blocks: `import /etc/caddy/meeting-hint/*.caddy`.
 4. Caddy is managed by root and by itself only. In the global block of the Caddyfile: `admin unix//run/caddy/admin.sock`; the folder
    by `systemctl edit caddy`: `[Service]`, `RuntimeDirectory=caddy`, `RuntimeDirectoryMode=0700`. Then `caddy validate` and
@@ -83,6 +86,8 @@ there is nothing to do: the portal counts other answers as failures.
    Then a series, a meeting with a guest from outside, and what a connected Google or Outlook calendar with many meetings ahead does:
    whether its owner gets a notice for each. One hint for each meeting and series, none for a meeting of somebody not on the list.
    Invite nobody who should not see the hint.
+   Before the hint is switched on for everyone each of these has been seen: a meeting with a chat, one without, a series, a guest from
+   outside, a connected outside calendar.
 9. For everyone, a decision of its own: in the settings `"hints_for": "everyone"`, then `install.sh install <settings.json>` again and
    `install.sh hint status` — the mode is `for everyone`. The address and the application stay as they are. Back to a trial the same way.
 

@@ -65,7 +65,8 @@ case "${1:-}" in
     [ -n "$root" ] || id $user >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin $user
     install -d -m 755 "$opt" "$units"
     install -m 644 "$here/meeting_hint.py" "$opt/meeting_hint.py"
-    install -m 644 "$2" "$conf"
+    # The settings and the path hold the address: for the service, Caddy and root alone.
+    if [ -n "$root" ]; then install -m 640 "$2" "$conf"; else install -m 640 -g $user "$2" "$conf"; fi
     install -m 644 "$here/meeting-hint.service" "$here/meeting-hint.socket" "$units/"
     if [ -n "$root" ]; then install -d -m 700 "$state"; else install -d -m 700 -o $user -g $user "$state"; fi
     systemctl daemon-reload
@@ -77,9 +78,10 @@ case "${1:-}" in
     grep -Eq '^[[:space:]]*import /etc/caddy/meeting-hint/\*\.caddy[[:space:]]*$' "$caddy/Caddyfile" || { echo "the import line is not in the Caddyfile, see the head of this file" >&2; exit 1; }
     why=$(not_closed)
     [ -z "$why" ] || { echo "not opened: $why; see docs/meeting-hint.md" >&2; exit 1; }
-    install -d -m 755 "$(dirname "$snippet")"
-    MEETING_HINT_CONFIG=$conf python3 -I "$opt/meeting_hint.py" caddy > "$snippet"
-    chmod 644 "$snippet"
+    if [ -n "$root" ]; then install -d -m 750 "$(dirname "$snippet")"; else install -d -m 750 -g caddy "$(dirname "$snippet")"; fi
+    (umask 027; MEETING_HINT_CONFIG=$conf python3 -I "$opt/meeting_hint.py" caddy > "$snippet")
+    [ -n "$root" ] || chgrp caddy "$snippet"
+    chmod 640 "$snippet"
     reload || { rm -f "$snippet"; echo "Caddy did not take the path; the file is taken back, run off to be sure Caddy forgot it" >&2; exit 1; }
     echo "the path is open";;
   hint) shift; hint "$@";;

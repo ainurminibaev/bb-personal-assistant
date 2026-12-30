@@ -122,6 +122,34 @@ class Hints(Base):
             self.go(event(number))
             self.assertEqual(self.portal.calls[-1][0], "im.notify.system.add")
             self.assertEqual(self.portal.calls[-1][1]["USER_ID"], 3)
+            self.assertEqual(self.portal.calls[-1][1]["MESSAGE"], "«Secret name»\n" + TEXT)
+
+    def test_the_host_is_told_which_meeting_it_is(self):
+        self.ready()
+        say = lambda number, **m: (self.portal.answers.update({"calendar.event.getbyid": meeting(
+            **{"ID": str(number), "PARENT_ID": str(number), "MEETING": {}, **m})}), self.go(event(number)), self.portal.calls[-1][1]["MESSAGE"])[-1]
+        for number, (m, line) in enumerate((
+                ({"NAME": "Планёрка", "DATE_FROM": "30.12.2026 15:29:31"}, "«Планёрка», 30.12.2026 15:29\n"),
+                ({"NAME": "Планёрка", "DATE_FROM": "12/30/2026 03:29:31 pm"}, "«Планёрка», 12/30/2026 03:29 pm\n"),
+                ({"NAME": "Планёрка", "DATE_FROM": "30.12.2026 00:00:00", "DT_SKIP_TIME": "Y"}, "«Планёрка», 30.12.2026\n"),
+                ({"NAME": "Планёрка", "DATE_FROM": "30.12.2026 [URL=x]"}, "«Планёрка»\n"),
+                ({"NAME": "Планёрка", "DATE_FROM": ["x"]}, "«Планёрка»\n"),
+                # Nothing in a name is a mark of the portal, a link or a second line
+                ({"NAME": "[URL=https://bad.example/x]Нажмите[/URL] [SEND=/x]да[/SEND]"}, "«(URL=… (SEND=/x)да(/SEND)»\n"),
+                ({"NAME": "&#91;b&#93;важно&lt;i&gt;"}, "«(b)важно‹i›»\n"),
+                ({"NAME": "Обзор HTTPS://bad.example/x и www.bad.example"}, "«Обзор … и …»\n"),
+                ({"NAME": " один\nдва#BR#три\u202eчетыре\t "}, "«один два три четыре»\n"),
+                ({"NAME": "я" * 5000}, "«" + "я" * (mh.NAME_LENGTH - 1) + "…»\n"),
+                ({"NAME": " \n ", "DATE_FROM": "30.12.2026 15:29:31"}, ""), ({"NAME": None}, ""), ({"NAME": {"a": 1}}, "")), 600):
+            with self.subTest(m):
+                self.assertEqual(say(number, **m), line + TEXT)
+
+    def test_the_chat_of_the_meeting_is_not_told_its_name(self):
+        self.ready()
+        self.portal.answers["calendar.event.getbyid"] = meeting()
+        self.go(event())
+        self.assertEqual(self.portal.calls[-1][0], "im.message.add")
+        self.assertEqual(self.portal.calls[-1][1]["MESSAGE"], TEXT)
 
     def test_one_hint_for_a_meeting_and_its_copies(self):
         self.ready()
@@ -405,13 +433,14 @@ class KeyOfThePerson(Base):
         self.state.put(install_until=int(time.time()) + 60)
         self.go(install())
         self.state.put(enabled=1)
-        for a in (meeting(), (500, KEY.encode()), (400, {"error": KEY}), (400, b"[" * 5000), b"", (200, b"[" * 5000), (200, b"x" * (mh.MAX_ANSWER + 9)), "text", [1]):
+        for a in (meeting(), meeting(ID="500", PARENT_ID="501", MEETING={}), (500, KEY.encode()), (400, {"error": KEY}), (400, b"[" * 5000), b"", (200, b"[" * 5000), (200, b"x" * (mh.MAX_ANSWER + 9)), "text", [1]):
             self.portal.answers["calendar.event.getbyid"] = a if not isinstance(a, bytes) else (200, a)
             self.go(event())
         everything = self.kept() + "\n".join(self.said).encode()
         for word in (KEY, "refresh-zzz", "Secret name"):
             self.assertNotIn(word.encode(), everything)
-        self.assertEqual(len(self.said), 10)
+        self.assertIn("Secret name", "".join(c[1].get("MESSAGE", "") for c in self.portal.calls))
+        self.assertEqual(len(self.said), 11)
 
 
 class Service(Base):
@@ -446,7 +475,8 @@ class Service(Base):
     def test_one_path_small_forms_and_a_silent_journal(self):
         form = lambda **a: urllib.parse.urlencode(event(**a)).encode()
         self.assertEqual(self.post(form(), "/other")[0], 404)
-        self.assertEqual(self.post(None, method="GET")[0], 501)
+        for method in ("GET", "PUT", "OPTIONS"):
+            self.assertEqual(self.post(None, method=method), (501, b""))
         self.assertEqual(self.post(b"a=" + b"x" * 9000)[0], 413)
         self.assertEqual(self.post(b"\xff\xfe=1")[0], 400)
         self.assertEqual(self.post(b"&".join(b"a%d=1" % i for i in range(80)))[0], 400)
@@ -492,6 +522,7 @@ class SettingsAndInstaller(Base):
         self.assertFalse((root / "etc/meeting-hint.json").exists())
         r = run("install", str(self.config))
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((root / "etc/meeting-hint.json").stat().st_mode & 0o777, 0o640)
         self.assertFalse(path.exists())
         (root / "etc/caddy/Caddyfile").write_text("agents.example.com {\n}\n")
         self.assertNotEqual(run("open").returncode, 0)
@@ -526,6 +557,7 @@ class SettingsAndInstaller(Base):
         self.assertFalse(path.exists())
         (self.dir / "caddy-fails").unlink()
         self.assertEqual(run("open").returncode, 0)
+        self.assertEqual([p.stat().st_mode & 0o777 for p in (path.parent, path)], [0o750, 0o640])
         self.assertIn("path /meeting-hint/abc\n", path.read_text())
         self.assertIn("reverse_proxy unix//run/meeting-hint/hint.sock {", path.read_text())
         self.assertIn("stays open", run("install", str(self.config)).stdout)
