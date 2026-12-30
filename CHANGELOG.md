@@ -1,7 +1,13 @@
 # Changelog
 
-## Next
+## 0.4.72
 
+Needs bridge 0.9.127, the bridge first, the platform right after it, and Tool Catalog 0.4.3, as for 0.4.71. After an update of the plugin alone
+run `setup.py tools install --only secrets-store`.
+
+- At the term the agent knows what became of its question: answered, waiting, not delivered, or only a reaction; «no answer yet» is said when it
+  is so, and a failure to look is named as such. Who asked not to pass the answer on, or not to say that they answered, is not given away:
+  neither in the conversation that asked nor in the case, its journal and the traces.
 - A reaction instead of an answer to a yes-or-no question: one short question to the same person, and where this conversation may not write to them, the one who gave the task is asked. A request that expects a result goes with `--ask` too, and the rule about it no longer depends on a connected Telegram account.
 - The acceptance names a platform program (`vallis-secret` and others) whose file was left by another release; `setup.py tools install --only secrets-store` replaces it without the full setup, keys and stored values stay.
 - Meeting hint: `hints_for` in its settings is required – a list of people for a trial, or "everyone"; `status` says which.

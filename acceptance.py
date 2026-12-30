@@ -656,7 +656,7 @@ def daily_cases_row(bb, project_id, status):
                     "проверить, что расписания BB работают: bb automation list")
 
 
-PAIR_BRIDGE = (0, 9, 125)   # the bridge this release goes with
+PAIR_BRIDGE = (0, 9, 127)   # the bridge this release goes with
 
 
 def check_bridge_pair(bb):
@@ -666,7 +666,7 @@ def check_bridge_pair(bb):
     if not refusal:
         return _row("bridge_pair", OK, f"мост {needed} или новее, работает")
     return _row("bridge_pair", FAIL, f"платформе нужен работающий мост {needed} или новее ({refusal}): без него "
-                "поручения по расписанию заканчиваются молча, а просьбы другим агентам остаются без проверки ответа", f"поставить мост {needed}")
+                "агент не знает, ответил ли человек на его вопрос, а просьба молчать об ответе не соблюдается", f"поставить мост {needed}")
 
 
 def check_limit_wait(bb):
