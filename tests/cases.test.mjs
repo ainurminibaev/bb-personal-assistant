@@ -671,8 +671,9 @@ test("a store split between the coordinator folder and the plugin's folder is on
 });
 
 test("a schedule made from a Telegram chat becomes a case by itself; the agent is told its id", async () => {
-  const { run, terminal, state, sent, tick } = await setup();
+  const { run, terminal, state, sent, tick, threads } = await setup();
   const now = Date.now();
+  threads["group-task"].status = "active";
   state.made.push(
     { id: "auto_q", name: "Итог по вопросам поставщику", enabled: true, createdByThreadId: "group-task", createdAt: now,
       nextRunAt: now + 86400000, trigger: { triggerType: "once" } },
@@ -695,6 +696,13 @@ test("a schedule made from a Telegram chat becomes a case by itself; the agent i
   await tick();
   assert.equal((await terminal("list")).stdout.split("\n").filter(l => l.includes("поставщику")).length, 1);
   assert.match((await run("group-task", "show", id)).stdout, /"auto_step"/);
+  // Its turn is over: BB would start another one for the note, asked for by nobody.
+  threads["group-task"].status = "idle";
+  const told = sent.length;
+  state.made.push({ id: "auto_later", name: "Сверка остатков", enabled: true, createdByThreadId: "group-task", createdAt: now });
+  await tick();
+  assert.match((await terminal("list")).stdout, /Сверка остатков/);
+  assert.equal(sent.length, told);
 });
 
 test("backward compatibility: legacy case card without deliver/delivered fields loads and updates cleanly", async () => {

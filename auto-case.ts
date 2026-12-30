@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { timed } from "./case-cleanup";
 import { chatContextOf } from "./case-command";
 import { cardOfRow, inList, openCase, readCard, readIndex, setCase } from "./cases";
 import { taskRefs } from "./traces";
@@ -57,7 +58,7 @@ export async function autoCases(bb: BbPluginApi, root: string | undefined, now =
         // a result still finds the case by its task and the group's membership.
         const author = chatCtx.kind === "person" ? { name: "", id: /^tg:(\d+):/.exec(chat)?.[1] ?? "", message: "" } : null;
         // С181: its title is the schedule's name, so its writer is whoever set the schedule — as the bridge knows it, or nobody.
-        const by = (await (terms ??= bb.sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "scheduleTerms", input: null as never, outputSchema: setBy }).catch(() => null)))
+        const by = (await (terms ??= timed(bb.sdk.plugins.callRpc({ pluginId: "telegram-projects", method: "scheduleTerms", input: null as never, outputSchema: setBy })).catch(() => null)))
           ?.find(t => t.automation === a.id)?.by;
         const card = openCase(root, { ...(by && { writers: [by] }), title: (a.name ?? "Поручение").replace(/^c-[^:]+:\s*/, "").slice(0, 120), chat, chatKind: chatCtx.kind,
           ...(author?.id ? { byId: author.id, ...(author.name ? { by: author.name } : {}), ...(author.message ? { message: author.message } : {}) } : {}),
@@ -67,8 +68,11 @@ export async function autoCases(bb: BbPluginApi, root: string | undefined, now =
         id = card.id;
       }
       opened.push(id);
-      // Only into the turn that is running (it made the schedule): a steer never starts a turn of its own, so the note
-      // can never become a message to a person; an idle thread learns the case from `case list --here`.
+      // Only into the turn that is running (it made the schedule), so the note can never become a message to a person. BB
+      // starts a turn for a steer to an idle thread — a turn nobody asked for, whose words in the case would be nobody's too:
+      // that thread learns the case from `case list --here`.
+      const thread = await bb.sdk.threads.get({ threadId: a.createdByThreadId }).catch(() => null) as { status?: string } | null;
+      if (thread?.status !== "active") continue;
       void bb.sdk.threads.send({ threadId: a.createdByThreadId, mode: "steer", input: [{ type: "text", visibility: "agent-only", mentions: [],
         text: `Расписание «${a.name ?? a.id}» привязано к делу ${id} (открыто само). Веди его: \`bb personal-assistant case show ${id}\`, `
           + `\`case set ${id} …\` при каждом событии, \`case close ${id} --result …\` когда итог доставлен. Это служебная пометка: людям о ней не пиши, отвечай им как собирался.` }] } as never)
