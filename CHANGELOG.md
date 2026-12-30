@@ -1,11 +1,15 @@
 # Changelog
 
-## Next
+## 0.4.70
 
-Needs bridge 0.9.125, the bridge first. Run the installer so that the guard is renewed. The setting `assignmentEnds` turns the first item off.
+Needs bridge 0.9.125, the bridge first, and Tool Catalog 0.4.3, as 0.4.69 does. Run the installer so that the guard is renewed. The setting
+`assignmentEnds` turns the first item off.
 
 - An assignment on a schedule does not end in silence. At its end (`bind-schedule … --ends`) the platform pauses it, and the conversation it
-  was given in sends the result once: what was asked, what came of it, why it ended, what next. Several ends in one place make one message.
+  was given in sends the result once: what was asked, what came of it, why it ended, what next. Several ends in one place
+  make one message, once a day by the evening; not at night, and not more than six an hour in all.
+- While a repeating assignment goes on, its own run does not close the case: a person does, the end date does, or the agent says why the work is
+  done earlier (`--early`).
 - `case close` sends the result itself (`--text`) and closes when the bridge has confirmed it, or takes the number of a message already sent.
 - A wait in a case always has a date. When it comes and no schedule is left, the conversation is woken to look. The same for a request to a
   colleague agent: after an hour, at night in the morning.
