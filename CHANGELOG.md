@@ -2,7 +2,7 @@
 
 ## Next
 
-- A reaction instead of an answer to a yes-or-no question: one short question to the same person, and where this conversation may not write to them, the one who gave the task is asked. A request that expects a result goes with `--ask` too.
+- A reaction instead of an answer to a yes-or-no question: one short question to the same person, and where this conversation may not write to them, the one who gave the task is asked. A request that expects a result goes with `--ask` too, and the rule about it no longer depends on a connected Telegram account.
 - The acceptance names a platform program (`vallis-secret` and others) whose file was left by another release; `setup.py tools install --only secrets-store` replaces it without the full setup, keys and stored values stay.
 - `case result` too is taken only in a turn begun after the platform asked for the result.
 - With `assignmentEnds` off, closing a case does not wait for a question nobody asks.

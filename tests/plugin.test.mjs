@@ -204,6 +204,8 @@ test("an assistant installation tells every other thread the active assistant co
   assert.doesNotMatch(contact("assistant-main"), /bb thread tell assistant-main/); // the assistant itself needs no detour
   // С29: no «Мой Telegram» here — no subscription rule and no promise of one (the watch tests cover the connected case).
   assert.doesNotMatch(contact("assistant-main"), /watch add/);
+  // The question itself needs only the bridge: the rule is there without «Мой Telegram» too.
+  assert.match(contact("assistant-main"), /Вопрос или просьбу человеку в личку, .*`bb telegram-projects send --person … --ask`: ответ вернётся сюда сам/);
   assert.doesNotMatch(text, /подписывает тред/);
   assert.match(text, /об ответе человека он сообщит в твой тред/);
   assert.match(contact("assistant-main"), /\(С49, С69\)/);              // the common rules reach it too

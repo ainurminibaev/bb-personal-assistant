@@ -128,7 +128,9 @@ export default async function personalAssistant(bb: BbPluginApi) {
   };
   // С29: subscriptions need «Мой Telegram»; without it the line would send threads to a command that cannot read.
   const watchLine = () => telegramIntegrationSkills().length
-    ? "Ждёшь ответа человека в Telegram — подписка, а не частые проверки: `bb personal-assistant watch add …` (себе или треду, для которого отправил сообщение); ответ придёт одним уведомлением на серию — через минуту тишины, не позже 2 минут от первого сообщения (код входа — держи страницу ввода живой); следующее — после `watch read`; страховка — одна редкая проверка своим решением (через час или к сроку); снять — `watch cancel` (С29, навык people-messages). Вопрос или просьбу, на которую ждёшь ответа, отправляет сам бот — всегда `send --ask`: ответ вернётся сюда сам, без подписки, и видна реакция." : null;
+    ? "Ждёшь ответа человека в Telegram — подписка, а не частые проверки: `bb personal-assistant watch add …` (себе или треду, для которого отправил сообщение); ответ придёт одним уведомлением на серию — через минуту тишины, не позже 2 минут от первого сообщения (код входа — держи страницу ввода живой); следующее — после `watch read`; страховка — одна редкая проверка своим решением (через час или к сроку); снять — `watch cancel` (С29, навык people-messages)." : null;
+  // Needs only the bridge: without this line the agent asks by an ordinary message and sees neither the answer nor a reaction.
+  const askLine = "Вопрос или просьбу человеку в личку, на которую ждёшь ответа, отправляет сам бот — всегда `bb telegram-projects send --person … --ask`: ответ вернётся сюда сам, без подписки, и видна реакция.";
   // Commitments between people and the daily digest (С91, С92): only the owner's conversation reads the groups.
   // A group's or a person's conversation gets only «что я обещал?» (my-commitments): its own chat, the person's own promises.
   const commitmentSkills = (owner = true) => (process.env.PATH ?? "").split(":").some(dir => dir && existsSync(join(dir, "vallis-commitments")))
@@ -273,7 +275,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
       checkoutRule(folders.get(projectId)),
       openCasesHint(casesRoot(projectId)),
       mark ? rulesAtStart(mark) : null,
-      accessLine(), watchLine(), common(hasOwnNotes(projectId)),
+      accessLine(), watchLine(), askLine, common(hasOwnNotes(projectId)),
       turnRules(folders.get(projectId), "")?.text ?? null]
       .filter(Boolean).join("\n\n") || null;
   });
@@ -284,7 +286,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
     callLiveTool: platformTools.callLiveTool,
     turnRules: async ({ projectId }) => {
       if (!folders.has(projectId)) await refreshFolders().catch(() => {});
-      return withMark(turnRules(folders.get(projectId), [accessLine(), watchLine(), common(hasOwnNotes(projectId))].filter(Boolean).join("\n"),
+      return withMark(turnRules(folders.get(projectId), [accessLine(), watchLine(), askLine, common(hasOwnNotes(projectId))].filter(Boolean).join("\n"),
         // С177: several employees in one BB and a project in none of their folders — whose role it is cannot be told: the platform's rules only.
         installationUnknown(projectId) ? undefined : installationFolder()), rulesMark(await secret.get(), projectId));
     },
