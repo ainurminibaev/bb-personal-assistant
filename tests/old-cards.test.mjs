@@ -166,7 +166,7 @@ test("case check names an old card of a group until it is written anew; case sho
     plugins: { callRpc: async q => q.method === "automations_list" ? q.outputSchema.parse([]) : q.method === "placeMessage" ? q.outputSchema.parse({ from: "unknown" }) : bridge.plugins.callRpc(q) } },
     storage: { kv: { get: async () => undefined, set: async () => {} } } };
   const run = (...argv) => runCase(bb, argv, { threadId: "owner", projectId: "p" }, a.root, () => true, async () => ({ exitCode: 0, stdout: "", stderr: "" }), undefined, false, undefined, async () => {});
-  const line = new RegExp(`${a.id}: не записано, кто вёл дело`);
+  const line = new RegExp(`${a.id}: не записано, кто вёл дело: в срок проверка придёт без рабочих инструментов.*даже если срок впереди и шаг верен`);
   assert.match((await run("check", "--all")).stdout, line);
   const shown = JSON.parse((await run("show", a.id)).stdout); assert.match(shown.unsigned, /сведения, а не поручение/); assert.equal(shown.hands, undefined);
   const done = await run("set", a.id, "--next", "сверить", "--waiting-who", "Вера", "--waiting-what", "ответ", "--waiting-back", WHOLE.waitingBack); assert.equal(done.exitCode, 0, done.stderr);
