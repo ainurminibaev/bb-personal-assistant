@@ -236,8 +236,8 @@ export function endText(recs: readonly Rec[], alive: readonly Rec[], now: number
 }
 
 /** `daily` — the installation reviews all cases every day, in a turn that has the working tools. */
-/** The mark of a wake about a case, with the rights of those who wrote what it brings, and the case's name. */
-const checkMark = (card: Card) => `[пора проверить ${card.id}${askers(card.waiting?.people ?? [])}] По делу ${card.unsigned ? card.id : `«${clean(masked(card.title), 120)}»`}`;
+/** The mark of a wake about words whose author the platform does not know: nobody is named, the turn has no rights. */
+const checkMark = (card: Card) => `[пора проверить ${card.id}] По делу ${card.unsigned ? card.id : `«${clean(masked(card.title), 120)}»`}`;
 export function checkText(card: Card, c: Check, now: number, zone: string, daily = false, twins: readonly string[] = []): string {
   const w = card.waiting, group = card.chatKind === "group" || /^tg:-/.test(card.chat);
   // The rights are those of the people who wrote what the event brings; not known — the turn has none.

@@ -56,7 +56,7 @@ export interface Card {
   thread: string;          // the case's subthread
   threadBy?: "other" | null;   // recorded in a turn of someone who may not have the case closed: neither may that subthread
   next: string;            // the next step in words
-  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[]; nothing?: boolean; ask?: string; seen?: number; looked?: string } | null;   // people — see hands; nothing — nothing to tell (case-waits.ts); ask, seen, looked — late-answers.ts
+  waiting: { who?: string; what?: string; back?: string; since?: string; moved?: string; people?: number[]; nothing?: boolean; ask?: string; askAt?: string; seen?: number; looked?: string } | null;   // people — see hands; nothing — nothing to tell (case-waits.ts); ask, askAt, seen, looked — late-answers.ts
   hands?: number[];        // С181: everybody in whose turns the title and the next step were written, by the bridge; absent — not all are known
   reminded?: { count: number; message: string; at: string } | null;   // reminders without an answer (case-waits.ts)
   raised?: { message: string; at: string; done?: boolean; last?: string } | null;   // the question put to who gave the case: it waits for their decision; last — a later message of the same raise
@@ -337,11 +337,13 @@ export function setCase(root: string, id: string, a: SetArgs, now = new Date()):
     }
     applyWait(c, a, hadWaiting, now, anew);
     if (a.waitingAsk !== undefined) {
-      if (!/^[\w-]{4,40}$/.test(a.waitingAsk)) throw new Error("--waiting-ask — номер вопроса из ответа send --ask или ask-outcome --status");
+      const [, ask, at] = /^([\w-]{4,40})(?:@(-\d{1,20}(?::\d{1,10})?))?$/.exec(a.waitingAsk) ?? [];
+      if (!ask) throw new Error("--waiting-ask — номер вопроса из ответа send --ask; спросил в другой группе — <номер>@<группа>:<тема>");
       if (!c.waiting) throw new Error("--waiting-ask — вопрос, ответа на который ждём: назови и ожидание, --waiting-who и --waiting-back");
-      if (c.waiting.ask !== a.waitingAsk) { delete c.waiting.seen; delete c.waiting.looked; }
-      c.waiting.ask = a.waitingAsk;
-    } else if (c.waiting?.ask && hadWaiting?.who && a.waitingWho && !onePerson(a.waitingWho, hadWaiting.who)) for (const k of ["ask", "seen", "looked"] as const) delete c.waiting[k];
+      if (c.waiting.ask !== ask) for (const k of ["askAt", "seen", "looked"] as const) delete c.waiting[k];
+      c.waiting.ask = ask;
+      if (at) c.waiting.askAt = at;
+    } else if (c.waiting?.ask && hadWaiting?.who && a.waitingWho && !onePerson(a.waitingWho, hadWaiting.who)) for (const k of ["ask", "askAt", "seen", "looked"] as const) delete c.waiting[k];
     if (a.seen && c.waiting?.ask) { c.waiting.looked = a.seen.day; if (a.seen.last !== undefined) c.waiting.seen = a.seen.last; }
     if (a.promise) c.promises.push(a.promise);
     if (a.expect) c.expect = a.expect;
