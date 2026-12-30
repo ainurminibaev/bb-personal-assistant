@@ -378,9 +378,10 @@ test("a participant can have closed only a case they gave, in their own chat; wh
   await t.run("group", "set", own, "--waiting-who", "Вера", "--waiting-what", "размер", "--waiting-back", "2099-01-01T10:00:00Z");
   const waits = cardOf(t.root, own), early = await t.run("group", "close", own, "--result", "ответа пока нет");
   assert.equal(early.exitCode, 1);
-  assert.match(early.stderr, /ещё стоит ожидание \(Вера, до 2099-01-01.*дело остаётся открытым/);
+  assert.match(early.stderr, /ещё стоит ожидание \(Вера, до 2099-01-01.*дело остаётся открытым.*--no-waiting --note /);
+  assert.doesNotMatch(early.stderr, /ответ получен/i);
   assert.equal(cardOf(t.root, own), waits); assert.ok(!t.state.deleted.includes("proj:auto_503"));
-  assert.equal((await t.run("group", "set", own, "--no-waiting")).exitCode, 0);
+  assert.equal((await t.run("group", "set", own, "--no-waiting", "--note", "размер пришёл")).exitCode, 0);
   assert.equal((await t.run("group", "close", own, "--result", "Вера прислала размер")).exitCode, 0);
   assert.match(cardOf(t.root, own), /закрыто \(без просьбы в Telegram\): Вера прислала размер/);
   // The one who gave it closes it all the same, waited for or not, with no result named.

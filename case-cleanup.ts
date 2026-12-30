@@ -124,15 +124,15 @@ export function closingRefusal(card: Card, closer: Closer, threadId: string): st
 }
 
 /**
- * «No answer yet» is not a result. While the card says somebody or some date is waited for, a turn nobody asked to close
- * the case (its check, its working subthread) does not close it: the wait is ended by a word of its own.
+ * «No answer yet» is not a result. While the card says somebody or some date is waited for, a turn with no person's request
+ * seen in it (a check, the working subthread) does not close the case: the wait is ended by a word of its own, with what came of it.
  */
 export function waitingRefusal(card: Card, closer: Closer): string | null {
   if (!card.waiting || card.state === "closed" || (typeof closer === "object" && closer.people.length)) return null;
   const { who, back } = card.waiting, what = [who, back && `до ${back}`].filter(Boolean).join(", ");
-  return `В деле ${card.id} ещё стоит ожидание${what ? ` (${what})` : ""}, а закрыть его никто не просил. Ничего не закрыто и не снято. `
-    + `Ответа нет — дело остаётся открытым: скажи об этом там, где поручили, и запиши следующий шаг и новую проверку: case set ${card.id} --next … --waiting-back …. `
-    + `Ответ получен или дело сделано — case set ${card.id} --no-waiting, потом закрой.`;
+  return `В деле ${card.id} ещё стоит ожидание${what ? ` (${what})` : ""}, а просьбы человека закрыть его в этом ходе не видно. Ничего не закрыто и не снято. `
+    + `Рабочего итога нет — ответа ещё нет или сообщить пока нечего — дело остаётся открытым: запиши следующий шаг и новую проверку: case set ${card.id} --next … --waiting-back …. `
+    + `Итог есть, больше не ждём или закрыть просит человек — case set ${card.id} --no-waiting --note "<что вышло или почему>", потом закрой.`;
 }
 
 /** The closer in words, for the card's journal. */
