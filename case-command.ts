@@ -438,7 +438,7 @@ export const CASE_USAGE = "bb personal-assistant case open --title … [--by …
   + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-back <ISO>] [--reminded <msgId>|--raised <msgId>|--later <msgId>|--no-waiting] [--promise …] [--expect <what must come out; where it is seen>] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …] [--outcome <subject: what was decided> [--with …] [--due …]]\n"
   + "  | result <auto_…> [<auto_…>] (--text … | --text-file … | --message <number of what was already said>) [--next <what does it now>] [--ask --yes … --no …] [--force]: the result of an assignment that ended\n"
   + "  | deliver <id> (--text … | --text-file …) [--file …] [--reply-to …] [--force: a person asked to send it again]\n"
-  + "  | close <id> [--text <the result, goes to who gave the case> | --text-file … | --message <number: the result already sent there, or the person's message that stopped it>] [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed | --ended: assignments on a repeating schedule, now and ended within 90 days] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
+  + "  | close <id> [--text <the result, goes to who gave the case> | --text-file … | --message <number: the result already sent there, or the person's message that stopped it>] [--early <why a repeating assignment ends before its date>] [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed | --ended: assignments on a repeating schedule, now and ended within 90 days] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
 
 const DAILY_ASK = (problems: number, worked: number) => `[ежедневная сверка дел] Замечаний по делам: ${problems}; программ по расписанию, у которых была работа: ${worked}. `
   + "Выполни `bb personal-assistant case check --all`, пройди замечания и раздел «Результаты программ»: открой сами результаты, а не журнал; порядок — навык task-tracking, «Is the result there». "
@@ -670,10 +670,18 @@ export async function runCase(
      * number of the one sent before, or of the message by which a person stopped it. A place lost for good does not hold the
      * case open: the owner is told that there is nowhere to send, the text stays in the card.
      */
-    const lastWord = async (c: Card): Promise<{ refusal?: string; result?: string; line?: string; said?: Rec["result"] extends infer R ? Partial<NonNullable<R>> : never }> => {
+    const lastWord = async (c: Card, closer: Closer): Promise<{ refusal?: string; result?: string; line?: string; said?: Rec["result"] extends infer R ? Partial<NonNullable<R>> : never }> => {
       const number = f.one("--message"), giving = f.one("--text") !== undefined || f.one("--text-file") !== undefined;
       // A text given and not sent is said aloud: whoever closes would think it has reached the person.
-      if (c.state === "closed" || !c.deliver) return giving ? { line: c.deliver ? "Дело закрыто раньше, текст не отправлен." : "Текст не отправлен: у дела нет адреса ответа." } : {};
+      if (c.state === "closed") return giving ? { line: "Дело закрыто раньше, текст не отправлен." } : {};
+      // An assignment that goes on is ended by a person or by its date. The agent's own turn, a run of the schedule above all,
+      // would pass the run's message off as the result: it says in words that the work is done before its date.
+      const early = f.one("--early")?.trim(), byPerson = typeof closer === "object" && (closer.owner || closer.people.length > 0);
+      const going = Object.values(readLedger(root).recs).find(r => r.case === c.id && !r.status && !r.ended && !r.result && !(r.ends && r.ends <= Date.now()));
+      if (going && !early && !byPerson && !terminal) return { refusal: `Поручение «${going.name || c.title}» ещё идёт: очередное сообщение — не итог, дело не закрывай. `
+        + `Отправь его как обычно и закончи ход; ${going.ends ? "в срок" : "когда поручение закончится,"} платформа сама разбудит тебя за итогом. `
+        + `Цель достигнута раньше — case close ${c.id} --early "<почему раньше>" --text "<что просили, что вышло, почему закончил>".` };
+      if (!c.deliver) return giving ? { line: "Текст не отправлен: у дела нет адреса ответа." } : {};
       // From the server's terminal a case may be closed without a last word.
       if (terminal && number === undefined && !giving) return {};
       const repeats = Object.values(readLedger(root).recs).some(r => r.case === c.id && !r.status && !settled(r) && !r.result);
@@ -841,9 +849,9 @@ export async function runCase(
         const by = terminal ? "из терминала сервера" : closerWords(asked, closer);
         // Not a refusal: the result line is the agent's words. Only a reminder of the mark the case has, as seen here.
         const done = (await receivedHere())(id);
-        const last = await lastWord(asked);
+        const last = await lastWord(asked, closer);
         if (last.refusal) return { exitCode: 1, stderr: last.refusal };
-        const closed = closeCase(root, id, [f.one("--result"), last.result].filter(Boolean).join(". "), by);
+        const closed = closeCase(root, id, [f.one("--result"), last.result, f.one("--early")?.trim() && `раньше срока: ${f.one("--early")!.trim()}`].filter(Boolean).join(". "), by);
         if (last.said) editLedger(root, l => { for (const r of Object.values(l.recs)) if (r.case === id && !settled(r) && !r.result) r.result = { at: Date.now(), ...last.said }; delete l.checks[id]; });
         if (res.outcome) traceOutcome(root, closed, res.outcome, chatCtx);
         const cleaned = await cleanUpCase(bb.sdk, closed, ctx.threadId, async threadId => {

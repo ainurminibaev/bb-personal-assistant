@@ -352,8 +352,11 @@ test("10: the chat is gone — the owner hears the name and the reason, the case
 test("a repeating case: yesterday's report is not its last word", async () => {
   const w = world(), id = open(w); w.add(A, { name: `${id}: сводка` }); setCase(w.root, id, { scheduleAdd: [A] }); await w.tick(w.now); const c = commands(w);
   assert.equal((await c.run("group", "deliver", id, "--text", "вчера")).exitCode, 0);
-  assert.match((await c.run("group", "close", id)).stderr, /за всё время/);
-  const out = await c.run("group", "close", id, "--text", "за всё время"); assert.equal(out.exitCode, 0, out.stderr); assert.equal(c.calls.length, 2);
+  c.who = { conversation: true, people: [77], owner: false }; assert.match((await c.run("group", "close", id)).stderr, /за всё время/); c.who = { conversation: true, people: [], owner: false };
+  // Its own run ends nothing: neither by the text of the run's message nor by its number.
+  c.message = { from: "bot", at: Date.now() + MIN };
+  for (const own of [["--text", "Амур"], ["--message", "900"], []]) { assert.match((await c.run("group", "close", id, ...own)).stderr, /ещё идёт: очередное сообщение — не итог/); assert.equal(readCard(w.root, id).state, "open"); }
+  const out = await c.run("group", "close", id, "--early", "цель достигнута", "--text", "за всё время"); assert.match(readCard(w.root, id).result, /раньше срока: цель достигнута/); assert.equal(out.exitCode, 0, out.stderr); assert.equal(c.calls.length, 2);
   w.drop(A); await w.at(T(4, 12)); assert.deepEqual(w.said, []); assert.match(endedLines(w.root, GROUP, w.now, ZONE)[0], /дело закрыто.*итог: сообщение 900/);
 });
 
