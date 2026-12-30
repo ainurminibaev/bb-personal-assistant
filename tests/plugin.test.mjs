@@ -405,9 +405,9 @@ test("turn rules include case-reply recording across chats and checking recipien
   const rules = p.contributedFor("personal", "owner");
   // Mycelium step 1: the rule that code forbade («во всех местах, включая личку») is replaced by traces and coverage.
   assert.match(rules, /Человек сообщил рабочее .*не в разговоре своего дела, или дела нет, — `trace add --outcome .*отметит дело/);
-  assert.match(rules, /Перед «нет \/ не сделано \/ не поступало», и по расписанию тоже, смотри следы/);
+  assert.match(rules, /Перед «нет \/ не сделано», и по расписанию, смотри следы/);
   // С183: the state of its own questions is known to the agent, so it says «ответа пока нет», not that it cannot see.
-  assert.match(rules, /свои вопросы \(`ask-outcome --status`\).*нигде нет — «ответа пока нет»; не прочиталось — так и скажи/);
+  assert.match(rules, /свои вопросы \(`ask-outcome --status`\).*молчит — «ответа пока нет», сказано «сообщить нечего» — повтори; не прочиталось — так и скажи/);
   assert.doesNotMatch(rules, /в личке не вижу/);
   assert.doesNotMatch(rules, /во всех своих местах, включая личку/);
   assert.match(rules, /Перед отправкой человеку сверь по списку мест, что он есть в этом чате/);
@@ -497,6 +497,18 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   // The answer exists but is not for this chat: the fact and whom it was asked of, never that something is kept back.
   assert.match(step, /«Ответ получен\. Решение уточните у <кому задавали вопрос>» and nothing more/);
   assert.match(step, /somebody without access asks/);
+  // The very answer is not to be told: one phrase for both reasons, nobody to ask is named, the wait goes on.
+  const nothing = step.split("\n").find(l => l.startsWith("- **Nothing to tell**"));
+  assert.match(nothing, /`nothing_to_tell`/);
+  assert.match(nothing, /exactly «По этому вопросу сообщить пока нечего», and the same to «он ответил\?»/);
+  assert.match(nothing, /no reason and no «уточните у …»/);
+  assert.match(nothing, /the case stays open, the person is not asked again/);
+  assert.doesNotMatch(step, /сообщить пока нечего, уточните/);
+  // The conversation that got the answer marks the question instead of keeping silent.
+  assert.match(step, /--answer <question> --kept/);
+  assert.match(step, /--answer <question> --nothing-yet/);
+  assert.match(step, /nowhere\*\* and there is no `ask_person`/);
+  assert.match(skill, /the task of the check does not say «закрой дело»/);
   // The words are lost: one honest repeat to the same person.
   assert.match(step, /Once, to the same person, honestly/);
   // A failure to look is not an answer.
