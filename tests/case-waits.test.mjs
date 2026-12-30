@@ -182,6 +182,10 @@ test("a raised case that came back says so instead of its date", () => {
   record(c, { raised: "21" });
   assert.match(overdueReport([c], later(8), { act: true }).at(-1), /вопрос поднят поручившему 2026-12-23, неделю без решения; ждём от Вера.*; напиши только поручившему, одно короткое сообщение: «спросить ещё, закрыть или передать\?»$/);
   // The switch is off, as it is by default: the same question to the giver; the coordinator's list gives no orders.
-  assert.match(overdueReport([c], later(8), { act: false }).at(-1), /неделю без решения — спроси поручившего один раз: «спросить ещё, закрыть или передать\?»$/);
+  assert.match(overdueReport([c], later(8), { act: false }).at(-1), /неделю без решения — спроси поручившего один раз: «спросить ещё, закрыть или передать\?» — и запиши: case set \S+ --raised <номер сообщения>, тогда строка вернётся через неделю$/);
   assert.doesNotMatch(overdueReport([c], later(8), { act: false, list: true }).join("\n"), /напиши только/);
+  // Asked and recorded: not the next day, again in a week.
+  record(c, { raised: "22", act: false }, later(8));
+  assert.deepEqual(overdueReport([c], later(9), { act: false }), []);
+  assert.match(overdueReport([c], later(16), { act: false }).at(-1), /неделю без решения — спроси поручившего/);
 });
