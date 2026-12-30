@@ -180,5 +180,5 @@ test("what an ended wait left does not block a new one; an overdue wait is not r
 test("a raised case that came back says so instead of its date", () => {
   const c = card({ waiting: { who: "Вера", back: "2027-02-20" } });
   record(c, { raised: "21" });
-  assert.match(overdueReport([c], later(8), { act: true }).at(-1), /вопрос поднят поручившему 2026-12-23, неделю без решения; ждём от Вера/);
+  assert.match(overdueReport([c], later(8), { act: true }).at(-1), /вопрос поднят поручившему 2026-12-23, неделю без решения; ждём от Вера.*; напиши только поручившему, одно короткое сообщение: «спросить ещё, закрыть или передать\?»$/);
 });
