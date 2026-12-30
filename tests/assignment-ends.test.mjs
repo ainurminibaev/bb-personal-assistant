@@ -192,12 +192,12 @@ test("7: more dates than the hour allows: the one that has just come goes first,
   await w.tick(T(2, 12, 32)); assert.deepEqual(new Set(w.said.map(x => x.thread)).size, 9);
 });
 
-test("7: two cases with one date in one conversation: the second check names the first; another date or conversation — it does not", async () => {
-  const w = world(), open = (title, back, thread) => { const c = openCase(w.root, { title, chat: GROUP, byId: "77", writers: [77], thread }, new Date(w.now)); setCase(w.root, c.id, { waitingWho: "Вера", waitingBack: back, writers: [77] }, new Date(w.now)); return c.id; };
-  const D = "2026-12-02T12:00:00+03:00", first = open("Доступ", D, "one"); open("Доступ снова", D, "one"); open("Чужое", D, "two"); open("Позже", "2026-12-02T12:10:00+03:00", "one");
-  await w.at(T(2, 12, 11)); assert.equal(w.said.length, 4);
-  const twin = w.said.filter(x => /К этому же сроку сюда уже пришла проверка/.test(x.text));
-  assert.equal(twin.length, 1); assert.equal(twin[0].thread, "one"); assert.match(twin[0].text, new RegExp(`проверка: ${first}\\. .*второго сообщения о нём не отправляй`));
+test("7: two cases with one date in one conversation: the second check names the first, to be compared; another person, date or conversation — it does not", async () => {
+  const w = world(), open = (title, back, thread, who = "Вера") => { const c = openCase(w.root, { title, chat: GROUP, byId: "77", writers: [77], thread }, new Date(w.now)); setCase(w.root, c.id, { waitingWho: who, waitingBack: back, writers: [77] }, new Date(w.now)); return c.id; };
+  const D = "2026-12-02T12:00:00+03:00", first = open("Доступ", D, "one"); open("Доступ снова", D, "one"); open("Чужое", D, "two"); open("Другой человек", D, "one", "Борис"); open("Позже", "2026-12-02T12:10:00+03:00", "one");
+  await w.at(T(2, 12, 11)); assert.equal(w.said.length, 5);
+  const twin = w.said.filter(x => /К этому же сроку сюда пришла проверка/.test(x.text));
+  assert.equal(twin.length, 1); assert.equal(twin[0].thread, "one"); assert.match(twin[0].text, new RegExp(`проверка ${first}, ждём того же человека\\. Сверь по case show: вопрос тот же — второго сообщения о нём не отправляй.*вопрос другой — делай как обычно; сомневаешься — отвечай по обоим`));
 });
 
 test("7: a live schedule of the case, a raised question, a date before the watch began: no look of its own", async () => {

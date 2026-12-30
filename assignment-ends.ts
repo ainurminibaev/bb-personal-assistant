@@ -5,7 +5,7 @@ import { z } from "zod";
 import { chatContextOf } from "./case-command";
 import { timed } from "./case-cleanup";
 import { atomicWrite, cardOfRow, casesDir, formatDeliveryTarget, openCase, openHolder, readIndex, setCase, withLock, UNSIGNED, type Card, type DeliveryTarget } from "./cases";
-import { backTime, local, raised, usable } from "./case-waits";
+import { backTime, local, raised, samePerson, usable } from "./case-waits";
 import { away, bbRuns, clean, fateOf, masked, type Fate, type Recipient } from "./own-runs";
 
 /**
@@ -247,7 +247,7 @@ export function checkText(card: Card, c: Check, now: number, zone: string, daily
     `Посмотри \`case show ${card.id}\`, историю и источник: пришёл ли ответ. Это твоя проверка, согласия людей на неё не нужно, и сама она в чат ничего не пишет.`,
     "Ответ есть — сделай следующий шаг и отдай итог тому, кто поручил. Ответа нет — напомни или подними вопрос по навыку task-tracking и запиши новую дату; срок, обещанный человеку, без его согласия не двигай. "
       + "Обычный ответ этого хода людям не уходит: нужное отправь командой, а сам ход закончи ровно NO_REPLY.",
-    ...(twins.length ? [`К этому же сроку сюда уже пришла проверка: ${twins.join(", ")}. Вопрос тот же — второго сообщения о нём не отправляй, запиши шаг и в этом деле.`] : []), ...tools, ...loose,
+    ...(twins.length ? [`К этому же сроку сюда пришла проверка ${twins.join(", ")}, ждём того же человека. Сверь по case show: вопрос тот же — второго сообщения о нём не отправляй, запиши шаг и в этом деле; вопрос другой — делай как обычно; сомневаешься — отвечай по обоим.`] : []), ...tools, ...loose,
   ].join("\n");
 }
 
@@ -412,7 +412,7 @@ async function pass(d: Deps, root: string, now: number): Promise<number> {
     try {
       const place = /^tg:(-?\d+):(\d+)$/.exec(card.chat);
       const to = c.told.length >= TIMES ? undefined : card.thread && await d.alive(card.thread) || (place ? await d.leader(Number(place[1]) > 0 && !Number(place[2]) ? { person: place[1] } : { chat: place[1], topic: place[2] }) : undefined);
-      const twins = c.why !== "wait" ? [] : Object.entries(readLedger(root, now).checks).filter(([i, x]) => i !== id && x.why === "wait" && x.back === c.back && x.sent?.thread === to?.thread && x.sent!.at > now - HOUR).map(([i]) => i);
+      const twins = c.why !== "wait" ? [] : Object.entries(readLedger(root, now).checks).filter(([i, x]) => i !== id && x.why === "wait" && x.back === c.back && x.sent?.thread === to?.thread && x.sent!.at > now - HOUR && samePerson(cardOfRow(root, { id: i })?.waiting?.who, card.waiting?.who)).map(([i]) => i);
       if (to) await deliver(to, checkText(card, c, now, zone, daily, twins), (l, at) => { const x = l.checks[id]; if (x) { x.told.push(at); x.sent = { at, thread: to.thread }; delete x.after; } });
       else {
         await d.toOwner(`По делу «${clean(card.title, 120)}» ${c.why === "wait" ? "подошла дата проверки" : "не ушёл итог"}, а продолжить его не вышло${c.told.length ? ` (пробовал ${c.told.length} раза)` : ": разговора, где его дали, больше нет"}. Скажи, что с ним делать.`);

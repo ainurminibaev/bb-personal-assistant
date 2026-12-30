@@ -21,7 +21,7 @@ export const raised = (c: Card) => c.waiting && c.raised && !c.raised.done ? c.r
 const message = (s: string) => /^#?\d+$|^https?:\/\/\S+$/.test(s.trim());
 const number = (s: string | undefined) => (s ?? "").trim().replace(/^#/, "");
 /** «Вера» and «Вера Т.» are one person, «Вера М.» and «Вера Т.» are two. */
-function samePerson(a: string | undefined, b: string | undefined): boolean {
+export function samePerson(a: string | undefined, b: string | undefined): boolean {
   const words = (s: string | undefined) => (s ?? "").toLowerCase().replace(/ё/g, "е").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const [x, y] = [words(a), words(b)].sort((p, q) => p.length - q.length);
   return x.length > 0 && x.every(w => y.includes(w));
