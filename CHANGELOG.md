@@ -16,6 +16,8 @@ run `setup.py tools install --only secrets-store`.
   A turn with no person's request in it, such as a check on a schedule, does not close a case that still waits for an answer.
   Known limit: in a chat where the agent answers only when mentioned, a late answer written as a plain message, neither a mention nor a reply to
   the agent, may be noticed only within a week.
+  Known limit: when a person asked not to pass their answer on for now, the agent, asked directly about the case, may say that the answer is still
+  awaited. It gives away neither the answer nor that it came.
 - `case result` too is taken only in a turn begun after the platform asked for the result.
 - With `assignmentEnds` off, closing a case does not wait for a question nobody asks.
 - When many dates come at once, a date that has just come goes before those that have waited; the cap of wake-ups an hour stays.
