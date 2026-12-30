@@ -508,6 +508,9 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   assert.match(step, /--answer <question> --kept/);
   assert.match(step, /--answer <question> --nothing-yet/);
   assert.match(step, /nowhere\*\* and there is no `ask_person`/);
+  // Nothing else may tell what the mark keeps back: no trace, no line in the case, and the state outweighs what stands there.
+  assert.match(nothing, /outweighs `received`, the case's journal and the traces/);
+  assert.match(step, /the mark on the question is the only record: no trace, neither `--outcome` nor `--what`, and nothing in the case/);
   assert.match(skill, /the task of the check does not say «закрой дело»/);
   // The words are lost: one honest repeat to the same person.
   assert.match(step, /Once, to the same person, honestly/);
