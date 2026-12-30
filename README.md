@@ -1,6 +1,8 @@
-# Personal Agent for BB — a self-hosted AI assistant for Telegram
+# Vallis — self-hosted AI assistants and digital employees for Telegram
 
 English · [Русский](README.ru.md)
+
+Vallis is a platform on top of [BB](https://getbb.app): it gives you a personal assistant in Telegram, and your team digital employees with their own role, rules and access.
 
 Ask your assistant for a research brief on your phone. It can delegate the work to a Claude Code or Codex thread in the relevant BB project and send the finished PDF back to the same Telegram chat. Open that conversation in BB to inspect the work or continue it at your desk.
 
@@ -14,9 +16,9 @@ This is an early release for owners of a self-hosted BB instance. Start with a p
 
 ## Install on your BB host
 
-These instructions apply to the 0.2 release line. For the older ZIP, use the [v0.1.9 instructions](https://github.com/ainurminibaev/bb-personal-assistant/blob/v0.1.9/README.md).
+These instructions apply to version 0.2 and later. For the older ZIP, use the [v0.1.9 instructions](https://github.com/ainurminibaev/bb-personal-assistant/blob/v0.1.9/README.md).
 
-1. Start BB 0.49 or later with Git, Python 3 and a configured Claude Code or Codex provider. Get the installer from this assistant's [GitHub Releases](https://github.com/ainurminibaev/bb-personal-assistant/releases) and open the extracted directory on the BB host.
+1. Start BB 0.49 or later with Git, Python 3 and a configured Claude Code or Codex provider. Take the installer from the latest version on [GitHub Releases](https://github.com/ainurminibaev/bb-personal-assistant/releases): download its source archive and open the extracted directory on the BB host.
 2. Run `bb machine list` to find the host ID. Choose a separate working directory for your registry, project files and personal instructions. Keep that directory between releases.
 
    ```sh
