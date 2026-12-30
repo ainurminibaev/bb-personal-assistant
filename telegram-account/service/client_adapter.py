@@ -41,6 +41,15 @@ class TgAttachment:
 
 
 @dataclass(frozen=True)
+class TgReaction:
+    """One person's reaction under a message, as Telegram names it in `recent_reactions`."""
+    by_id: int
+    sign: str
+    date_iso: str
+    own: bool = False   # put by the connected account itself
+
+
+@dataclass(frozen=True)
 class TgMessage:
     id: int
     chat_id: int
@@ -54,6 +63,7 @@ class TgMessage:
     buttons: list[str] = field(default_factory=list)
     reply_to_id: int | None = None
     reactions: list[str] = field(default_factory=list)
+    reacted: list[TgReaction] = field(default_factory=list)   # who put them; Telegram may name only the latest ones
     grouped_id: int | None = None
     quote_text: str | None = None       # the part of the original message the sender selected to reply to
     quote_other_chat: bool = False      # that original message is in another chat
@@ -203,6 +213,7 @@ class TelegramClientProtocol(Protocol):
     async def mark_reactions_read(self, chat_id: int, *, topic_id: int | None = None, kinds: list[str] | None = None) -> bool: ...
     async def delete_messages(self, chat_id: int, message_ids: list[int]) -> int: ...
     def on_new_message(self, callback: Callable[[TgMessage], None]) -> None: ...
+    def on_reactions(self, callback: Callable[[int, int, list[str], list[TgReaction]], None]) -> None: ...
 
 
 ClientFactory = Callable[[str], TelegramClientProtocol]
@@ -323,6 +334,15 @@ class TelethonAdapter:
             callback(_to_tg_message(msg, int(event.chat_id), None, _topic_of(msg)))
 
         self._client.add_event_handler(handler, events.NewMessage())
+
+    def on_reactions(self, callback: Callable[[int, int, list[str], list[TgReaction]], None]) -> None:
+        """Reactions under a message changed: (chat, message, signs with counts, who put them), over the same connection."""
+        from telethon import events, types, utils  # type: ignore[import-not-found]
+
+        async def handler(update: Any) -> None:
+            callback(int(utils.get_peer_id(update.peer)), int(update.msg_id), _reactions_of(update), _reacted_of(update))
+
+        self._client.add_event_handler(handler, events.Raw(types.UpdateMessageReactions))
 
     async def connect(self) -> None:
         await self._client.connect()
@@ -683,6 +703,7 @@ def _to_tg_message(msg: Any, chat_id: int, entity: Any, topic_id: int | None) ->
         buttons=_buttons_of(msg),
         reply_to_id=_reply_of(msg, topic_id),
         reactions=_reactions_of(msg),
+        reacted=_reacted_of(msg),
         grouped_id=int(msg.grouped_id) if getattr(msg, "grouped_id", None) else None,
         quote_text=_quote_of(msg),
         quote_other_chat=_replies_elsewhere(msg, chat_id),
@@ -697,6 +718,19 @@ def _reactions_of(msg: Any) -> list[str]:
         emoji = getattr(getattr(r, "reaction", None), "emoticon", None) or "?"
         count = int(getattr(r, "count", 1) or 1)
         out.append(emoji if count == 1 else f"{emoji}×{count}")
+    return out
+
+
+def _reacted_of(msg: Any) -> list[TgReaction]:
+    """Who reacted, with what and when. Read from what came with the message: no request of its own."""
+    out = []
+    for r in getattr(getattr(msg, "reactions", None), "recent_reactions", None) or []:
+        by = getattr(getattr(r, "peer_id", None), "user_id", None)
+        if by is None:
+            continue   # a channel or an anonymous administrator: nobody to name
+        date = getattr(r, "date", None)
+        out.append(TgReaction(by_id=int(by), sign=getattr(getattr(r, "reaction", None), "emoticon", None) or "?",
+                              date_iso=date.isoformat() if date else "", own=bool(getattr(r, "my", False))))
     return out
 
 

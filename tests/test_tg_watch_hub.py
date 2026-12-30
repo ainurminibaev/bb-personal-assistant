@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from fake_tg_client import FakeTelegramBackend  # noqa: E402
 from service.audit import AuditLogger  # noqa: E402
-from service.client_adapter import FloodGuard, FloodWait, TgDialog, TgMessage, TgUser  # noqa: E402
+from service.client_adapter import FloodGuard, FloodWait, TgDialog, TgMessage, TgReaction, TgUser  # noqa: E402
 from service.crypto_store import EncryptedConnectionStore, generate_key_file  # noqa: E402
 from service.models import ChatPermissions, ConnectionRecord  # noqa: E402
 from service.operations_read import ReadOperations  # noqa: E402
@@ -108,6 +108,38 @@ class WatchHubTests(unittest.TestCase):
                                                        "params": {"mode": "personal", "chat_id": CHAT_A}}))
         self.assertTrue(hist["ok"], hist)
         self.assertEqual(self.backend.connects, 1)
+
+    def reactions(self, after: int = 10) -> list[tuple[int, str, str]]:
+        return [(r["message_id"], r["by"], r["sign"]) for r in self.poll((CHAT_A, after))["result"]["chats"][0]["reactions"]]
+
+    def test_a_reaction_of_the_other_side_comes_by_the_event_and_costs_no_request(self) -> None:
+        self.assertEqual(self.reactions(), [])
+        before = list(self.backend.requests)
+        at = "2026-12-19T10:02:00+00:00"
+        self.backend.react("sess_owner", CHAT_A, 10, [TgReaction(PERSON, "👍", at)])
+        self.assertEqual(self.reactions(), [(10, "Пётр", "👍")], "named by the chat, the answer carries no message")
+        self.backend.react("sess_owner", CHAT_A, 10, [TgReaction(PERSON, "🔥", at)])
+        self.assertEqual(self.reactions(), [(10, "Пётр", "🔥")])
+        self.backend.react("sess_owner", CHAT_A, 10, [])
+        self.assertEqual(self.reactions(), [])
+        self.assertEqual(self.backend.requests, before, "Telegram was not asked once")
+
+    def test_own_reactions_and_those_on_other_peoples_messages_are_not_handed_over(self) -> None:
+        self.poll((CHAT_A, 10))
+        self.say(11)
+        at = "2026-12-19T10:02:00+00:00"
+        self.backend.react("sess_owner", CHAT_A, 10, [TgReaction(OWNER, "👍", at, own=True)])
+        self.backend.react("sess_owner", CHAT_A, 11, [TgReaction(OTHER, "👍", at)])
+        self.assertEqual(self.reactions(), [])
+
+    def test_a_lost_reaction_event_is_found_by_the_usual_reconcile(self) -> None:
+        self.poll((CHAT_A, 10))
+        self.backend.react("sess_owner", CHAT_A, 10, [TgReaction(PERSON, "👍", "2026-12-19T10:02:00+00:00")], event=False)
+        self.clock.now += 200
+        self.assertEqual(self.reactions(), [])
+        self.clock.now += 100
+        self.assertEqual(self.reactions(), [(10, "Пётр", "👍")])
+        self.assertEqual(self.backend.requests.count(f"iter_messages:{CHAT_A}"), 2)
 
     def test_the_connection_is_given_back_when_nobody_polls(self) -> None:
         self.assertTrue(self.poll((CHAT_A, 0))["ok"])

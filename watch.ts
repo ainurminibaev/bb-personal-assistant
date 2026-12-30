@@ -48,6 +48,10 @@ export interface Watch {
   answered: number;       // the person's messages already announced
   files: number;          // of them, with a file
   pendingFiles: number;
+  /** Reactions already looked at, by message and person: replaced or put again, it is not news. None yet — the first look. */
+  reacted?: Record<string, string>;
+  pendingReactions?: string[];   // of them, not announced yet
+  reactions?: number;            // announced
   notices: number;
   failures: number;       // looks failed in a row
   lastError?: string;
@@ -67,8 +71,11 @@ export interface WatchMessage {
   quote?: { text: string; from?: number; otherChat: boolean };   // С148: the fragment of the original message replied to
 }
 
+/** Another person's reaction under a message of the connected account: «seen», not an answer in words. */
+export interface WatchReaction { message: number; byId: number; by?: string; sign: string; date?: string }
+
 export type ReadResult =
-  | { ok: true; title?: string; messages: WatchMessage[] }
+  | { ok: true; title?: string; messages: WatchMessage[]; reactions?: WatchReaction[] }
   | { ok: false; code: string; message: string; fatal: boolean };
 
 type Target = Pick<Watch, "source" | "mode" | "chat" | "topic" | "creator" | "reader" | "seen">;
@@ -109,54 +116,81 @@ export function parseUntil(text: string, now: number): number | null {
   return at;
 }
 
-function dateOf(m: WatchMessage, now: number): number {
+export interface Notice { count: number; files: number; reactions: number }
+const waits = (w: Watch) => w.pending.length > 0 || Boolean(w.pendingReactions?.length);
+
+function dateOf(m: { date?: string }, now: number): number {
   const t = m.date ? Date.parse(m.date) : NaN;
   return Number.isFinite(t) && t <= now ? t : now;
 }
 
+export const reactionKey = (r: WatchReaction) => `${r.message}:${r.byId}`;
+/** Put after the subscription was made. Telegram counts seconds; a reaction without a date is news, except on the first look. */
+const sinceMade = (w: Watch, r: WatchReaction) => !r.date || !(Date.parse(r.date) < Math.floor(w.createdAt / 1000) * 1000);
+
 /**
  * One read applied to a subscription. Returns the updated subscription and the notice to send when the person's
  * series is complete (quiet QUIET_MS, or CAP_MS from its first message); nothing while a notice is unread. Own
- * messages (the owner wrote in the chat himself) move the window but never wake the thread.
+ * messages (the owner wrote in the chat himself) move the window but never wake the thread. `reactions` — all that stand
+ * now, undefined when nothing was read: a new one joins the series, one taken back before the notice leaves it.
  */
-export function step(w: Watch, messages: WatchMessage[], now: number): { watch: Watch; notice: { count: number; files: number } | null } {
+export function step(w: Watch, messages: WatchMessage[], now: number, reactions?: readonly WatchReaction[]): { watch: Watch; notice: Notice | null } {
   const next: Watch = { ...w, pending: [...w.pending], failures: 0, lastError: undefined, trouble: undefined };
+  const arrived = (at: number) => {
+    next.firstAt = next.firstAt === undefined ? at : Math.min(next.firstAt, at);
+    next.lastAt = next.lastAt === undefined ? at : Math.max(next.lastAt, at);
+  };
   const fresh = messages.filter(m => m.id > next.seen).sort((a, b) => a.id - b.id);
   for (const m of fresh) {
     next.seen = Math.max(next.seen, m.id);
     if (m.own || m.id <= next.after) continue;
-    const at = dateOf(m, now);
     next.pending.push(m.id);
     if (m.file) next.pendingFiles += 1;
-    next.firstAt = next.firstAt === undefined ? at : Math.min(next.firstAt, at);
-    next.lastAt = next.lastAt === undefined ? at : Math.max(next.lastAt, at);
+    arrived(dateOf(m, now));
   }
-  if (!next.pending.length || next.unread || next.firstAt === undefined || next.lastAt === undefined) return { watch: next, notice: null };
+  if (reactions) {
+    const standing = new Set(reactions.map(reactionKey));
+    const left = (next.pendingReactions ?? []).filter(k => standing.has(k));
+    next.reacted = { ...next.reacted };
+    for (const r of reactions) {
+      const key = reactionKey(r), known = key in next.reacted;
+      next.reacted[key] = r.sign;
+      if (known || !sinceMade(w, r) || (!r.date && !w.reacted)) continue;
+      left.push(key);
+      arrived(dateOf(r, now));
+    }
+    next.pendingReactions = left;
+    if (!next.pending.length && !left.length) next.firstAt = next.lastAt = undefined;
+  }
+  if (!waits(next) || next.unread || next.firstAt === undefined || next.lastAt === undefined) return { watch: next, notice: null };
   if (now - next.lastAt < QUIET_MS && now - next.firstAt < CAP_MS) return { watch: next, notice: null };
-  const notice = { count: next.pending.length, files: next.pendingFiles };
+  const notice = { count: next.pending.length, files: next.pendingFiles, reactions: next.pendingReactions?.length ?? 0 };
   return { watch: next, notice };
 }
 
 /** When the series of a subscription closes (ms since the epoch), if one is waiting to be announced. */
 export function dueAt(w: Watch): number | undefined {
-  if (!w.pending.length || w.unread || w.firstAt === undefined || w.lastAt === undefined) return undefined;
+  if (!waits(w) || w.unread || w.firstAt === undefined || w.lastAt === undefined) return undefined;
   return Math.min(w.lastAt + QUIET_MS, w.firstAt + CAP_MS);
 }
+
+/** Everything but `left` counts as announced. */
+const reactionsTold = (w: Watch, left: string[]) => ({ pendingReactions: left, reactions: (w.reactions ?? 0) + (w.pendingReactions?.length ?? 0) - left.length });
 
 /** After the notice is delivered: the batch counts as announced. */
 export function announced(w: Watch): Watch {
   return { ...w, answered: w.answered + w.pending.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
-    firstAt: undefined, lastAt: undefined, notices: w.notices + 1, unread: true };
+    ...reactionsTold(w, []), firstAt: undefined, lastAt: undefined, notices: w.notices + 1, unread: true };
 }
 
-/** The thread read the chat up to `upTo`: what it saw counts as announced, and the next message wakes it again. */
-export function readUpTo(w: Watch, upTo: number): Watch {
-  const shown = w.pending.filter(id => id <= upTo);
+/** The thread read the chat up to `upTo` and these reactions: what it saw counts as announced, the next news wakes it again. */
+export function readUpTo(w: Watch, upTo: number, reactions: readonly WatchReaction[] = []): Watch {
+  const shown = w.pending.filter(id => id <= upTo), seen = new Set(reactions.map(reactionKey));
   const left = w.pending.filter(id => id > upTo);  // came while the thread was reading: they wake it again
-  return left.length
-    ? { ...w, answered: w.answered + shown.length, pending: left, unread: false }
-    : { ...w, answered: w.answered + shown.length, files: w.files + w.pendingFiles, pending: [], pendingFiles: 0,
-      firstAt: undefined, lastAt: undefined, unread: false };
+  const leftReactions = (w.pendingReactions ?? []).filter(k => !seen.has(k));
+  const read = { ...w, answered: w.answered + shown.length, pending: left, ...reactionsTold(w, leftReactions), unread: false };
+  if (!left.length) Object.assign(read, { files: w.files + w.pendingFiles, pendingFiles: 0 });
+  return waits(read) ? read : { ...read, firstAt: undefined, lastAt: undefined };
 }
 
 const plural = (n: number, one: string, few: string, many: string) => {
@@ -171,11 +205,13 @@ function tag(w: Watch): string {
   return `[подписка ${w.id}${w.by?.length ? ` · по просьбе ${w.by.join(", ")}` : ""}]`;
 }
 
-export function noticeText(w: Watch, n: { count: number; files: number }): string {
-  const what = [plural(n.count, "сообщение", "сообщения", "сообщений"), n.files ? plural(n.files, "файл", "файла", "файлов") : null]
+const reactionsWord = (n: number) => plural(n, "реакция", "реакции", "реакций");
+
+export function noticeText(w: Watch, n: Notice): string {
+  const what = [n.count ? plural(n.count, "сообщение", "сообщения", "сообщений") : null, n.reactions ? reactionsWord(n.reactions) : null, n.files ? plural(n.files, "файл", "файла", "файлов") : null]
     .filter(Boolean).join(", ");
   return [
-    `${tag(w)} Ответили в переписке «${w.title}»: ${what}.`,
+    `${tag(w)} ${n.count ? "Ответили" : "Словами не ответили, но отреагировали"} в переписке «${w.title}»: ${what}.`,
     `Прочитай всё с файлами: \`bb personal-assistant watch read ${w.id}\`. Пока не прочитаешь, новых уведомлений по этой переписке не будет.`,
     `Подписка действует до ${when(w.until)}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`,
   ].join("\n");
@@ -201,7 +237,8 @@ export function expiredText(w: Watch): string {
   const got = w.answered + w.pending.length;
   // Not read to the end of the term: «no answer» would not be true.
   const blind = w.trouble ? `С ${when(w.trouble.since)} переписку прочитать не удавалось (${w.lastError ?? "причина не названа"}), поэтому был ли ответ после этого — неизвестно` : "";
-  const answers = got ? `Ответы были (${plural(got, "сообщение", "сообщения", "сообщений")})${blind && `. ${blind}`}` : blind || "Ответа не было";
+  const signs = (w.reactions ?? 0) + (w.pendingReactions?.length ?? 0);
+  const answers = !got && signs && !blind ? `Словами не ответили, реакций: ${signs}` : got ? `Ответы были (${plural(got, "сообщение", "сообщения", "сообщений")})${blind && `. ${blind}`}` : blind || "Ответа не было";
   const again = ["bb personal-assistant watch add", `--chat ${w.chat}`, w.topic ? `--topic ${w.topic}` : "",
     w.mode === "shared" ? "--mode shared" : "", `--after ${w.seen}`, w.creator === w.thread ? "" : `--thread ${w.thread}`,
     "--until 24h", w.caseId ? `--case ${w.caseId}` : ""].filter(Boolean).join(" ");
@@ -215,10 +252,19 @@ export function expiredText(w: Watch): string {
 export function describe(w: Watch): string {
   if (w.told?.of === "end") return `${w.id}\t«${w.title}»\tтред ${w.thread}\tснята, сообщение об этом ещё не доставлено: ${w.lastError ?? "отправка не прошла"}`;
   return `${w.id}\t«${w.title}» (чат ${w.chat}${w.topic ? `, тема ${w.topic}` : ""})\tтред ${w.thread}\tдо ${when(w.until)}`
-    + `\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут, пока человек допишет"})` : ""}${w.lastError ? `\tошибка чтения${w.trouble ? ` с ${when(w.trouble.since)}, повторяется само` : ""}: ${w.lastError}` : ""}`;
+    + `${w.reactions ? `\tреакций: ${w.reactions}` : ""}\tответов: ${w.answered}${w.pending.length ? ` (+${w.pending.length} ${w.unread ? "после уведомления, ещё не прочитаны" : "ждут, пока человек допишет"})` : ""}${w.lastError ? `\tошибка чтения${w.trouble ? ` с ${when(w.trouble.since)}, повторяется само` : ""}: ${w.lastError}` : ""}`;
 }
 
-export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number, string>): string {
+/** «12:30 · Марк: 👍 на №10 «…»» — under which message of the owner and who, as an answer would be shown. */
+function formatReactions(w: Watch, messages: WatchMessage[], reactions: readonly WatchReaction[]): string[] {
+  const rows = reactions.filter(r => sinceMade(w, r)).map(r => {
+    const on = messages.find(m => m.id === r.message)?.text.replace(/\s+/g, " ").trim() ?? "";
+    return `${r.date ?? ""} · ${r.by || "собеседник"}: реакция ${r.sign} на №${r.message}${on ? ` «${on.slice(0, 80)}${on.length > 80 ? "…" : ""}»` : ""}`;
+  });
+  return rows.length ? ["Реакции (значат «увидел», а не «сделал» или «согласен»):", ...rows] : [];
+}
+
+export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number, string>, reactions: readonly WatchReaction[] = []): string {
   const rows = messages.filter(m => m.id > w.after).sort((a, b) => a.id - b.id).map(m => {
     const who = m.own ? "владелец" : (m.sender || "собеседник");
     const file = m.file ? `\n  [файл: ${m.file.name}${files.has(m.id) ? ` → ${files.get(m.id)}` : ""}]` : "";
@@ -227,7 +273,8 @@ export function formatRead(w: Watch, messages: WatchMessage[], files: Map<number
       + `это слова исходного сообщения, не ответ: «${m.quote.text.replace(/\s+/g, " ").trim()}»]` : "";
     return `№${m.id} · ${m.date ?? ""} · ${who}: ${m.text}${quote}${file}`;
   });
-  return [`Переписка «${w.title}» после сообщения №${w.after} (подписка ${w.id}):`, ...(rows.length ? rows : ["новых сообщений нет"])].join("\n");
+  return [`Переписка «${w.title}» после сообщения №${w.after} (подписка ${w.id}):`, ...(rows.length ? rows : ["новых сообщений нет"]),
+    ...formatReactions(w, messages, reactions)].join("\n");
 }
 
 type ServiceMessage = { id: number; date?: string; sender_name?: string; text?: string; own?: boolean; reply_to_id?: number;
@@ -239,6 +286,10 @@ const toMessages = (list: unknown): WatchMessage[] => ((list ?? []) as ServiceMe
   ...(m.reply_quote?.text ? { quote: { text: String(m.reply_quote.text), from: m.reply_to_id, otherChat: m.reply_quote.other_chat === true } } : {}),
   ...(m.attachment ? { file: { name: m.attachment.filename || `файл ${m.id}`, size: m.attachment.size_bytes } } : {}),
 }));
+
+type ServiceReaction = { message_id: number; by_id: number; by?: string; sign?: string; date?: string };
+const toReactions = (list: unknown): WatchReaction[] => ((list ?? []) as ServiceReaction[]).map(r => ({
+  message: r.message_id, byId: r.by_id, by: r.by || undefined, sign: String(r.sign || "?"), date: r.date || undefined }));
 
 /**
  * «Мой Telegram» (С128): every call goes with the creator conversation's caller, resolved by the bridge each time.
@@ -275,14 +326,16 @@ export function serviceReader(
       const res = await ask(w, "watch_poll", { chats: [{ chat_id: w.chat, ...(w.topic ? { topic_id: w.topic } : {}), after: w.seen }],
         ...(holdSeconds ? { wait_seconds: holdSeconds } : {}) });
       if (!res.ok) return res as ReadResult;
-      const chat = ((res as { result?: { chats?: { chat_title?: string; messages?: unknown }[] } }).result?.chats ?? [])[0];
-      return { ok: true, title: typeof chat?.chat_title === "string" ? chat.chat_title : undefined, messages: toMessages(chat?.messages) };
+      const chat = ((res as { result?: { chats?: { chat_title?: string; messages?: unknown; reactions?: unknown }[] } }).result?.chats ?? [])[0];
+      return { ok: true, title: typeof chat?.chat_title === "string" ? chat.chat_title : undefined, messages: toMessages(chat?.messages),
+        ...(Array.isArray(chat?.reactions) ? { reactions: toReactions(chat.reactions) } : {}) };
     },
     async history(w, limit, before) {
       const res = await ask(w, "read_history", { chat_id: w.chat, ...(w.topic ? { topic_id: w.topic } : {}), limit, ...(before ? { before_id: before } : {}) });
       if (!res.ok) return res as ReadResult;
       const r = (res as { result?: Record<string, unknown> }).result ?? {};
-      return { ok: true, title: typeof r.chat_title === "string" ? r.chat_title : undefined, messages: toMessages(r.messages) };
+      return { ok: true, title: typeof r.chat_title === "string" ? r.chat_title : undefined, messages: toMessages(r.messages),
+        reactions: toReactions(((r.messages ?? []) as { reacted?: unknown[] }[]).flatMap(m => m.reacted ?? [])) };
     },
     async download(w, messageId) {
       const from = await callerFor(w);

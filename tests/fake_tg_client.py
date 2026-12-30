@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from service.client_adapter import (
     TgDialog,
     TgMessage,
     TgQrLoginHandle,
+    TgReaction,
     TgTopic,
     TgUser,
 )
@@ -40,6 +42,7 @@ class FakeTelegramBackend:
         self.requests: list[str] = []                            # every call that would reach Telegram
         self.flood_next: int | None = None                       # the next request gets FLOOD_WAIT of this many s
         self.listeners: list[tuple[str, Any]] = []               # (session, callback) of on_new_message
+        self.reaction_listeners: list[tuple[str, Any]] = []      # (session, callback) of on_reactions
         self.people: dict[int, list[tuple[int, bool]]] = {}      # group chat_id -> members (id, is_bot)
 
     def push(self, session_string: str, msg: TgMessage) -> None:
@@ -48,6 +51,15 @@ class FakeTelegramBackend:
         for session, callback in self.listeners:
             if session == session_string:
                 callback(msg)
+
+    def react(self, session_string: str, chat_id: int, message_id: int, who: list[TgReaction], event: bool = True) -> None:
+        """The reactions under a message are now these; event=False — Telegram's push was lost."""
+        rows = self.messages[chat_id]
+        i = next(i for i, m in enumerate(rows) if m.id == message_id)
+        rows[i] = replace(rows[i], reactions=[r.sign for r in who], reacted=list(who))
+        for session, callback in self.reaction_listeners if event else []:
+            if session == session_string:
+                callback(chat_id, message_id, [r.sign for r in who], list(who))
 
     def request(self, name: str) -> None:
         if self.flood_next is not None:
@@ -96,6 +108,9 @@ class FakeTelegramClient:
 
     def on_new_message(self, callback: Any) -> None:
         self.backend.listeners.append((self.session_string, callback))
+
+    def on_reactions(self, callback: Any) -> None:
+        self.backend.reaction_listeners.append((self.session_string, callback))
 
     async def chat_people(self, chat_id: int, limit: int = 20) -> tuple[int, list[tuple[int, bool]]]:
         self.backend.request(f"chat_people:{chat_id}")

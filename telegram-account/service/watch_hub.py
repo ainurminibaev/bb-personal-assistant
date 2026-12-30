@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from .audit import AuditLogger
-from .client_adapter import FloodWait, SessionRevokedError, TgMessage
+from .client_adapter import FloodWait, SessionRevokedError, TgMessage, TgReaction
 from .models import ConnectionRecord, IntegrationMode, ServiceError, TrustedCaller
-from .operations_read import ReadOperations, _serialize_message
+from .operations_read import ReadOperations, _serialize_message, names_in, reactions_on
 from .shared_clients import SharedClients
 
 MAX_CHATS = 50
@@ -136,6 +136,8 @@ class WatchHub:
                 "chat_title": chat.title if chat else "",
                 "messages": [_serialize_message(chat.messages[i], account.own_id) for i in sorted(chat.messages) if i > after]
                 if chat else [],
+                "reactions": [r for i in sorted(chat.messages) for r in reactions_on(chat.messages[i], account.own_id, names_in(
+                    chat.messages.values(), chat_id, chat.title))] if chat else [],
             })
         return out
 
@@ -187,6 +189,7 @@ class WatchHub:
         if id(shared) not in self._listening:  # the account's shared client outlives a closed watch: one handler
             self._listening.add(id(shared))
             shared.on_new_message(lambda m, cid=rec.connection_id: self._on_message(cid, m))
+            shared.on_reactions(lambda chat, mid, signs, who, cid=rec.connection_id: self._on_reactions(cid, chat, mid, signs, who))
         self._accounts[rec.connection_id] = account
         self.audit.record(actor_user_id=uid, mode=mode, connection_id=rec.connection_id, action="watch_connect", outcome="ok")
         return account
@@ -208,9 +211,23 @@ class WatchHub:
         for (chat_id, topic_id), chat in account.chats.items():
             if chat_id == m.chat_id and (topic_id is None or topic_id == m.topic_id):
                 chat.add(m, self.buffer_limit)
-                for cid, keys, fut in self._waiters:
-                    if cid == connection_id and (chat_id, topic_id) in keys and not fut.done():
-                        fut.set_result(None)
+                self._wake(connection_id, (chat_id, topic_id))
+
+    def _on_reactions(self, connection_id: str, chat_id: int, message_id: int, signs: list[str], who: list[TgReaction]) -> None:
+        """The event names no topic: the chat (topic) that holds the message is its own. A message nobody holds is left alone."""
+        account = self._accounts.get(connection_id)
+        if account is None:
+            return
+        for key, chat in account.chats.items():
+            if key[0] == chat_id and (m := chat.messages.get(message_id)) is not None:
+                chat.messages[message_id] = replace(m, reactions=signs, reacted=who)
+                if m.sender_id == account.own_id and any(not r.own for r in who):
+                    self._wake(connection_id, key)
+
+    def _wake(self, connection_id: str, key: tuple[int, int | None]) -> None:
+        for cid, keys, fut in self._waiters:
+            if cid == connection_id and key in keys and not fut.done():
+                fut.set_result(None)
 
     async def _fetch(self, account: _Account, chat: _Chat, uid: int, mode: str, now: float) -> int:
         """Read the last messages of one chat from Telegram; returns the FLOOD_WAIT seconds left (0 — none)."""

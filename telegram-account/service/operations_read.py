@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from .audit import AuditLogger
 from .client_adapter import ClientFactory, SessionRevokedError, TgMessage
@@ -25,7 +25,23 @@ def _safe_filename(name: str, fallback: str) -> str:
     return (cleaned or fallback)[:120]
 
 
-def _serialize_message(m: TgMessage, own_id: int | None = None) -> dict[str, Any]:
+def names_in(messages: Iterable[TgMessage], chat_id: int, chat_title: str = "") -> dict[int, str]:
+    """Names of the people seen in these messages; the other side of a private chat is the chat itself. Telegram is not asked."""
+    names = {m.sender_id: m.sender_name for m in messages if m.sender_id is not None and m.sender_name}
+    if chat_id > 0 and chat_title:
+        names.setdefault(chat_id, chat_title)
+    return names
+
+
+def reactions_on(m: TgMessage, own_id: int, names: dict[int, str]) -> list[dict[str, Any]]:
+    """Reactions of other people under a message of the connected account: what a subscription (С29) takes for «seen»."""
+    if m.sender_id != own_id:
+        return []
+    return [{"message_id": m.id, "by_id": r.by_id, "by": names.get(r.by_id) or names.get(m.chat_id, ""), "sign": r.sign, "date": r.date_iso}
+            for r in m.reacted if not r.own and r.by_id != own_id]
+
+
+def _serialize_message(m: TgMessage, own_id: int | None = None, names: dict[int, str] | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": m.id,
         "chat_id": m.chat_id,
@@ -51,6 +67,8 @@ def _serialize_message(m: TgMessage, own_id: int | None = None) -> dict[str, Any
         out["buttons"] = list(m.buttons)
     if m.reactions:
         out["reactions"] = list(m.reactions)
+    if own_id is not None and names is not None and (who := reactions_on(m, own_id, names)):
+        out["reacted"] = who
     if m.grouped_id is not None:
         out["grouped_id"] = m.grouped_id
     if m.attachment is not None:
@@ -344,11 +362,13 @@ class ReadOperations:
             actor_user_id=uid, mode=mode, connection_id=rec.connection_id,
             action="read_history", chat_id=chat_id, topic_id=topic_id, outcome="ok",
         )
+        title = rec.get_chat_permissions(chat_id).title
+        names = names_in(msgs, chat_id, title)
         return {
             "mode": mode,
             "chat_id": chat_id,
-            "chat_title": rec.get_chat_permissions(chat_id).title,
-            "messages": [_serialize_message(m, rec.telegram_user_id) for m in msgs],
+            "chat_title": title,
+            "messages": [_serialize_message(m, rec.telegram_user_id, names) for m in msgs],
             # Own messages only: False — not all were looked through, an empty list is «не знаю», not «не писал».
             **({"complete": getattr(msgs, "complete", True)} if extra.get("from_me") else {}),
         }

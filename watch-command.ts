@@ -1,6 +1,6 @@
 import {
   announced, describe, dueAt, endText, formatRead, GIVE_UP_MS, HOLD_SECONDS, isFloodWait, newId, NOT_BOUND, noticeText, parseUntil, passes,
-  POLL_MS, readUpTo, RETRY_CAP_MS, step, TROUBLE_TELL_MS, troubleText, UNBOUND_MS, when, type ReadResult, type Watch, type WatchMessage, type WatchReader,
+  POLL_MS, reactionKey, readUpTo, RETRY_CAP_MS, step, TROUBLE_TELL_MS, troubleText, UNBOUND_MS, when, type ReadResult, type Watch, type WatchMessage, type WatchReaction, type WatchReader,
 } from "./watch.ts";
 
 export const WATCH_USAGE = [
@@ -156,6 +156,8 @@ export function watches(deps: WatchDeps) {
       ...(reader ? { reader } : {}),
       title: flag(argv, "--title") || first.title || probe.title,  // a forum may come without a title
       ...(after === undefined ? { after: newest, seen: newest } : {}),
+      // Those standing now came before the subscription: replaced later, they are still not news.
+      ...(first.reactions ? { reacted: Object.fromEntries(first.reactions.map(r => [reactionKey(r), r.sign])) } : {}),
     };
     await locked(async () => save([...(await load()), w]));
     wake();
@@ -189,8 +191,8 @@ export function watches(deps: WatchDeps) {
     }
     // Read: what it saw is announced, and the person's next message wakes the thread again.
     const upTo = res.messages.reduce((m, x) => Math.max(m, x.id), 0);
-    await locked(async () => save((await load()).map(x => x.id === w.id ? readUpTo(x, upTo) : x)));
-    return { exitCode: 0, stdout: [formatRead(w, res.messages, files), ...problems].join("\n") };
+    await locked(async () => save((await load()).map(x => x.id === w.id ? readUpTo(x, upTo, res.reactions) : x)));
+    return { exitCode: 0, stdout: [formatRead(w, res.messages, files, res.reactions), ...problems].join("\n") };
   }
 
   async function run(argv: string[], ctx: { threadId?: string }): Promise<Result> {
@@ -283,7 +285,7 @@ export function watches(deps: WatchDeps) {
         continue;
       }
       if (w.trouble) deps.log?.(`watch ${w.id}: reads again after ${Math.round((t - w.trouble.since) / 1000)} s`);
-      done.set(w.id, await announce({ ...w, told: undefined }, res.messages, t));
+      done.set(w.id, await announce({ ...w, told: undefined }, res.messages, t, res.reactions));
     }
     // Merge: a subscription cancelled or added while reading stays as the command left it.
     await locked(async () => {
@@ -293,8 +295,8 @@ export function watches(deps: WatchDeps) {
   }
 
   /** What was read, applied; a closed series goes to the thread as one notice. */
-  async function announce(w: Watch, messages: WatchMessage[], t: number): Promise<Watch> {
-    const { watch, notice } = step(w, messages, t);
+  async function announce(w: Watch, messages: WatchMessage[], t: number, reactions?: WatchReaction[]): Promise<Watch> {
+    const { watch, notice } = step(w, messages, t, reactions);
     if (!notice) return watch;
     const sent = await deps.send(w.thread, noticeText(watch, notice)).then(() => true, () => false);
     return sent ? announced(watch) : watch;
