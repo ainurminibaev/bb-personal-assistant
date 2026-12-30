@@ -263,12 +263,12 @@ const latest = (list: readonly WatchReaction[], n: number) => [...list].sort((a,
 
 /** Under which message of the owner, who and when. One put before the subscription woke nobody, so it is shown here and marked. */
 function formatReactions(w: Watch, messages: WatchMessage[], reactions: readonly WatchReaction[]): string[] {
-  const rows = latest(reactions, 20).map(r => {
+  const shown = latest(reactions, 20), rows = shown.map(r => {
     const on = messages.find(m => m.id === r.message)?.text.replace(/\s+/g, " ").trim() ?? "";
     return `${r.date ?? ""} · ${r.by || "собеседник"}: реакция ${r.sign} на №${r.message}${on ? ` «${on.slice(0, 80)}${on.length > 80 ? "…" : ""}»` : ""}`
       + (sinceMade(w, r) ? "" : " (до подписки)");
   });
-  return rows.length ? ["Реакции (значат «увидел», а не «сделал» или «согласен»):", ...rows] : [];
+  return rows.length ? ["Реакции (значат «увидел», а не «сделал» или «согласен»):", ...(reactions.length > shown.length ? [`и ещё ${reactions.length - shown.length}, раньше этих`] : []), ...rows] : [];
 }
 
 /** For `watch add`: what stands already will not wake the thread, so it is named at once. */

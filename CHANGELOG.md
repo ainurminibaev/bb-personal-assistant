@@ -8,9 +8,11 @@ docs/install.md.
 - «What are we waiting for?» about a case whose question has nothing to tell gets the same neutral sentence as «what is the status?», before the
   check and after it, also when a new check was asked for: the case keeps no words that say more. The limit named in 0.4.72 is gone.
 - A subscription to a person's answer (`watch`) sees reactions: one notice for the series, named as a reaction, and `watch read` says who, which
-  and under which message. One taken back, replaced or put before the subscription does not wake. Telegram is asked nothing more for it.
+  and under which message. One taken back, replaced or put before the subscription does not wake. For a
+  reaction to a message the service has not seen yet the chat is read again, at most every 30 seconds; otherwise Telegram is asked nothing more.
 - Looking up a decision in a long chat: the agent reads on after the message it found, asks for the replies to it, and says when a later message
   changed it.
+- `case` and `trace` refuse a key they do not know instead of dropping it with its value; reading commands answer as before.
 - With `assignmentEnds` off the rules no longer promise that the platform wakes a waiting case.
 - The notice to the host of a meeting names the meeting and its start.
 - The platform's repository may be called by either of two names: the installer and the updates take them for one source.

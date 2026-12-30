@@ -398,7 +398,7 @@ function isInsideDir(baseDir: string, targetPath: string): boolean {
 }
 
 /** Flags: `--name value` or `--name=value`, repeated ones collected; positionals separately. */
-export function flags(argv: string[]): { pos: string[]; one: (k: string) => string | undefined; many: (k: string) => string[]; has: (k: string) => boolean } {
+export function flags(argv: string[]): { pos: string[]; one: (k: string) => string | undefined; many: (k: string) => string[]; has: (k: string) => boolean; keys: string[] } {
   const pos: string[] = [], m = new Map<string, string[]>(), bare = new Set<string>();
   const BARE = new Set(["--here", "--all", "--closed", "--no-waiting", "--clear-deliver", "--force", "--done", "--waits", "--daily", "--ended", "--ask", "--nothing-yet"]);
   for (let i = 0; i < argv.length; i++) {
@@ -416,7 +416,7 @@ export function flags(argv: string[]): { pos: string[]; one: (k: string) => stri
       pos.push(a);
     }
   }
-  return { pos, one: k => m.get(k)?.at(-1), many: k => m.get(k) ?? [], has: k => bare.has(k) };
+  return { pos, one: k => m.get(k)?.at(-1), many: k => m.get(k) ?? [], has: k => bare.has(k), keys: [...m.keys()] };
 }
 
 /** --outcome, --with, --due: the work result a trace carries for the other work places. */
@@ -440,6 +440,16 @@ export const CASE_USAGE = "bb personal-assistant case open --title … [--by …
   + "  | result <auto_…> [<auto_…>] (--text … | --text-file … | --message <number of what was already said>) [--next <what does it now>] [--ask --yes … --no …] [--force]: the result of an assignment that ended\n"
   + "  | deliver <id> (--text … | --text-file …) [--file …] [--reply-to …] [--force: a person asked to send it again]\n"
   + "  | close <id> [--text <the result, goes to who gave the case> | --text-file … | --message <number: the result already sent there, or the person's message that stopped it>] [--early <why a repeating assignment ends before its date>] [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed | --ended: assignments on a repeating schedule, now and ended within 90 days] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
+
+/** Keys passed on to the bridge, not advertised: who asked, when it is not this chat. */
+const PASSED_ON = ["--asked-by", "--request"];
+/** A key nobody reads was dropped with its value, and the command said «done»: now it is named and nothing is written. */
+function strangeKeys(sub: string | undefined, argv: string[], usage: string): { exitCode: number; stderr: string } | null {
+  if (!["open", "set", "result", "deliver", "close", "add"].includes(sub ?? "")) return null;   // a reading command loses nothing
+  const known = new Set([...usage.match(/--[a-z][a-z-]+/g) ?? [], ...PASSED_ON]);
+  const strange = flags(argv).keys.filter(k => !known.has(k));
+  return strange.length ? { exitCode: 2, stderr: `Нет такого ключа: ${strange.join(", ")}. Ничего не записано. Команда: ${usage}` } : null;
+}
 
 const isPosInt = (v: string | undefined): boolean => Boolean(v && /^\d+$/.test(v.trim()) && Number(v.trim()) > 0);
 
@@ -489,7 +499,8 @@ export async function runCase(
   if (!root) return { exitCode: 1, stderr: ctx.threadId
     ? "This thread has no installation folder (project source)."
     : "From a terminal: set projectId (the coordinator project) in the personal-assistant plugin settings — the cases live in its folder." };
-  const f = flags(rest);
+  const f = flags(rest), strange = strangeKeys(sub, rest, CASE_USAGE);
+  if (strange) return strange;
   // A terminal of the server (no thread) is a person with access to the account: it sees every chat's cases, like
   // the coordinator; a case is opened only from its conversation.
   const terminal = !ctx.threadId;
@@ -1011,7 +1022,8 @@ export async function runTrace(
 ): Promise<{ exitCode: number; stdout?: string; stderr?: string }> {
   const [sub, ...rest] = argv;
   if (!root) return { exitCode: 1, stderr: "This thread has no installation folder (project source)." };
-  const f = flags(rest);
+  const f = flags(rest), strange = strangeKeys(sub, rest, TRACE_USAGE);
+  if (strange) return strange;
   const terminal = !ctx.threadId;
   // One wait for the bridge for the whole command (BRIDGE_WAIT_MS): the conversation's lookup and every membership check
   // share it; what is late counts as «the bridge did not answer» — nothing is linked on it.

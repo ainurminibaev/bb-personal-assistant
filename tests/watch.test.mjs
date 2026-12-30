@@ -756,6 +756,10 @@ test("watch read names the reaction, the person and the message under which it s
   assert.match(out, /Пётр: реакция 👍 на №10 «когда пришлёшь смету\?»/);
   assert.match(out, /👎 на №10 [^\n]*\(до подписки\)/);
   assert.equal((out.match(/до подписки/g) ?? []).length, 1);
+  const many = Array.from({ length: 23 }, (_, i) => put("👍", T0 + i * 1000, { byId: 100 + i, by: `Участник ${i}` }));
+  const crowd = formatRead(sub(), [own], new Map(), many);
+  assert.match(crowd, /и ещё 3, раньше этих\n/);
+  assert.match(crowd, /Участник 22: /);
   assert.equal(standingText([]), "");
   assert.match(standingText([put("👍", T0)]), /Уже стоят реакции .*: Пётр 👍 на №10\./);
 });

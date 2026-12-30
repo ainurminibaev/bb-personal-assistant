@@ -1122,3 +1122,14 @@ test("С151 in the command: the working subthread's progress note is taken, the 
   assert.equal(step.exitCode, 0, step.stderr);
   assert.match(readFileSync(join(root, "local", "cases", `${id}.md`), "utf8"), /раздел 1 готов/);
 });
+
+test("a key nobody reads is named and nothing is written: it used to be dropped with its value", async () => {
+  const t = await setup();
+  const id = (await t.run("group", "open", "--title", "Лампы", "--next", "спросить Марка")).stdout.match(/c-[\w-]+/)[0], before = cardOf(t.root, id);
+  const res = await t.run("group", "set", id, "--next", "ждать", "--waiting-until", "2027-01-01T10:00:00Z");
+  assert.equal(res.exitCode, 2);
+  assert.match(res.stderr, /^Нет такого ключа: --waiting-until\. Ничего не записано\./);
+  assert.equal(cardOf(t.root, id), before);
+  assert.equal((await t.run("group", "set", id, "--note", "--waiting-until тут слова")).exitCode, 0, "a value may look like a key");
+  assert.equal((await t.run("group", "list", "--here", "--json")).exitCode, 0, "a reading command is answered as before");
+});
