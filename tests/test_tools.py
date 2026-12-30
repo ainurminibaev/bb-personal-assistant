@@ -240,6 +240,11 @@ class States(unittest.TestCase):
         self.account.programs.add("vallis-browser")
         self.account.run = run
         self.broken = False
+        # a program left by another release is named before anything is started
+        row = self.state("persistent-browser")
+        self.assertEqual((row["state"], calls), ("needs_setup", []))
+        self.assertIn("tools install --only persistent-browser", row["action"])
+        self.account.which = lambda program: str(tools.PACKAGE / REGISTRY["persistent-browser"]["path"])
         row = self.state("persistent-browser")
         self.assertEqual(row["state"], "installed")
         self.assertNotIn("не запускается", row["reason"])
@@ -434,6 +439,18 @@ class Secrets(unittest.TestCase):
             self.assertEqual(row["state"], "installed", row)
             row = tools.tool_state("secrets-store", tool, (True, "platform", ""), account, {}, home, {})
             self.assertEqual((row["state"], row["reason"]), ("installed", "keys in the store: 0"))
+            # a file left by another release is named, and installing this one line puts the file of the release back
+            program = bin_dir / "vallis-secret"
+            ours = program.read_bytes()
+            program.write_bytes(ours + b"\n# older\n")
+            row = tools.tool_state("secrets-store", tool, (True, "platform", ""), account, {}, home, {})
+            self.assertEqual(row["state"], "needs_setup")
+            self.assertIn("not of this release", row["reason"])
+            self.assertIn("tools install --only secrets-store", row["action"])
+            self.assertIn("secrets-store", tools.ONLY)
+            key = (home / ".config/vallis/age.key").read_bytes()
+            self.assertIsNone(tools.install_cli(tool, account))
+            self.assertEqual((program.read_bytes(), (home / ".config/vallis/age.key").read_bytes()), (ours, key))
             put = account.run("vallis-secret", "put", "SITE_KEY", "--generate", "--what", "сайт")
             self.assertEqual(put.returncode, 0, put.stderr)
             rows = {r["id"]: r["state"] for r in tools.secret_rows(

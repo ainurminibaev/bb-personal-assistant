@@ -290,7 +290,9 @@ a sign-in made once stays for later conversations, a BB restart and a platform u
 python3 setup.py tools install --only persistent-browser --workspace /path/to/installation
 ```
 
-`--only commitments` installs `vallis-commitments` the same way into an existing assistant or employee. With
+`--only commitments` installs `vallis-commitments` and `--only secrets-store` the credentials program the same way into
+an existing assistant or employee. After an update of the plugin alone run them too: the plugin does not replace the
+programs, and the acceptance names a program whose file is not of the release. Keys and stored values are not touched. With
 `--workspace` pointing at an employee's folder of the organization copy, a remark such as an unknown field of the
 description or nobody leading shared chats, is printed as a note and does not stop the line, as in the full setup;
 a problem of the tools lists (a line that is not in tools.yml) still does.

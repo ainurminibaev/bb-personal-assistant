@@ -5,7 +5,7 @@
     python3 tools.py install --kind agents --account <agent> ...             general tools for an agent (root)
 
 setup.py installs the tools of an assistant or an employee itself; `setup.py tools status` runs the status above.
-Use `setup.py tools install --only web-reading-browsers` (or `--only persistent-browser`, `--only commitments`) for an
+Use `setup.py tools install --only web-reading-browsers` (or `--only persistent-browser`, `--only commitments`, `--only secrets-store`) for an
 existing installation.
 Every line of tools.yml and every MCP connection of the description gets one state: installed, excluded,
 needs_login, needs_setup or error, with the reason and what to do. Format: docs/tools.md.
@@ -628,7 +628,7 @@ def _cli_name(tool):
 
 
 # Lines that can be installed alone into an existing installation (`tools install --only`).
-ONLY = ("web-reading-browsers", "persistent-browser", "commitments")
+ONLY = ("web-reading-browsers", "persistent-browser", "commitments", "secrets-store")
 
 
 def _cli_dir(account):
@@ -649,6 +649,15 @@ def _cli_state(name, tool, level, account):
     program = _cli_name(tool)
     if not account.which(program):
         return _row(name, tool, level, "needs_setup", f"{program} is not on the PATH of {account.name}", RERUN)
+    if str(tool.get("probe", "")).startswith("platform-file:"):
+        # An update of the plugin alone does not touch the program: another release's file is named, not taken for ours.
+        try:
+            same = Path(account.which(program)).read_bytes() == (PACKAGE / tool["path"]).read_bytes()
+        except OSError:
+            same = False
+        if not same:
+            return _row(name, tool, level, "needs_setup", f"{program}: the file is not of this release",
+                        f"python3 setup.py tools install --only {name}" if name in ONLY else RERUN)
     if tool.get("check"):  # a plain command of the platform: no keys, no downloads — it answers its own check
         done = account.run(program, *tool["check"])
         if done.returncode:
