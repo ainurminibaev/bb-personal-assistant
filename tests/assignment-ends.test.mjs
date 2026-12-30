@@ -276,8 +276,8 @@ test("whose rights: an ended schedule is of whom the bridge names; a case it is 
 // ----- the commands -----
 /** `case …` of one conversation with a bridge whose `send` and archive are ours. */
 function commands(w, { send = { sent: true, messageId: 900 }, message = { from: "unknown" }, code = 0, who = { conversation: true, people: [], owner: false } } = {}) {
-  const c = { calls: [], asked: [], send, code, message, who };
-  const bb = { sdk: { projects: { list: async () => [{ id: "p" }] }, threads: { get: async ({ threadId }) => ({ id: threadId }), list: async () => [] }, plugins: { getSettings: async () => ({ values: {} }), callRpc: async ({ method, input, outputSchema }) => {
+  const c = { calls: [], asked: [], starts: [Infinity], send, code, message, who };
+  const bb = { sdk: { projects: { list: async () => [{ id: "p" }] }, threads: { get: async ({ threadId }) => ({ id: threadId }), list: async () => [], events: { list: async () => c.starts.map(createdAt => ({ type: "turn/started", createdAt })) } }, plugins: { getSettings: async () => ({ values: {} }), callRpc: async ({ method, input, outputSchema }) => {
     const out = method === "conversationOf" ? { group: { kind: "group", chatId: -100555, topicId: 7 }, other: { kind: "group", chatId: -100999 }, anna: { kind: "person", chatId: 77 } }[input.threadId]
       : method === "placeMessage" ? (c.asked.push(input), typeof c.message === "function" ? c.message(input) : c.message) : method === "turnPeople" ? c.who : method === "automations_list" ? w.list
       : method === "automations_delete" ? (w.drop(input.automationId), { ok: true }) : method === "automations_runs" ? { runs: [] } : undefined;
@@ -353,8 +353,16 @@ test("the last run is not the result: at the end date only a message sent after 
   const w = world(), end = Date.now() - MIN, a = open(w), b = open(w), c = commands(w, { message: { from: "bot", at: end - MIN } });
   w.add(A, { name: `${a}: реки` }); setCase(w.root, a, { scheduleAdd: [A] }); await w.tick(w.now);
   editLedger(w.root, l => { l.recs[A].ends = end; l.recs[A].ended = { at: end, why: "term" }; });
-  assert.match((await c.run("group", "close", a, "--message", "900")).stderr, /ушло до срока: это очередной выпуск/); assert.equal(readCard(w.root, a).state, "open");
-  assert.match((await c.run("group", "result", A, "--message", "900")).stderr, /ушло до срока/); assert.equal(w.rec(A).result, undefined);
+  // A run begun at the very end date: the platform has not asked for the result yet, or this turn began before it did.
+  for (const told of [[], [Date.now()]]) {
+    editLedger(w.root, l => { l.recs[A].told = told; }); c.starts = [end + 1];
+    for (const own of [["--text", "Амур"], ["--message", "900"]]) assert.match((await c.run("group", "close", a, ...own)).stderr, /этот ход начался раньше/);
+  }
+  c.starts = [end + 40_000, end + 1]; editLedger(w.root, l => { l.recs[A].told = [end + 6000]; });
+  c.message = { from: "bot", at: end + 20_000 }; assert.match((await c.run("group", "close", a, "--message", "900")).stderr, /очередной выпуск/, "sent by that run, after the date");
+  c.message = { from: "bot", at: end - MIN };
+  assert.match((await c.run("group", "close", a, "--message", "900")).stderr, /ушло раньше, чем поручение закончилось: это очередной выпуск/); assert.equal(readCard(w.root, a).state, "open");
+  assert.match((await c.run("group", "result", A, "--message", "900")).stderr, /ушло раньше/); assert.equal(w.rec(A).result, undefined);
   c.message = { from: "bot", at: Date.now() }; assert.equal((await c.run("group", "close", a, "--message", "901")).exitCode, 0); assert.equal(w.rec(A).result.message, 901);
   w.add(B, { name: `${b}: города` }); setCase(w.root, b, { scheduleAdd: [B] }); await w.tick(w.now);
   c.who = null; assert.match((await c.run("group", "close", b, "--text", "Итог")).stderr, /Не удалось узнать у моста/); c.who = { conversation: true, people: [], owner: false };

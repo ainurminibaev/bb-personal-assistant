@@ -15,7 +15,7 @@ import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
 import { cleanUpCase, closerOf, writersOf, closerWords, closingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
 import { programResults } from "./own-runs";
-import { editLedger, endedLines, endWords, lostWords, messageOut, readLedger, settled, type PlaceMessage, type Rec, notResult, runNotResult } from "./assignment-ends";
+import { editLedger, endedLines, endWords, lostWords, messageOut, readLedger, settled, type PlaceMessage, type Rec, notResult, resultTurn } from "./assignment-ends";
 import { organizationOf, parsePeople, parseSimpleYaml } from "./team";
 import { appendTrace, tryTrace, findTraces, firstTaskKey, formatSeen, isMessageOf, isTaskLink, mayAnswer, taskRefs, KIND_WORDS, ORIGIN_WORDS, receivedOf, caseOutcome, mayName, outcomeOf, outcomeWords, placeOf, readTraces, sameSpace, type Outcome, type PlaceKind, type Trace, type Viewer } from "./traces";
 import { taskFormat, employeeTrackers, trackerRights, type CatalogSource } from "./tracker-access";
@@ -680,8 +680,11 @@ export async function runCase(
       // would pass the run's message off as the result: it says in words that the work is done before its date.
       const number = f.one("--message"), early = f.one("--early")?.trim(), byPerson = typeof closer === "object" && (closer.owner || closer.people.length > 0);
       const recs = assigned(c.id), going = recs.find(goesOn);
-      const notYet = !going || early || byPerson || terminal ? undefined
-        : closer === "unknown" ? `Не удалось узнать у моста, кто просит закрыть дело, а поручение «${going.name || c.title}» ещё идёт. Ничего не закрыто. Повтори команду через минуту.`
+      const asked = byPerson || terminal ? undefined : await resultTurn(bb, ctx.threadId, recs);
+      const notYet = byPerson || terminal || !going && !asked?.wait || going && early ? undefined
+        : closer === "unknown" ? `Не удалось узнать у моста, кто просит закрыть дело, а поручение «${(going ?? asked!.wait!).name || c.title}» ещё не закончено. Ничего не закрыто. Повтори команду через минуту.`
+        : !going ? `Срок поручения «${asked!.wait!.name || c.title}» вышел, но этот ход начался раньше, чем платформа спросила итог: его сообщение — очередной выпуск. `
+          + "Дело не закрывай, закончи ход: платформа разбудит тебя за итогом отдельно."
         : `Поручение «${going.name || c.title}» ещё идёт: очередное сообщение — не итог, дело не закрывай. `
           + `Отправь его как обычно и закончи ход; ${going.ends ? "в срок" : "когда поручение закончится,"} платформа сама разбудит тебя за итогом. `
           + `Цель достигнута раньше — case close ${c.id} --early "<почему раньше>" --text "<что просили, что вышло, почему закончил>". Остановил человек — --message <номер его сообщения>.`;
@@ -694,7 +697,7 @@ export async function runCase(
       if (number !== undefined) {
         if (!isPosInt(number)) return { refusal: "--message — номер сообщения" };
         const n = Number(number), there = await messageAt(c.deliver, n, c.byId ?? undefined), since = new Date(c.opened).getTime();
-        if (there?.from === "bot" && (notYet || runNotResult(recs, there))) return { refusal: notYet ?? `${notResult(n)} Дело открыто. Отправь итог и закрой: case close ${c.id} --text "<что просили, что вышло, почему закончилось>"` };
+        if (there?.from === "bot" && (notYet || asked && there.at && there.at < asked.since)) return { refusal: notYet ?? `${notResult(n)} Дело открыто. Отправь итог и закрой: case close ${c.id} --text "<что просили, что вышло, почему закончилось>"` };
         if (there?.from === "bot" && !(there.at && there.at < since)) return { said: { message: n }, line: `Итог — сообщение ${n}.` };
         if (there?.from === "person" && there.mayStop && !(there.at && there.at < since)) return { result: `остановлено сообщением ${n}`, said: { message: n } };
         // The giver or the owner may stop it from another chat, where this command runs.
@@ -820,7 +823,7 @@ export async function runCase(
         if (number !== undefined) {
           const n = Number(number), m = isPosInt(number) ? await messageAt(place, n, recs[0]!.by ? String(recs[0]!.by) : undefined) : null;
           if (!m || m.from === "unknown" || m.from === "person" && !m.mayStop || m.at && m.at < Math.min(...recs.map(r => r.ended!.at)) - 86_400_000) return { exitCode: 1, stderr: `${UNSEEN} Отправь итог: --text "…"` };
-          if (runNotResult(recs, m)) return { exitCode: 1, stderr: `${notResult(n)} Отправь итог: --text "…"` };
+          if (m.from === "bot" && m.at && m.at < (await resultTurn(bb, ctx.threadId, recs)).since) return { exitCode: 1, stderr: `${notResult(n)} Отправь итог: --text "…"` };
           return { exitCode: 0, stdout: `Записано: итог — сообщение ${n}.${finish({ at: now, message: n }, formatDeliveryTarget(place))}` };
         }
         if (recs.some(r => r.unsure) && !f.has("--force")) return { exitCode: 1, stderr: "Прошлая отправка не подтверждена. Посмотри историю чата: дошло — --message <номер>, точно не дошло — повтори с --force." };

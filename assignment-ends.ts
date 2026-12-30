@@ -102,10 +102,22 @@ const caseIn = (name: string | undefined) => /^\P{L}*(c-\d{8}-[a-z0-9-]+):/u.exe
 export const placeKey = (r: Pick<Rec, "place" | "chat" | "id">) => r.place ? `${r.place.person ? `person:${r.place.person}` : `${r.place.chat}:${r.place.topic ?? 0}`}` : r.chat ?? r.id;
 /** Nobody has to hear of it any more. */
 export const settled = (r: Rec) => Boolean(r.ended && (r.ended.quiet || r.result || r.owner));
-/** The agent's message of before the end date is one of the assignment's runs, not its result. */
-export const runNotResult = (recs: readonly Rec[], m: { from: string; at?: number | null }) =>
-  m.from === "bot" && !!m.at && recs.some(r => !r.status && !settled(r) && r.ended?.why === "term" && m.at! < r.ended.at);
-export const notResult = (n: number) => `Сообщение ${n} ушло до срока: это очередной выпуск, а не итог.`;
+/** Its date has come, and nobody has been told how it went. */
+const overdue = (r: Rec, now: number) => !r.status && !settled(r) && !r.result && (r.ended ? r.ended.why === "term" : !!r.ends && r.ends <= now);
+/**
+ * The result is given in a turn begun after the platform asked for it. A run may begin at the very end date: its turn is still a
+ * run's, the question waits for its end. `wait` — this turn is such a one; `since` — what was sent before is a run's message.
+ */
+export async function resultTurn(bb: BbPluginApi, thread: string | undefined, all: readonly Rec[], now = Date.now()): Promise<{ wait?: Rec; since: number }> {
+  const recs = all.filter(r => overdue(r, now));
+  if (!recs.length) return { since: 0 };
+  const starts = thread ? await bbRuns(bb, { ownerThread: () => undefined }).events(thread, ["turn/started"]).then(l => l.map(e => e.createdAt), () => undefined) : undefined;
+  const wait = recs.find(r => !r.told.length || starts?.length && Math.max(...starts) < r.told[0]!);
+  // Another thread than the asked one may close the case: its own turns say nothing of when the answer went out.
+  const since = recs.map(r => !r.told.length ? Infinity : Math.min(...(thread === r.thread ? starts ?? [] : []).filter(t => t >= r.told[0]!), Infinity)).map((t, i) => t === Infinity ? recs[i]!.told[0] ?? now : t);
+  return { wait, since: Math.max(...since) };
+}
+export const notResult = (n: number) => `Сообщение ${n} ушло раньше, чем поручение закончилось: это очередной выпуск, а не итог.`;
 
 /** The ledger as the lists of BB and of the bridge show it now. Pure: no call, no clock of its own. */
 export function observe(l: Ledger, all: ReadonlyMap<string, Schedule>, bound: ReadonlyMap<string, Bound>, stops: readonly Stop[], cards: readonly Card[], now: number): void {
