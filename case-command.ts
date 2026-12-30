@@ -10,7 +10,7 @@ import {
   readIndex, recordCleanup, releaseDeliveryLease, setCase, workState,
   type Card, type DeliveryTarget, type IndexRow,
 } from "./cases";
-import { overdueReport, raised, waitOver, type WaitView } from "./case-waits";
+import { overdueReport, raised, sayOnly, waitOver, type WaitView } from "./case-waits";
 import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
 import { cleanUpCase, closerOf, writersOf, closerWords, closingRefusal, waitingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
@@ -794,7 +794,7 @@ export async function runCase(
           scheduleRemove: f.many("--unschedule"), space: f.one("--space"), person: f.one("--person"),
           deliver: exp.target, clearDeliver: f.has("--clear-deliver"), note: f.one("--note"), onRefused: why => { unsaid = why; } });
         if (res.outcome) traceOutcome(root, c, res.outcome, chatCtx);
-        return { exitCode: 0, stdout: `${c.id}: ${c.state}${c.next ? `; дальше: ${c.next}` : ""}${unsaid ? `\nРасписания, подтред и ссылки записаны, слова — нет. ${unsaid}` : ""}` };
+        return { exitCode: 0, stdout: `${c.id}: ${c.state}${c.next ? `; дальше: ${c.next}` : ""}${unsaid ? `\nРасписания, подтред и ссылки записаны, слова — нет. ${unsaid}` : ""}${sayOnly(c) ? `\n${sayOnly(c)}` : ""}` };
       }
       case "deliver": {
         const id = f.pos[0];
@@ -916,7 +916,7 @@ export async function runCase(
         const said = (await outcomeHere())(c);
         const received = said ? `Итог по делу есть: ${mayName(said)}` : done ? `Итог по делу есть: ${mayAnswer(done.from, done.at, (await place()).kind !== "owner")}` : undefined;
         const awaits = fresh(c, said) || done ? null : notSeenHere(c), unseen = said && awaits ? `итог в received старше этого ожидания: ${awaits}` : awaits;
-        return { exitCode: 0, stdout: JSON.stringify({ ...c, hands: undefined, ...(c.waiting && { waiting: { ...c.waiting, people: undefined } }), unsigned: unsignedNote(c), traces, ...(received ? { received } : {}), ...(unseen ? { notSeen: unseen } : {}),
+        return { exitCode: 0, stdout: JSON.stringify({ ...c, ...(sayOnly(c) && { say: sayOnly(c) }), hands: undefined, ...(c.waiting && { waiting: { ...c.waiting, people: undefined } }), unsigned: unsignedNote(c), traces, ...(received ? { received } : {}), ...(unseen ? { notSeen: unseen } : {}),
           ...(tracker ? { tracker } : {}), ...(ownerReads ? { bridge: BRIDGE_SILENT_OWNER } : {}) }, null, 1) };
       }
       case "list": {

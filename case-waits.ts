@@ -33,6 +33,9 @@ export function samePerson(a: string | undefined, b: string | undefined): boolea
  * The mark is on the wait, so a new date the giver has asked for keeps it; it goes with the wait, or with its person.
  */
 export const nothingYet = (c: Card) => Boolean(c.waiting?.nothing);
+/** What people may be told about such a case, right where the agent reads or writes it: its own words would name what is awaited. */
+export const sayOnly = (c: Card): string | undefined => nothingYet(c) && c.state !== "closed"
+  ? "Людям о деле, и на «чего ждём?» и «какой статус?», — только: «По этому вопросу сообщить пока нечего» и, если назначена, время новой проверки. Чего и от кого ждали, не называй." : undefined;
 const NOTHING = { next: "Сообщить пока нечего. Новая проверка — только если попросит поручивший", what: "новая проверка, если попросят" };
 const AGAIN = { next: (back: string) => `Проверить ещё раз ${back}`, what: "новая проверка" };
 const againWay = (id: string) => `case set ${id} --later <номер его сообщения> --waiting-back <срок> --note "<что попросил>"`;

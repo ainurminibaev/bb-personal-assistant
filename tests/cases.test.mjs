@@ -394,7 +394,9 @@ test("a participant can have closed only a case they gave, in their own chat; wh
     assert.equal(words.exitCode, 2, extra[0]); assert.match(words.stderr, /слова в карточку пишет сама платформа.*убери --/, extra[0]);
   }
   assert.equal((await t.run("group", "set", silent, "--nothing-yet")).exitCode, 2);
-  assert.equal((await t.run("group", "set", silent, "--raised", "41", "--nothing-yet")).exitCode, 0);
+  assert.doesNotMatch((await t.run("group", "show", silent)).stdout, /"say"/);
+  const marked = await t.run("group", "set", silent, "--raised", "41", "--nothing-yet"), only = /только: «По этому вопросу сообщить пока нечего».*Чего и от кого ждали, не называй/;
+  assert.equal(marked.exitCode, 0); assert.match(marked.stdout, only); assert.match(JSON.parse((await t.run("group", "show", silent)).stdout).say, only);
   const said = cardOf(t.root, silent), [head] = said.split("\n---\n"), last = said.trim().split("\n").at(-1);
   assert.match(head, /^next: "Сообщить пока нечего\. Новая проверка — только если попросит поручивший"$/m);
   assert.match(head, /^waiting: .*"who":"Вера","what":"новая проверка, если попросят"/m);
