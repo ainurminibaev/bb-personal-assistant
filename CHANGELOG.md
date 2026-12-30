@@ -2,6 +2,7 @@
 
 ## Next
 
+- A reaction instead of an answer to a yes-or-no question: one short question to the same person, and where this conversation may not write to them, the one who gave the task is asked. A request that expects a result goes with `--ask` too.
 - `case result` too is taken only in a turn begun after the platform asked for the result.
 - With `assignmentEnds` off, closing a case does not wait for a question nobody asks.
 - When many dates come at once, a date that has just come goes before those that have waited; the cap of wake-ups an hour stays.

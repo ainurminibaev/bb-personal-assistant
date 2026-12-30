@@ -506,6 +506,7 @@ test("С183: by the deadline the agent looks at its own question, then says one 
   assert.doesNotMatch(step, /сообщить пока нечего, уточните/);
   // A reaction is seen, but it is no answer.
   const seen = step.split("\n").find(l => l.startsWith("- **No words, but a reaction on the question**"));
+  assert.match(seen, /one time and not at every check.*person_not_allowed_from_this_conversation.*no consent in words and ask whoever gave the task.*do not promise to do it yourself/);
   assert.match(seen, /`reaction`, `reacted`/);
   assert.match(seen, /not «ответа пока нет» but «увидел, поставил 👍 в 12:30, словами не ответил»/);
   assert.match(seen, /no answer, no consent and no «сделано»: check the work at its source/);
