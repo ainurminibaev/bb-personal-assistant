@@ -69,8 +69,8 @@ class Checks(unittest.TestCase):
         before = world("6 hours", bridge="0.9.126")[0]
         self.assertEqual(setup.limit_wait_refusal(before), "")
         self.assertEqual(a.check_bridge_pair(before)["state"], a.FAIL)
-        self.assertIn("0.9.127", a.check_bridge_pair(before)["action"])
-        self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.9.127")[0])["state"], a.OK)
+        self.assertIn("0.9.128", a.check_bridge_pair(before)["action"])
+        self.assertEqual(a.check_bridge_pair(world("6 hours", bridge="0.9.128")[0])["state"], a.OK)
         # The bridge goes back: first BB's own wait.
         bb, calls = world("No limit", bridge="0.9.118")
         self.assertIn("limit-wait --off", a.check_limit_wait(bb)["action"])

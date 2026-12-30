@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.73
+
+Needs bridge 0.9.128, the bridge first, the platform right after it, and Tool Catalog 0.4.3. On edits of the rules after a rollback see
+docs/install.md.
+
+- «What are we waiting for?» about a case whose question has nothing to tell gets the same neutral sentence as «what is the status?», before the
+  check and after it, also when a new check was asked for: the case keeps no words that say more. The limit named in 0.4.72 is gone.
+- A subscription to a person's answer (`watch`) sees reactions: one notice for the series, named as a reaction, and `watch read` says who, which
+  and under which message. One taken back, replaced or put before the subscription does not wake. Telegram is asked nothing more for it.
+- Looking up a decision in a long chat: the agent reads on after the message it found, asks for the replies to it, and says when a later message
+  changed it.
+- With `assignmentEnds` off the rules no longer promise that the platform wakes a waiting case.
+- The notice to the host of a meeting names the meeting and its start.
+- The platform's repository may be called by either of two names: the installer and the updates take them for one source.
+- README and CONTRIBUTING: the platform is called Vallis, and how to run the tests.
+
 ## 0.4.72
 
 Needs bridge 0.9.127, the bridge first, the platform right after it, and Tool Catalog 0.4.3, as for 0.4.71. After an update of the plugin alone
