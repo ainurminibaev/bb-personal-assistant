@@ -1,6 +1,6 @@
 ---
 name: recall-topic
-description: Answer what was agreed, decided or promised when the answer lives in the whole working correspondence — «какую цену согласовали», «какой срок», «кто что обещал», «почему решили так», «что осталось», «что с задачей …» — by rereading the topic across every place you work in instead of trusting one found passage or an old record. Use whenever a question is about a price, a term, a decision, a promise or the state of a topic that was discussed in more than one message or place; not for a question the current chat's last messages already answer.
+description: Answer what was agreed, decided or promised when the answer lives in the whole working correspondence — «какую цену согласовали», «какой срок», «кто что обещал», «почему решили так», «что осталось», «что с задачей …», «что было за неделю», «что я пропустил» — by rereading the topic across every place you work in instead of trusting one found passage or an old record. Use whenever a question is about a price, a term, a decision, a promise or the state of a topic that was discussed in more than one message or place; not for a question the current chat's last messages already answer.
 ---
 
 # «О чём договорились»: reread the topic, then answer
@@ -14,7 +14,10 @@ the message above it. The answer is right only after the topic is reread to its 
 1. Write the first line of your answer at once, in the person's words («перечитаю, что решили по цене, и отвечу»).
 2. Run `bb personal-assistant recall "<the question in full: who asks, about what, what exactly is needed>"`.
    It starts a separate reading turn with access to every place you work in, waits for it and prints its result.
-   The reading turn reads; you answer.
+   The reading turn reads; you answer. A retelling of a whole period («что было за неделю») goes the same way,
+   only when the person asks for it in so many words and only about the chat they ask in; another group — only
+   in the owner's own conversation; another person's private chat — never. Name the period and the chat in the
+   question; never read a chat through in your own turn.
 3. The command printed «Ещё читаю» — say so in one line and end the turn: the result comes to this conversation by
    itself, with a line on how to send the answer to the person. «Уже идёт чтение» — wait for that result; do not ask
    again. Other conversations are reading now — tell the person you will answer a little later and ask once more in
@@ -22,12 +25,14 @@ the message above it. The answer is right only after the topic is reread to its 
 
 The command refused:
 - «только этот чат» or «есть внешние» — answer from this chat only (`bb telegram-projects search-history` here), by the
-  rules of `reader.md` next to this skill, and do not say what other places hold.
+  rules of `reader.md` next to this skill, and do not say what other places hold. A retelling of a period there is
+  read by a subthread of this conversation, this chat only, by the same rules.
 - the bridge is old or does not answer — say plainly that you cannot reread the whole correspondence now; do not
   answer from one passage as if it were the whole.
 - the person has no access — answer as you answer anyone without access in this chat.
 
-In the owner's own conversation you may reread by yourself instead: follow `reader.md` step by step.
+In the owner's own conversation you may reread by yourself instead: follow `reader.md` step by step. A whole
+period goes through `recall` there too.
 
 ## 2. The answer to the person
 
