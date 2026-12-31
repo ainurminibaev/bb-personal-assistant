@@ -58,6 +58,19 @@ class UpdateCopy(unittest.TestCase):
         self.stand(one, V[0])
         return one
 
+    def test_the_rows_are_read_as_the_acceptance_writes_them(self):
+        one, row = uc.Installation(ME, self.one.data, self.one.workspace), uc.acceptance._row
+        rows = [row("tools", uc.acceptance.FAIL, "a tool is not there", "add it"), row("programs", uc.acceptance.OK, "all run")]
+        answer = namedtuple("Done", "returncode stdout stderr")
+        said = {}
+        one.runner.run = lambda *args, timeout=None: answer(said["code"], said["text"], "")
+        said.update(code=1, text=json.dumps({"rows": rows}))
+        self.assertEqual(one.checks(), [["programs", uc.acceptance.OK, ""], ["tools", uc.acceptance.FAIL, "a tool is not there"]])
+        for code, text in ((1, ""), (1, "{}"), (2, json.dumps({"rows": rows})), (0, json.dumps({"rows": []}))):
+            with self.subTest(code=code, text=text[:9]), self.assertRaises(uc.Refused):
+                said.update(code=code, text=text)
+                one.checks()
+
     @staticmethod
     def base(path, text):
         base = sqlite3.connect(path)

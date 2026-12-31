@@ -193,7 +193,7 @@ class Installation:
             rows = json.loads(done.stdout)["rows"]
             if done.returncode not in (0, 1) or not rows:
                 raise ValueError
-            return sorted([row["check"], row["state"], row["text"] if row["state"] == acceptance.FAIL else ""] for row in rows)
+            return sorted([row["id"], row["state"], row["text"] if row["state"] == acceptance.FAIL else ""] for row in rows)
         except (ValueError, KeyError, TypeError):
             raise Refused(f"the acceptance did not run to its end (exit {done.returncode}: {(done.stderr or '').strip()[-160:]})") from None
 
