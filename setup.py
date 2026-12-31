@@ -1203,7 +1203,11 @@ def _main():
         if not args.yes and (not sys.stdin.isatty() or input("Install [y/N]? ").lower() != "y"):
             raise SystemExit("Installation requires confirmation. For unattended installation use --yes.")
     if first is not None:   # before the platform, the bridge and the hooks; not written — nothing is installed
-        first_install.write(root, first, own_version(package))
+        try:
+            first_install.write(root, first, own_version(package))
+        except OSError as error:
+            raise SystemExit(f"УСТАНОВКА НЕ НАЧАТА: запись о первой установке {root / first_install.RECORD} не записалась "
+                             f"({error.strerror or error}). Ничего не поставлено. Проверьте место на диске и права на папку, затем повторите.")
     if missing or extra:
         for src in missing:
             bb("plugin", "install", src, "--yes")

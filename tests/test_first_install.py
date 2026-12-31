@@ -144,6 +144,8 @@ class Installer(Folder):
                 return {"plugins": list(plugins)}
             if args == ("project", "list"):
                 return list(projects)
+            if args == ("provider", "list"):
+                return [{"id": "codex", "available": True}]
             if args == ("status",):
                 return {"dataDir": str(self.root.parent / "data")}
             if args[:3] == ("plugin", "rpc", "call"):
@@ -176,8 +178,12 @@ class Installer(Folder):
         self.assertFalse(self.path.exists())
 
     def test_not_written_installs_nothing(self):
-        with patch.object(first_install, "write", side_effect=OSError("no space")), self.assertRaises(OSError):
-            self.run_setup("--yes")
+        with patch.object(first_install.os, "link", side_effect=OSError(28, "No space left on device")):
+            text = self.run_setup("--yes")
+        self.assertIn("Ничего не поставлено", text)
+        self.assertIn("No space left", text)
+        self.assertIn(str(self.path), text)
+        self.assertFalse(self.path.exists())
         self.assertEqual(self.seen, [])
 
     def test_a_folder_with_something_is_refused_or_asked(self):

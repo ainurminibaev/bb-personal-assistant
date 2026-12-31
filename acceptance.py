@@ -684,10 +684,10 @@ def check_people(root, bb, report=None, keeps=None):
             return _row("people", UNCHECKED if record is None else FAIL,
                         f"платформа не ответила, закрыты ли другие люди ({type(error).__name__})", "повторить приёмку; не помогло — откат")
     if record == first_install.BROKEN or "record" in missing:
-        return _row("people", FAIL, f"запись об установке {first_install.RECORD} пропала или испорчена" + (": другие люди закрыты" if required else ""),
+        return _row("people", FAIL, f"запись об установке {first_install.RECORD} пропала, испорчена или изменена" + (": другие люди закрыты" if required else ""),
                     "вернуть запись из копии")
     if required or record and record["first"]:
-        if not required:
+        if not required:   # setup was stopped before it told the platform
             return _row("people", FAIL, "помощник новый, а платформа этого не помнит: другие люди могут быть открыты", "повторить установку той же командой")
         if not (keeps or setup.bridge_keeps_people_out)():
             return _row("people", FAIL, "помощник новый, а мост не подтвердил, что бот отвечает только владельцу",

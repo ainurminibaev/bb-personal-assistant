@@ -634,6 +634,22 @@ def owner_only():
     return bool(guard_settings().get("ownerOnly"))
 
 
+def closed_to(event, guest, data_dir, thread):
+    """Is this a conversation of someone besides the owner? A session BB has no thread for is not told from the owner's own (the
+    agent's helper, an agent started by hand): it goes on under the rules for an unknown one. A known thread whose conversation
+    cannot be read is closed."""
+    try:
+        thread = thread or calling_thread(event, open_ro(os.path.join(data_dir, "bb.db")) if data_dir else None)
+    except (OSError, sqlite3.Error, ValueError, AttributeError, TypeError):
+        pass
+    if not thread:
+        return False
+    try:
+        return guest or shared_group(thread, data_dir)
+    except (OSError, sqlite3.Error, ValueError, AttributeError, TypeError):
+        return True
+
+
 def read_plain(path, most=1_000_000):
     """An ordinary file of an ordinary size: a pipe or a device left in its place would hold the check."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
@@ -5460,14 +5476,9 @@ def main():
         guest, data_dir, thread, bb = is_guest(event)
     except Exception:
         guest, data_dir, thread, bb = True, data_dir_setting(), None, None
-    if closed:
-        try:
-            others = guest or shared_group(thread, data_dir)
-        except (OSError, sqlite3.Error, ValueError, AttributeError, TypeError):
-            others = True
-        if others:
-            print(OWNER_ONLY_REASON, file=sys.stderr)
-            return 2
+    if closed and closed_to(event, guest, data_dir, thread):
+        print(OWNER_ONLY_REASON, file=sys.stderr)
+        return 2
     if thread:
         try:
             reading = reading_turn(thread, data_dir, bb, not guest)

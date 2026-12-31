@@ -70,7 +70,7 @@ class GuestGuard(unittest.TestCase):
     def test_a_new_assistant_works_with_its_owner_only(self):
         """С188: closed people and groups lose every tool, the owner loses none; without the setting all is as before."""
         settings = os.path.join(self.dir, "hooks", "guest-thread-guard.json")
-        owner, others = ("s-owner", "s-ownertopic"), ("s-group", "s-child", "s-person", "s-ownergroup", "s-unknown")
+        owner, others = ("s-owner", "s-ownertopic"), ("s-group", "s-child", "s-person", "s-ownergroup")
         plain = {"command": "ls"}
         for one in (*owner, "s-group", "s-person", "s-ownergroup"):
             self.assertEqual(self.run_hook(one, plain), 0)
@@ -86,6 +86,18 @@ class GuestGuard(unittest.TestCase):
                     self.assertIn("отвечает только", result.stderr)
         for one in owner:
             self.assertEqual(self.run_hook(one, plain), 0)
+        # A session BB has no thread for: the owner's own agent looks so too. As before: ordinary work goes on, BB is not managed.
+        for tool, call in (("Bash", plain), ("Read", {"file_path": "/etc/hostname"}), ("WebSearch", {"query": "x"})):
+            self.assertEqual(self.run_hook("s-unknown", call, tool=tool), 0, tool)
+        control = self.hook_result("s-unknown", {"command": "bb thread list"})
+        self.assertEqual(control.returncode, 2)
+        self.assertNotIn("отвечает только", control.stderr)
+        # The thread is known and whose it is cannot be read: closed.
+        with open(os.path.join(self.data, "plugins", "telegram-projects", "data.db"), "wb") as f:
+            f.write(b"not a database" * 100)
+        result = self.hook_result("s-group", plain)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("отвечает только", result.stderr)
 
     def test_my_telegram_denies_direct_socket_clients_for_guests(self):
         socket = "/run/vallis-integrations/telegram.sock"

@@ -42,7 +42,7 @@ test("a new installation is closed, and stays so after a restart", async t => {
   const closed = { required: true, state: "closed", missing: ["release"], unsure: [] };
   assert.deepEqual(await p.start().gate(), closed);
   p.put(MOVED);   // the file changed by hand later does not open it
-  assert.deepEqual(await p.start().gate(), closed);
+  assert.deepEqual(await p.start().gate(), { ...closed, missing: ["record", "release"] });
   assert.deepEqual(await p.start().recorded(p.folder), { required: true });
   for (const lose of [() => p.put("{"), p.drop]) {
     lose();
@@ -72,8 +72,8 @@ test("a moved one keeps its people; a lost or broken record is told and does not
   p.drop();
   p.put(MOVED);
   assert.deepEqual(await gate.gate(), open);
-  p.put(FIRST);
-  assert.equal((await gate.gate()).required, true);
+  p.put(FIRST);   // the file says another thing than setup recorded: a fault, not a new assistant
+  assert.deepEqual(await gate.gate(), broken);
 });
 
 test("setup is told when the record was not taken: another folder, no record, nothing remembered", async t => {

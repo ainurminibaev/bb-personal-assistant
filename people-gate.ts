@@ -5,8 +5,8 @@ import { z } from "zod";
 /** С188: may this installation work with people besides its owner? The record setup writes (first_install.py) says it; this
  * is the platform's memory that there was one, and its answer to the bridge.
  *
- * required — the installation is new: the bridge remembers it for good and from then on lets people in on "open" only.
- * state — "closed": people are refused now; "broken": this one was carried over or never new, and its record is lost or broken:
+ * required — setup recorded the installation as new, before the bot had an owner: the bridge remembers it for good and from then on lets people in on "open" only.
+ * state — "closed": people are refused now; "broken": the record is lost, broken or says another thing than was remembered:
  * people stay as they were, the record has to be put back; "unknown": it cannot be told yet (for a later release).
  * missing — what keeps people out: "record" — it was here and is lost or broken; "release" — this version does not open people
  * of a new installation yet. A later release puts its own conditions there, and the record stays the same. */
@@ -49,7 +49,7 @@ const real = (folder: string) => { try { return realpathSync(folder); } catch { 
 export function gateLine(gate: Gate | undefined): string {
   if (!gate) return "Другие люди: узнать, закрыты ли они, не удалось — повторите команду.";
   return [gate.required ? "Другие люди закрыты: новый помощник отвечает только владельцу в личке. Открыть его другим людям можно будет в следующей версии." : "",
-    gate.missing.includes("record") ? "Запись об установке local/installation.json пропала или испорчена. Верните её из копии." : ""].filter(Boolean).join("\n");
+    gate.missing.includes("record") ? "Запись об установке local/installation.json пропала, испорчена или изменена. Верните её из копии." : ""].filter(Boolean).join("\n");
 }
 
 export function peopleGate(kv: Kv, projectFolders: () => Promise<Iterable<string>>) {
@@ -66,9 +66,9 @@ export function peopleGate(kv: Kv, projectFolders: () => Promise<Iterable<string
     async gate(): Promise<Gate> {
       const was = await seen();
       if (!was) return OPEN;
-      const first = recordedFirst(was.folder), required = was.first || first === true;
-      return { required, state: required ? "closed" : first === undefined ? "broken" : "open",
-        missing: [...first === undefined ? ["record"] : [], ...required ? ["release"] : []], unsure: [] };
+      const required = was.first, wrong = recordedFirst(was.folder) !== was.first;   // the memory decides, the file is only compared
+      return { required, state: required ? "closed" : wrong ? "broken" : "open",
+        missing: [...wrong ? ["record"] : [], ...required ? ["release"] : []], unsure: [] };
     },
     async recorded(folder: string): Promise<{ required: boolean }> {
       if (!isAbsolute(folder) || ![...await projectFolders()].some(one => real(one) === real(folder))) throw new Error("not a folder of a project of this BB");
