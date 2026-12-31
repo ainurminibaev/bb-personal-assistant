@@ -965,7 +965,7 @@ def apply_egress(setting, home=None):
 
 def main():
     from updates import installation_lock
-    if sys.argv[1:2] in (["acceptance"], ["completeness"], ["questions"]) or sys.argv[1:3] == ["tools", "status"] \
+    if sys.argv[1:2] in (["acceptance"], ["completeness"], ["questions"]) or sys.argv[1:3] in (["tools", "status"], ["update-copy", "list"]) \
             or {"-h", "--help"} & set(sys.argv[1:]):
         return _main()   # they only look
     with installation_lock.installer():   # the update executor waits for the installer, and the installer for it
@@ -1025,6 +1025,10 @@ def _main():
     if sys.argv[1:2] == ["connection-keys"]:
         import connection_keys
         sys.exit(connection_keys.main(sys.argv[2:]))
+    if sys.argv[1:2] == ["update-copy"]:
+        # С184, root: the copy before an update, and the end of the previous one after the acceptance.
+        import update_copy
+        sys.exit(update_copy.main(sys.argv[2:]))
     if sys.argv[1:2] == ["server-modules"]:
         # С134, root: the shared services of the server for one installation's account, or a loud list of what is left.
         sys.exit(completeness.server_modules(sys.argv[2:]))

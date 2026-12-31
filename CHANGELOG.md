@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.75
+
+Needs bridge 0.9.131, the bridge first, the platform right after it, and Tool Catalog 0.4.3.
+
+- Copies made before an update no longer pile up: `setup.py update-copy make` before it, `accept` after it. The previous copy is removed only
+  when the acceptance has no new red line; after a rollback `undone` removes the copy of the failed attempt. See docs/updates.md.
+
 ## 0.4.74
 
 Needs bridge 0.9.129, the bridge first, the platform right after it, and Tool Catalog 0.4.3.

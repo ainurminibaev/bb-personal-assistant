@@ -121,6 +121,31 @@ on the shared BB — by the owner's own word. `deploy/updates/install.sh` puts t
 stopped; `--enable` starts it; `--mailbox` adds the mailbox; `--remove` takes it all away (state and profiles stay).
 The executor runs with `Nice=15`, idle I/O, 25% CPU, 700 MB memory.
 
+## The copy before an update
+
+An update by hand makes a copy to go back to, and the next accepted update removes it: one copy per installation, plus the one of an
+update that is going on. As root on the installation's server, from the new release:
+
+```sh
+python3 setup.py update-copy make --account <user> --data <BB data folder> --workspace <agent's folder> \
+  --to-bridge <version>:<commit> --to-platform <version>:<commit> [--rollback <home>/rollback-<version>] [--bb-url <url>] [--project <id>]
+# install the bridge, then the platform
+python3 setup.py update-copy accept --account <user>     # or, after going back: undone
+python3 setup.py update-copy list
+```
+
+- `make` runs the acceptance and remembers its red lines, copies the databases of the bridge, the schedules and BB, the data of the plugins, the
+  settings of the agents, the cases. It refuses when there is no room for two copies or an earlier update is unfinished. Of a `bb.db` over
+  1 GB only the tables of the plugins are copied. The copy lies in `/var/backups`, closed to everybody but root.
+- `accept` checks that the promised versions stand, opens the copy, runs the acceptance itself and removes the previous copy only when no red
+  line is new. A line a person has read and leaves is named: `--known <check>`.
+- `undone` removes the copy of a failed attempt when the former versions stand again. The previous copy stays.
+- A copy is known by `made-by-update.json` in it, not by its name. A folder without it, a link, a folder of another installation or of another
+  place is never touched. An interrupted removal is finished by the next `accept`.
+
+The files are one archive, `files.tar`, with paths from the root of the disk. Unpack it as the account, never as root:
+`tar -xf - -C / < files.tar`; the databases go back while BB is stopped.
+
 ## Plugins that only carry skills follow their tag
 
 A plugin of ours that is nothing but skills is brought to its newest tag without a person, in every mode but `off` (`updates/skills.py`).
