@@ -1159,10 +1159,11 @@ def _main():
     asked = completeness.questions(full, states)
     if light:
         asked = completeness.without_a_key(asked, full)
-        providers = bb("provider", "list")
-        if not any(p.get("available") for p in (providers if isinstance(providers, list) else providers.get("providers", []))):
-            raise SystemExit("УСТАНОВКА НЕ НАЧАТА: в BB нет ни одного готового агента. Откройте BB → Settings → Providers, "
-                             "поставьте Codex или Claude Code, войдите в свой аккаунт и повторите команду.")
+        refusal, unsure = completeness.agent_for_a_new_one(bb("provider", "list"))
+        if refusal:
+            raise SystemExit(f"УСТАНОВКА НЕ НАЧАТА: {refusal}.")
+        if unsure:
+            print(unsure, flush=True)
     if asked and (args.ask or first and at_terminal()):
         answers_file = root / "employee.yml" if clone is not None else root / completeness.ANSWERS
         for question in asked:
@@ -1442,7 +1443,7 @@ def _main():
         print("Follow the owner pairing steps in README.md to connect your first bot.")
     if light and not lacking:
         paired = bool(preferences["tokenPresent"] and status.get("owner"))
-        print("\n" + completeness.render_new(final, full, before, paired, pwd.getpwuid(os.getuid()).pw_name), flush=True)
+        print("\n" + completeness.render_new(final, full, before, paired, pwd.getpwuid(os.getuid()).pw_name, unsure), flush=True)
         return 0 if paired else completeness.INCOMPLETE
     if not final["complete"]:
         return completeness.INCOMPLETE   # a loud refusal at the end: the list above says what and who (С134)

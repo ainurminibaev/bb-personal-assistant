@@ -390,6 +390,40 @@ def core_missing(report, registry):
     return [row["name"] for row in report["missing"] if registry[row["name"]].get("core")]
 
 
+AGENTS = {"codex": ("Codex", ("codex", "login", "status"), "codex login"),
+          "claude-code": ("Claude Code", ("claude", "auth", "status"), "claude auth login")}
+
+
+def signed_in(command, which=None):
+    """The agent's own word: True, False, or None when it cannot be asked. What it prints (an address, a plan) is not kept."""
+    program = (which or tools.Account().which)(command[0]) or shutil.which(command[0])
+    if not program:
+        return None
+    try:
+        code = subprocess.run([program, *command[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=30).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {0: True, 1: False}.get(code)
+
+
+def agent_for_a_new_one(providers, signed=signed_in):
+    """(why a new assistant cannot start, what to say when that is not known): the agents it can work on, and their sign-in."""
+    providers = providers if isinstance(providers, list) else providers.get("providers", [])
+    here = [AGENTS[p["id"]] for p in providers if p.get("id") in AGENTS and p.get("available")]
+    if not here:
+        return ("в BB нет ни Codex, ни Claude Code. Откройте BB → Settings → Providers, поставьте один из них, войдите в свой "
+                "аккаунт и повторите команду"), ""
+    answers = [(name, signed(command), login) for name, command, login in here]
+    if any(answer for _, answer, _ in answers):
+        return "", ""
+    unknown = [name for name, answer, _ in answers if answer is None]
+    if unknown:
+        return "", f"Вход в {' и '.join(unknown)} не проверен: бот не ответит, пока вы не войдёте в свой аккаунт."
+    return ("вход не выполнен: " + "; ".join(f"{name} – {login}" for name, _, login in answers) +
+            ". Войдите в свой аккаунт в BB → Settings → Providers или этой командой в терминале и повторите установку"), ""
+
+
 def _server_how(name, account):
     """How a person puts one line of the server on their own machine: this account stays, no other is made."""
     if name == "bb-isolation":
@@ -401,7 +435,7 @@ def _server_how(name, account):
     return f"sudo python3 setup.py server-modules --account {account}{more[name]}"
 
 
-def render_new(report, registry, problems, paired, account):
+def render_new(report, registry, problems, paired, account, unsure=""):
     """The end of a new assistant's installation, for a person who sees it for the first time."""
     why = {name: wrong if item != "root" else _server_how(name, account)
            for rows, item, wrong, _ in reversed(problems) for name in rows.split(", ")}
@@ -415,6 +449,7 @@ def render_new(report, registry, problems, paired, account):
     lines.append("")
     lines.append("УСТАНОВКА ЗАКОНЧЕНА. Бот привязан: напишите ему в личку." if paired else
                  "ГОТОВ К ШАГУ 3 README: создайте бота и привяжите его к себе. Потом повторите эту же команду.")
+    lines += [unsure] if unsure else []
     lines.append("Пока бот отвечает только вам и только в личке. Открыть его другим людям можно будет в следующей версии.")
     return "\n".join(lines)
 

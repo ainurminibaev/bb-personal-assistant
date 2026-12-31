@@ -40,7 +40,7 @@ Allow 30–40 minutes: setup itself takes 5–15, the rest is signing the agent 
 
    Check: `bb personal-assistant doctor` answers “Coordinator and project verified”.
 
-5. **Codex:** open the assistant's project in BB. If there is a “Codex hooks” card, allow the `guest-thread-guard` hook: it keeps other people's conversations from managing BB. Without it the bot works and that guard does not.
+5. **Codex:** open the assistant's project in BB. If there is a “Codex hooks” card, allow the `guest-thread-guard` hook: it keeps other people's conversations from managing BB. In a new installation the bridge keeps people out without it, so the bot works anyway. Allow it all the same: in the next version opening the bot to others will depend on this guard.
 
 ### What you can add later
 
@@ -51,7 +51,7 @@ The bot answers without any of this. After each item run the command of step 2 a
 | The agent's own browser (Linux) | the agent opens sites, signs in to accounts and reads pages | once, as root: `sudo python3 setup.py tools prepare-browser-user --account <your account>`. It lets this account's services run while nobody is logged in |
 | Node seen only by the terminal (nvm and the like) | large command output does not fill the conversation's memory | setup shows the path and a ready command that makes a link; repeat it after changing the Node version |
 | Server services: speech, PDF | voice messages transcribed on your server, PDF documents | once, as root: `sudo python3 setup.py server-modules --account <your account>` |
-| An OpenAI key | the bot settles small things itself: which reaction to give, which icon a topic gets. Answers in the private chat need no key | the same command with `--openai-key-from <file with the key>` |
+| An OpenAI key | the bot settles small things itself: which reaction to give, which icon a topic gets. Answers in the private chat need no key | the same command with `--openai-key-from <file with the key>`. The file must be readable by you only (`chmod 600`); setup copies the key into the service, and you can delete the file afterwards |
 | BB port isolation | other accounts of the same server cannot open your BB. Not needed when the server is yours alone. It does not protect from people in Telegram | as root, [docs/install.md](docs/install.md#bb-port-isolation) |
 
 ### If something goes wrong
@@ -112,6 +112,8 @@ skills in `shared/`, one folder per employee. See [docs/organization.md](docs/or
 5. Check the provider's sign-in and quota on the execution host. When delivery is uncertain, check the original BB thread and the Telegram chat before repeating a task that changes data.
 
 ## Privacy and access
+
+What is said of groups and participants is for a digital employee and for assistants installed before 0.4.76. In a new assistant groups are closed.
 
 Every Telegram conversation is its own BB thread in the same project: your private chat, each group or topic, and (for a digital employee) each person you approved. All threads share the workspace, instructions, skills and connections. A conversation with anyone but you is a guest thread: `setup.py` installs a guard hook for Codex and Claude Code that keeps every tool there but blocks managing BB, reading other threads and opening the BB data directory. Codex runs a new or changed hook only after you allow it on the "Codex hooks" card in BB. The guard checks commands, not intentions; the agent instructions and acceptance scenarios cover the rest. [Hook details](hooks/README.md).
 

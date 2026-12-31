@@ -133,7 +133,7 @@ class Decide(Folder):
 
 class Runs(Folder):
     """setup up to the first plugin; what BB and the server answer is the test's."""
-    PREFLIGHT, PROVIDERS, QUESTIONS = [], [{"id": "codex", "available": True}], []
+    PREFLIGHT, PROVIDERS, QUESTIONS, SIGNED = [], [{"id": "codex", "available": True}], [], True
 
     def run_setup(self, *extra, projects=(), plugins=(), tty=False, answers=()):
         self.calls, self.seen = [], []
@@ -161,6 +161,7 @@ class Runs(Folder):
         with patch.object(sys, "argv", argv), patch.object(setup, "bb", fake_bb), \
                 patch.object(setup, "at_terminal", lambda: tty), patch("builtins.input", lambda text="": next(asked)), \
                 patch.object(setup.completeness, "questions", return_value=self.QUESTIONS), \
+                patch.object(setup.completeness.agent_for_a_new_one, "__defaults__", (lambda command: self.SIGNED,)), \
                 patch.object(setup.completeness, "facts_of", return_value=(None, MagicMock())), \
                 patch.object(setup.completeness, "standing", return_value={}), \
                 (patch.object(setup.completeness, "preflight", return_value=[]) if self.PREFLIGHT is not None else contextlib.nullcontext()), \
@@ -243,11 +244,39 @@ class Light(Runs):
             self.assertIn("не выполнены предусловия", self.go("--yes", "--moved"))
         self.assertFalse(self.path.exists())
 
-    def test_without_an_agent_in_bb_nothing_starts(self):
-        for providers in ([], [{"id": "codex", "available": False}], {"providers": []}):
+    def test_without_an_agent_it_works_on_nothing_starts(self):
+        for providers in ([], [{"id": "codex", "available": False}], {"providers": []}, [{"id": "acp-other", "available": True}]):
             with patch.object(self, "PROVIDERS", providers):
-                self.assertIn("ни одного готового агента", self.run_setup("--yes"))
+                self.assertIn("нет ни Codex, ни Claude Code", self.run_setup("--yes"))
+        with patch.object(self, "SIGNED", False):
+            self.assertIn("вход не выполнен: Codex – codex login", self.run_setup("--yes"))
         self.assertFalse(self.path.exists())
+        with patch.object(self, "SIGNED", None):
+            self.assertIn("stopped at the first plugin", self.run_setup("--yes"))
+
+    def test_one_signed_in_agent_is_enough(self):
+        both = [{"id": "codex", "available": True}, {"id": "claude-code", "available": True}]
+
+        def said(codex, claude):
+            return setup.completeness.agent_for_a_new_one(both, lambda command: {"codex": codex, "claude": claude}[command[0]])
+        for pair in ((True, False), (None, True), (True, None)):
+            self.assertEqual(said(*pair), ("", ""))
+        self.assertIn("Claude Code не проверен", said(False, None)[1])
+        self.assertIn("claude auth login", said(False, False)[0])
+
+    def test_the_agent_is_asked_and_its_words_are_not_shown(self):
+        program = self.root / "agent"
+
+        def answer(text):
+            program.write_text(f"#!/bin/sh\n{text}\n")
+            program.chmod(0o755)
+            return setup.completeness.signed_in(("agent", "status"), lambda name: str(program))
+        with patch("builtins.print") as printed:
+            self.assertIs(answer("echo ann@example.com; exit 0"), True)
+            self.assertIs(answer("echo no >&2; exit 1"), False)
+            self.assertIsNone(answer("exit 2"))   # an older one without this command
+        printed.assert_not_called()
+        self.assertIsNone(setup.completeness.signed_in(("fp-no-such-agent", "status"), lambda name: None))
 
     def test_questions_are_asked_at_a_terminal_and_listed_without_one(self):
         question = [{"name": "agent-mail", "question": "Почта?", "recommended": "yes"}]
