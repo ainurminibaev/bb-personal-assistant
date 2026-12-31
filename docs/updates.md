@@ -146,7 +146,12 @@ python3 setup.py update-copy list
 
 There are two archives with paths from the root of the disk: `files.tar`, and `programs.tar` with the files of the former versions, which BB
 deletes when it replaces them. Unpack both as the account, never as root: `tar -xf - -C / < files.tar`. The databases go back while BB is
-stopped. A `bb.db` put back without `programs.tar` names versions that are not on the disk, and BB shows the plugins as missing. Of a `bb.db` over 1 GB the copy has only the tables of the plugins,
+stopped. A `bb.db` put back without `programs.tar` names versions that are not on the disk, and BB shows the plugins as missing.
+`programs.tar` has the bridge and the platform only. When another plugin was updated after the copy, the returned `bb.db` names its former
+folder too, and that plugin is shown as missing. So before the databases go back, write down `bb plugin list` and compare it with the table
+`plugins` of the `bb.db` in the copy (`id`, `version`, `root_dir`). After BB starts, bring each such plugin to the version that stood before the
+way back: `bb plugin update <id>`. It refuses with «current» when there is nothing newer than the missing version; then the plugin needs a newer
+release. Never `bb plugin remove` it: that deletes its settings, secrets and files. Of a `bb.db` over 1 GB the copy has only the tables of the plugins,
 `bb-plugins.db`: BB's own database then stays in its place, the former versions are put back by `bb plugin update`, and a lost setting or
 record is taken from the copy row by row. Never put `bb-plugins.db` in the place of `bb.db`.
 
