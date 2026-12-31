@@ -135,16 +135,19 @@ python3 setup.py update-copy list
 ```
 
 - `make` runs the acceptance and remembers its red lines, copies the databases of the bridge, the schedules and BB, the data of the plugins, the
-  settings of the agents, the cases. It refuses when there is no room for two copies or an earlier update is unfinished. Of a `bb.db` over
-  1 GB only the tables of the plugins are copied. The copy lies in `/var/backups`, closed to everybody but root.
-- `accept` checks that the promised versions stand, opens the copy, runs the acceptance itself and removes the previous copy only when no red
-  line is new. A line a person has read and leaves is named: `--known <check>`.
+  settings of the agents, the cases. It refuses when there is no room for two copies or an earlier update is unfinished. A copy whose making
+  was killed is removed by the next `make`. The copy lies in `/var/backups`, closed to everybody but root.
+- `accept` checks that the promised versions stand, opens the copy, runs the acceptance itself and removes the previous copy only when nothing
+  is worse: no new red line, and no check that had an answer before and has none now (`programs` may wait for its next runs). A line a person
+  has read and leaves is named: `--known <check>`. When a failed update was mended by newer versions, name them: `--to-bridge`, `--to-platform`.
 - `undone` removes the copy of a failed attempt when the former versions stand again. The previous copy stays.
 - A copy is known by `made-by-update.json` in it, not by its name. A folder without it, a link, a folder of another installation or of another
   place is never touched. An interrupted removal is finished by the next `accept`.
 
 The files are one archive, `files.tar`, with paths from the root of the disk. Unpack it as the account, never as root:
-`tar -xf - -C / < files.tar`; the databases go back while BB is stopped.
+`tar -xf - -C / < files.tar`; the databases go back while BB is stopped. Of a `bb.db` over 1 GB the copy has only the tables of the plugins,
+`bb-plugins.db`: BB's own database then stays in its place, the former versions are put back by `bb plugin update`, and a lost setting or
+record is taken from the copy row by row. Never put `bb-plugins.db` in the place of `bb.db`.
 
 ## Plugins that only carry skills follow their tag
 

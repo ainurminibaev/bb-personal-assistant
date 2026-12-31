@@ -32,6 +32,7 @@ HOME = (".codex/config.toml", ".codex/hooks.json", ".codex/AGENTS.md", ".claude/
 WORK = (".bb", ".codex", ".claude", ".mcp.json", "AGENTS.md", "guest-tools.json", "local/cases", "local/traces", "local/tools-report.json")
 WHOLE_BB = 1 << 30   # a larger bb.db is not copied whole: the records of the plugins are what a rollback needs
 SHA = re.compile(r"[0-9a-f]{40}")
+WAITS = {"programs"}   # after an update this check is to wait for the next runs of the programs
 # What an account's own process does in the account's own folder: root never deletes or writes there.
 IN_HOME = r"""
 import json, os, shutil, stat, sys
@@ -108,7 +109,7 @@ def read(folder, place):
             return None, "its description is a link"
         about = json.loads((folder / ABOUT).read_text(encoding="utf-8"))
         place_of = about["installation"]
-        if about["format"] != 1 or about.get("kind") != "copy" or about["state"] not in ("made", "accepted"):
+        if about["format"] != 1 or about.get("kind") != "copy" or about["state"] not in ("making", "made", "accepted"):
             return None, "its description is of another kind"
         if not all(isinstance(place_of[k], t) for k, t in (("account", str), ("uid", int), ("data", str), ("workspace", str))):
             return None, "its description names no installation"
@@ -184,15 +185,15 @@ class Installation:
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise Refused(f"BB did not say which versions stand ({type(error).__name__}: {str(error)[:120]})") from None
 
-    def reds(self):
-        """The red lines of the acceptance: [[check, text]]. It runs whole or it is a refusal."""
+    def checks(self):
+        """The rows of the acceptance: [[check, state, the text of a red one]]. It runs whole or it is a refusal."""
         done = self.runner.run("python3", "-B", str(Path(__file__).resolve().parent / "setup.py"), "acceptance", "--workspace",
                                self.workspace, "--json", timeout=400)
         try:
             rows = json.loads(done.stdout)["rows"]
             if done.returncode not in (0, 1) or not rows:
                 raise ValueError
-            return sorted([row["check"], row["text"]] for row in rows if row["state"] == acceptance.FAIL)
+            return sorted([row["check"], row["state"], row["text"] if row["state"] == acceptance.FAIL else ""] for row in rows)
         except (ValueError, KeyError, TypeError):
             raise Refused(f"the acceptance did not run to its end (exit {done.returncode}: {(done.stderr or '').strip()[-160:]})") from None
 
@@ -259,6 +260,10 @@ def make(one, to, rollback, place=None, say=print):
     held = [folder for folder, about in unfinished(place) if same(about, one.account, one.uid, one.data)]
     if held:
         raise Refused(f"an update of this installation is not finished: {held[0]}. First `update-copy accept`, or after a rollback `update-copy undone`")
+    for folder, about, _ in copies(place):   # a copy whose making was killed: closed, with the databases in it, and of no use
+        if about and about["state"] == "making" and same(about, one.account, one.uid, one.data):
+            erase(folder, place)
+            say(f"removed: {folder} (its making was interrupted)")
     before = one.versions()
     if before == to:
         raise Refused("the versions of --to stand already: the copy is made before the update")
@@ -276,11 +281,14 @@ def make(one, to, rollback, place=None, say=print):
     free = shutil.disk_usage(place).free
     if free < 2 * size:
         raise Refused(f"no room for two copies in {place}: {2 * size >> 20} MB needed, {free >> 20} MB free. Nothing was updated")
-    reds = one.reds()
+    checks = one.checks()
     made_at = now()
     folder = place / f"vallis-update-{one.account}-{made_at:%Y%m%dT%H%M%SZ}"
+    about = {"format": 1, "kind": "copy", "what": "copy before an update", "installation": one.about(), "from": before, "to": to,
+             "made_at": made_at.isoformat(timespec="seconds"), "accepted_at": None, "state": "making", "made_by": "setup.py update-copy"}
     folder.mkdir(mode=0o700)
     try:
+        write(folder, about)
         names = [copy_base(source, folder / name) for name, source in bases.items()]
         # The account reads its own files and root keeps one closed archive: nothing of the account's is unpacked by root.
         fresh = os.open(folder / "files.tar", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -297,16 +305,16 @@ def make(one, to, rollback, place=None, say=print):
         guard = Path(f"/etc/vallis-guest-guard/{one.uid}.json")
         if guard.is_file():
             shutil.copy(guard, folder / "guard.json")
-        about = {"format": 1, "kind": "copy", "what": "copy before an update", "installation": one.about(), "from": before, "to": to,
-                 "made_at": made_at.isoformat(timespec="seconds"), "accepted_at": None, "state": "made", "made_by": "setup.py update-copy",
-                 "databases": names, "files": {"files.tar": digest(folder / "files.tar")}, "red_before": reds, "rollback": rollback}
+        about = {**about, "state": "made", "databases": names, "files": {"files.tar": digest(folder / "files.tar")},
+                 "checks_before": checks, "rollback": rollback}
         check(folder, about)
         write(folder, about)
         wrong = rollback and one.in_home("write", rollback, {**about, "kind": "rollback"})
         if wrong:
             raise Refused(f"{rollback}: {wrong}")
     except BaseException:
-        shutil.rmtree(folder)   # made a moment ago by this very call
+        # made a moment ago by this very call; the description goes last here too
+        erase(folder, place) if (folder / ABOUT).exists() else shutil.rmtree(folder)
         raise
     say(f"copy: {folder}")
     return folder
@@ -330,21 +338,41 @@ def remove(one, folder, about, place, say):
     say(f"removed: {folder}")
 
 
-def accept(one, known=(), place=None, say=print):
+def worse(before, after, known):
+    """What the acceptance says worse than before the update: a red line that is new or says something else, and a check that had
+    an answer and has none now — a bridge that keeps silent must not pass for a good one."""
+    lines = []
+    for check_, state, text in after:
+        if state == acceptance.FAIL and [check_, state, text] not in before:
+            lines.append((check_, text + "".join(f"\n  before: {old}" for name, was, old in before if name == check_ and was == acceptance.FAIL)))
+    count = lambda rows, name, *states: sum(1 for row in rows if row[0] == name and row[1] in states)
+    for name in sorted({row[0] for row in before if row[1] in (acceptance.OK, acceptance.FAIL)}):
+        if not count(after, name, acceptance.OK, acceptance.FAIL, acceptance.OWNER, acceptance.UNCHECKED):
+            lines.append((name, "this check is not in the acceptance any more"))
+        elif name not in WAITS and count(after, name, acceptance.UNCHECKED) > count(before, name, acceptance.UNCHECKED):
+            lines.append((name, f"{acceptance.UNCHECKED}; before the update it had an answer"))
+    return [line for line in lines if line[0] not in known]
+
+
+def accept(one, known=(), named=None, place=None, say=print):
+    """`named`: the versions a person says stand now, when a failed update was mended by a newer one."""
     place = place or PLACE
     folder, about = pending(one, place)
-    stands = one.versions()
-    if stands != about["to"]:
-        raise Refused(f"other versions stand than the copy was made for: {brief(stands)}, not {brief(about['to'])}. Nothing was removed")
+    stands, want = one.versions(), named or about["to"]
+    if stands != want:
+        raise Refused(f"other versions stand: {brief(stands)}, not {brief(want)}. Nothing was removed. If the update was mended by newer "
+                      "versions, name them with --to-bridge and --to-platform")
+    if stands == about["from"]:
+        raise Refused("the former versions stand: after a rollback it is `update-copy undone`")
     check(folder, about)
-    before, after = [tuple(row) for row in about["red_before"]], [tuple(row) for row in one.reds()]
-    fresh = [row for row in after if row not in before and row[0] not in known]
-    if fresh:
-        lines = "".join(f"\n- {name}: {text}" + "".join(f"\n  before: {old}" for check_, old in before if check_ == name) for name, text in fresh)
-        raise Refused(f"the acceptance has red lines that were not there before the update; nothing was removed:{lines}\n"
-                      "Go back, or, when a person has read a line and leaves it, repeat with --known <check>")
-    about = {**about, "state": "accepted", "accepted_at": now().isoformat(timespec="seconds"), "red_after": [list(row) for row in after],
-             "known": sorted(set(known))}
+    after = one.checks()
+    lines = worse([list(row) for row in about["checks_before"]], after, known)
+    if lines:
+        raise Refused("the acceptance is worse than before the update; nothing was removed:" + "".join(f"\n- {name}: {text}" for name, text in lines)
+                      + "\nGo back, or, when a person has read a line and leaves it, repeat with --known <check>")
+    # `to` stays as it was: the description in the rollback folder is compared with it
+    about = {**about, "state": "accepted", "accepted_at": now().isoformat(timespec="seconds"), "accepted_versions": stands,
+             "checks_after": after, "known": sorted(set(known))}
     write(folder, about)
     say(f"accepted: {folder}")
     sweep(one, folder, place, say)
@@ -388,7 +416,7 @@ def show(place=None, say=print):
                 say(f"{folder}: not touched, {why}")
             continue
         size = sum(p.lstat().st_size for p in folder.rglob("*"))
-        say(f"{folder}: {about['installation']['account']}, {about['state']}, from {brief(about['from'])} to {brief(about['to'])}, "
+        say(f"{folder}: {about['installation']['account']}, {about['state']}, from {brief(about['from'])} to {brief(about.get('accepted_versions') or about['to'])}, "
             f"{size >> 20} MB")
     say(f"folders that are not such copies, never touched: {others}")
 
@@ -420,14 +448,21 @@ def main(argv):
         else:
             one.add_argument("--data", help="needed only when the account has several installations")
         if name == "accept":
-            one.add_argument("--known", action="append", default=[], metavar="CHECK", help="a new red line a person has read and leaves")
+            one.add_argument("--known", action="append", default=[], metavar="CHECK", help="a line a person has read and leaves")
+            one.add_argument("--to-bridge", type=version, metavar="VERSION:COMMIT", help="both, when a newer version mended the update")
+            one.add_argument("--to-platform", type=version, metavar="VERSION:COMMIT")
     args = parser.parse_args(argv)
     if os.geteuid() != 0:
         raise SystemExit("Run as root: the copies are closed to the account.")
     if args.action == "list":
         return show()
+    if args.action == "accept" and bool(args.to_bridge) != bool(args.to_platform):
+        parser.error("name both versions: --to-bridge and --to-platform")
     try:
         uid = pwd.getpwnam(args.account).pw_uid
+    except KeyError:
+        raise SystemExit(f"no account {args.account}") from None
+    try:
         # for root's own installation setup.py holds the lock already
         with contextlib.nullcontext() if uid == os.getuid() else installation_lock.hold(uid, 60):
             if args.action == "make":
@@ -439,11 +474,15 @@ def main(argv):
                 raise Refused("no unfinished update of this account" if not found else "several installations: name one with --data")
             where = found[0]
             one = Installation(args.account, where["data"], where["workspace"], where.get("url"), where.get("project"))
-            return accept(one, args.known) if args.action == "accept" else undone(one)
-    except KeyError:
-        raise SystemExit(f"no account {args.account}") from None
+            if args.action == "undone":
+                return undone(one)
+            return accept(one, args.known, args.to_bridge and {"bridge": args.to_bridge, "platform": args.to_platform})
     except (Refused, installation_lock.Busy, installation_lock.NotOurs) as error:
         raise SystemExit(f"update-copy: {error}") from None
+    except subprocess.TimeoutExpired as error:
+        raise SystemExit(f"update-copy {args.action}: the files were not read within {error.timeout:.0f} s") from None
+    except (OSError, sqlite3.Error, tarfile.TarError) as error:   # no room, a locked database: a reason, not a traceback
+        raise SystemExit(f"update-copy {args.action}: {type(error).__name__}: {error}") from None
 
 
 if __name__ == "__main__":

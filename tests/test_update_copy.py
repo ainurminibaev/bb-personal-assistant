@@ -26,7 +26,7 @@ class UpdateCopy(unittest.TestCase):
         self.top = Path(temporary.name).resolve()
         self.place = self.top / "backups"
         self.place.mkdir()
-        self.said, self.reds = [], []
+        self.said, self.reds, self.rows = [], [], [["bot_privacy", "OK"], ["programs", "OK"]]
         self.one = self.installation("one")
         self.second = 0
         clock = uc.now
@@ -53,7 +53,8 @@ class UpdateCopy(unittest.TestCase):
         (home / "work" / "local" / "cases" / "c-1.md").write_text("a case")
         one = uc.Installation(ME, data, home / "work")
         one.home = str(home)
-        one.reds = lambda: [list(row) for row in self.reds]
+        states = {"OK": uc.acceptance.OK, "UNCHECKED": uc.acceptance.UNCHECKED}
+        one.checks = lambda: sorted([[name, uc.acceptance.FAIL, text] for name, text in self.reds] + [[n, states[s], ""] for n, s in self.rows])
         self.stand(one, V[0])
         return one
 
@@ -155,7 +156,8 @@ class UpdateCopy(unittest.TestCase):
         self.refused(self.accept, "keys: a file")
         self.reds = [["composition", "another part"]]                         # the same check speaks of something else
         self.refused(self.accept, "before: one part")
-        self.reds = [["composition", "one part"]]                             # one went away
+        self.reds = [["composition", "one part"]]                             # one was mended
+        self.rows.append(["rights", "OK"])
         self.accept()
 
     def test_a_line_a_person_has_read_is_recorded(self):
@@ -166,7 +168,90 @@ class UpdateCopy(unittest.TestCase):
         self.reds = [["keys", "a file"]]
         self.accept(known=["keys"])
         about = json.loads((folder / uc.ABOUT).read_text())
-        self.assertEqual((about["known"], about["red_after"]), (["keys"], [["keys", "a file"]]))
+        self.assertEqual(about["known"], ["keys"])
+        self.assertIn(["keys", uc.acceptance.FAIL, "a file"], about["checks_after"])
+
+    def test_a_check_without_an_answer_is_not_a_good_one(self):
+        self.update(1)
+        self.make(2)
+        self.stand(self.one, V[2])
+        self.rows = [["bot_privacy", "UNCHECKED"], ["programs", "OK"]]    # the bridge keeps silent
+        self.refused(self.accept, "bot_privacy: не проверено")
+        self.rows = [["programs", "OK"]]
+        self.refused(self.accept, "bot_privacy: this check is not in the acceptance any more")
+        self.rows = [["bot_privacy", "OK"], ["programs", "UNCHECKED"]]    # they wait for their next runs
+        self.accept()
+        self.assertEqual(len(self.lie()), 1)
+
+    def test_the_programs_must_still_be_there_and_not_red(self):
+        self.make(1)
+        self.stand(self.one, V[1])
+        self.rows = [["bot_privacy", "OK"]]
+        self.refused(self.accept, "programs: this check is not")
+        self.reds = [["programs", "one is broken"]]
+        self.refused(self.accept, "programs: one is broken")
+
+    def test_a_check_that_had_no_answer_before_does_not_hold(self):
+        self.rows = [["bot_privacy", "UNCHECKED"]]
+        self.make(1)
+        self.stand(self.one, V[1])
+        self.accept()
+
+    def test_a_failed_update_mended_by_a_newer_version(self):
+        self.update(1)
+        folder = self.make(2, rollback=self.rollback(self.one, 2))
+        self.stand(self.one, V[3])
+        self.refused(self.accept, "--to-bridge and --to-platform")
+        self.refused(lambda: self.accept(named=V[2]), "other versions stand")
+        self.accept(named=V[3])
+        about = json.loads((folder / uc.ABOUT).read_text())
+        self.assertEqual((about["to"], about["accepted_versions"]), (V[2], V[3]))
+        self.assertEqual(self.lie(), [folder.name])
+        self.stand(self.one, V[0])
+        last = self.make(1)
+        self.stand(self.one, V[1])
+        self.accept()
+        self.assertEqual(self.lie(), [last.name])
+        self.assertEqual(list(Path(self.one.home).glob("*rollback-*")), [])
+
+    def test_the_former_versions_are_not_an_accepted_update(self):
+        self.make(1)
+        self.refused(lambda: self.accept(named=V[0]), "after a rollback")
+
+    def killed(self, one):
+        """The process goes away without any cleaning: only what lies on the disk is left."""
+        pid = os.fork()
+        if not pid:
+            try:
+                with patch.object(uc, "digest", lambda path: os._exit(9)):
+                    uc.make(one, V[1], None, self.place, lambda text: None)
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
+
+    def test_a_killed_making_is_cleaned_by_the_next_one(self):
+        other = self.installation("two")
+        self.killed(self.one)
+        self.second = 10
+        self.killed(other)
+        mine, theirs = [next(p for p in self.place.iterdir() if json.loads((p / uc.ABOUT).read_text())["installation"]["data"] == one.data)
+                        for one in (self.one, other)]
+        self.assertTrue((mine / "bridge.db").exists())
+        self.refused(self.accept, "no unfinished update")
+        self.refused(lambda: uc.undone(self.one, self.place, self.said.append), "no unfinished update")
+        self.second = 30
+        fresh = self.update(1)
+        self.assertEqual(self.lie(), sorted([theirs.name, fresh.name]))
+        self.assertIn(f"removed: {mine} (its making was interrupted)", self.said)
+
+    def test_a_failure_is_told_without_a_traceback(self):
+        account = ["--account", ME, "--data", self.one.data, "--workspace", self.one.workspace]
+        to = ["--to-bridge", f"1.0.1:{'1' * 40}", "--to-platform", f"2.0.1:{'5' * 40}"]
+        for error in (OSError(28, "No space left"), sqlite3.OperationalError("locked"), uc.subprocess.TimeoutExpired("tar", 900)):
+            with self.subTest(type(error).__name__), patch.object(uc, "make", side_effect=error), patch.object(uc.os, "geteuid", return_value=0), \
+                    self.assertRaises(SystemExit) as caught:
+                uc.main(["make", *account, *to])
+            self.assertTrue(str(caught.exception).startswith("update-copy make: "))
 
     def test_an_unfinished_update_stops_the_next_one(self):
         folder = self.make(1)
@@ -289,7 +374,7 @@ class UpdateCopy(unittest.TestCase):
         """Copies described by hand before this command: no red lines, no sums of files, root's account is called "owner"."""
         folder = self.update(1)
         about = json.loads((folder / uc.ABOUT).read_text())
-        for key in ("files", "red_before", "red_after", "known"):
+        for key in ("files", "checks_before", "checks_after", "accepted_versions", "known"):
             about.pop(key)
         if os.getuid() == 0:
             about["installation"]["account"] = "owner"
