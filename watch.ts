@@ -233,6 +233,9 @@ function local(ms: number, zone?: string): { day: string; time: string; zone: st
 /** Which notice of the day this one is. Told before the version with the count: how many were today is not known, and it is not said. */
 const ofDay = (w: Watch, day: string) => w.today ? (w.today.day === day ? w.today.n : 0) + 1 : w.notices ? undefined : 1;
 
+/** What is sent: BB shows the parts of a message one right after the other, so the line ends in the first one; the mark stays at the beginning of the second. */
+export const noticeParts = (text: string, service?: string) => (service ? [`${text}\n`, service] : [text]).map(text => ({ type: "text" as const, text }));
+
 /**
  * С29: the first line tells one notice from another — who wrote, how much, when, which one today; what the person wrote is
  * not in it. The command and the mark are the last line, a part of the message by itself: the bridge looks for the mark at

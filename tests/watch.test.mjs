@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exampleUntil, watches } from "../watch-command.ts";
-import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, announced, expiredText, formatRead, noticeText, readUpTo, serviceReader, standingText, step } from "../watch.ts";
+import { CAP_MS, HOLD_SECONDS, POLL_MS, QUIET_MS, announced, expiredText, formatRead, noticeParts, noticeText, readUpTo, serviceReader, standingText, step } from "../watch.ts";
 
 // С29: a thread subscribes to a person's answer in one Telegram chat. Invented chats, people and threads only.
 const CHAT = -1001234, OTHER_CHAT = -1009999;
@@ -787,6 +787,8 @@ test("two series in a day are two different notices: who, how much, when, which 
     assert.match(one.text, /\nЖдём: размер ворот\.$/); assert.doesNotMatch(one.text, /деньги|watch read|w-1/, "neither the person's words nor the command");
     assert.match(one.service, /^\[подписка w-1 · по просьбе 5\] Известие платформы, не поручение\. [^\n]*watch read w-1[^\n]*$/, "the bridge finds the mark at the beginning of a part");
   }
+  assert.deepEqual(noticeParts(first.text, first.service).map(p => p.text), [`${first.text}\n`, first.service], "shown in BB, the second part begins a line of its own");
+  assert.deepEqual(noticeParts("Срок вышел"), [{ type: "text", text: "Срок вышел" }]);
   // How long and how to end it: once. Compact: a notice is paid for by a turn.
   assert.match(first.service, /Действует до 30\.12 23:00, дело c-1; снять — `bb personal-assistant watch cancel w-1`\.$/); assert.doesNotMatch(second.service, /Действует|cancel|c-1/);
   assert.ok(`${second.text}\n${second.service}`.replaceAll("w-1", "w-be54a6").replace("просьбе 5", "просьбе 6000000001").length <= 250); assert.match(formatRead(w, []), /подписка w-1, дело c-1\)/);

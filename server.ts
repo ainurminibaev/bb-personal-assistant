@@ -39,7 +39,7 @@ import { registerTelegramIntegrationTools } from "./integrations/tools.ts";
 import type { TrustedCaller } from "./integrations/provider.ts";
 import { livePlatformTools, liveToolRpc } from "./live-tools.ts";
 import { registerPlatformMcp } from "./live-tools-mcp.ts";
-import { POLL_MS, serviceReader } from "./watch.ts";
+import { POLL_MS, noticeParts, serviceReader } from "./watch.ts";
 import { watches, WATCH_USAGE } from "./watch-command.ts";
 import { askedByOwner, isOwner, ownerConversation, readOwnerConversation } from "./owner-conversation.ts";
 import { RECALL_USAGE, recalls, UNAVAILABLE } from "./recall-command.ts";
@@ -351,7 +351,7 @@ export default async function personalAssistant(bb: BbPluginApi) {
       .some(t => t.id === threadId),
     ancestors: async threadId => (await sdkThreads.experimental_listAncestors?.({ threadIds: [threadId] }))
       ?.threads.find(t => t.threadId === threadId)?.ancestorIds ?? [],
-    send: async (threadId, text, service) => { await sdkThreads.send({ threadId, mode: "queue-if-active", input: [text, ...(service ? [service] : [])].map(text => ({ type: "text", text })) }); },
+    send: async (threadId, text, service) => { await sdkThreads.send({ threadId, mode: "queue-if-active", input: noticeParts(text, service) }); },
     zone: () => bridgeZone(bb.sdk, Date.now() + 2000),
     reader: serviceReader(resolveCaller, (caller, action, params) =>
       integrations.telegram.callAction(caller as TrustedCaller, action, params) as never),
