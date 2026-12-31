@@ -4,6 +4,8 @@
 
 Needs bridge 0.9.131, the bridge first, the platform right after it, and Tool Catalog 0.4.3.
 
+- A request to confirm work already begun says what was asked, what is done, what is missing and what follows, without inner reasons. A senior agent
+  entrusts a junior one that knows the data and has access to enter them itself, then checks the result.
 - Copies made before an update no longer pile up: `setup.py update-copy make` before it, `accept` after it. The previous copy is removed only
   when the acceptance has no new red line; after a rollback `undone` removes the copy of the failed attempt. See docs/updates.md.
 

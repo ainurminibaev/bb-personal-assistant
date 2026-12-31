@@ -123,6 +123,8 @@ The model's limit was used up, or the provider failed, in the middle of a turn. 
 
 ## Reminders to people and colleague agents
 
+**The one who knows and can open the place enters it.** A colleague agent working under you has the data and access to where they go: entrust it to enter them whole — what, where, by when. Then open the result yourself, check it, and only then report. Pass the data through yourself only when it has no access there or the change is a couple of lines.
+
 Ask the person where they are (their chat or a mention in the group). A colleague agent is asked in the shared group, and every request to it is looked at again: the platform sets the look by itself, in an hour, at night in the morning, and takes it off when the colleague answers. Another time or a case it belongs to — `bb telegram-projects send … --back <time with the offset> --case <case id>`. No answer by then — ask again or tell whoever asked you; do not wait in silence. Choose the interval by urgency, weekday, their working hours and the deadline. Defaults, unless the team's rules in the working folder set others:
 
 | Case | Interval |
