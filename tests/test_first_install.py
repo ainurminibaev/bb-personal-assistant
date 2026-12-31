@@ -390,13 +390,22 @@ class Confirmed(Folder):
 class Acceptance(Folder):
     OPEN, CLOSED = {"required": False, "state": "open", "missing": []}, {"required": True, "state": "closed", "missing": ["release"]}
 
+    def setUp(self):
+        super().setUp()
+        self.home = self.root.parent / "home"
+        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(self.home / ".codex")}))
+        self.guard(True)
+
+    def guard(self, closed, root=None):
+        return setup.install_guest_guard(PACKAGE, root or self.root, "/data/bb", user_level=True, home=self.home, owner_only=closed).with_suffix(".json")
+
     def row(self, gate, keeps=True, report=None):
         def bb(*args):
             self.assertEqual(json.loads(Path(args[-1]).read_text()), {})
             if gate is None:
                 raise subprocess.CalledProcessError(1, "bb")
             return gate
-        row = acceptance.check_people(self.root, bb, report, lambda: keeps)
+        row = acceptance.check_people(self.root, bb, report, lambda: keeps, self.home)
         return row and (row["state"], row["text"])
 
     def test_one_that_stood_before(self):
@@ -412,6 +421,52 @@ class Acceptance(Folder):
         self.assertIn("мост", self.row(self.CLOSED, keeps=False)[1])
         for gate, keeps in ((self.CLOSED, False), (self.OPEN, True), (None, True)):
             self.assertEqual(self.row(gate, keeps)[0], acceptance.FAIL)
+
+    def test_the_guard_of_a_new_one_says_the_owner_only(self):
+        first_install.write(self.root, True, "1")
+        settings = self.guard(True)
+        whole = settings.read_text()
+        for text in ('{"dataDir": "/data/bb"}', '{"dataDir": "/data/bb", "ownerOnly": "true"}', "{", "[]"):
+            settings.write_text(text)
+            state, said = self.row(self.CLOSED)
+            self.assertEqual(state, acceptance.FAIL, text)
+            self.assertIn(".codex/hooks.json", said)
+        settings.unlink()
+        self.assertEqual(self.row(self.CLOSED)[0], acceptance.FAIL)
+        settings.write_text(whole)
+        self.assertEqual(self.row(self.CLOSED)[0], acceptance.OK)
+        for place, state in ((self.root, acceptance.FAIL), (self.home, acceptance.OK)):   # the account has none without folders of conversations
+            for config in (place / ".claude/settings.json", place / ".codex/hooks.json"):
+                stood = config.read_text()
+                config.write_text("{}")
+                self.assertEqual(self.row(self.CLOSED)[0], state, config)
+                config.unlink()
+                self.assertEqual(self.row(self.CLOSED)[0], state, config)
+                config.write_text("{")
+                self.assertEqual(self.row(self.CLOSED)[0], acceptance.FAIL, config)
+                config.write_text(stood)
+
+    def test_a_guard_of_the_project_alone(self):
+        first_install.write(self.root, True, "1")
+        for name in (".claude/settings.json", ".codex/hooks.json"):
+            (self.home / name).unlink()
+        self.assertEqual(self.row(self.CLOSED)[0], acceptance.OK)
+
+    def test_another_guard_in_the_account(self):
+        first_install.write(self.root, True, "1")
+        other = self.guard(False, self.root.parent / "other")
+        self.assertEqual(self.row(self.CLOSED)[0], acceptance.OK)   # ours stands beside it, and one refusal is enough
+        account = self.home / ".claude/settings.json"
+        account.write_text(account.read_text().replace(str(self.root), str(self.root.parent / "other")))
+        self.assertEqual(self.row(self.CLOSED)[0], acceptance.FAIL)
+        other.write_text('{"ownerOnly": true}')
+        self.assertEqual(self.row(self.CLOSED)[0], acceptance.OK)
+
+    def test_the_guard_of_one_that_stood_before_is_not_asked(self):
+        self.guard(True).write_text('{"dataDir": "/data/bb"}')
+        self.assertIsNone(self.row(self.OPEN))
+        first_install.write(self.root, False, "1")
+        self.assertIsNone(self.row(self.OPEN))
 
     def test_lost_or_broken_is_red(self):
         lost = {"required": False, "state": "broken", "missing": ["record"]}

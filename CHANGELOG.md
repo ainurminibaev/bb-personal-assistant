@@ -10,6 +10,7 @@ Needs bridge 0.9.133, the bridge first, the platform right after it, and Tool Ca
   the next version. Installations that stand already keep their people and groups as they were.
 - Setup asks its questions at the terminal by itself, says what to do next in its last lines, and names Node that only the terminal sees.
 - When the folder is not empty, setup asks whether the assistant is new or carried over (`--first-install`, `--moved`). See docs/install.md.
+- The acceptance of a new assistant also reads the settings of its conversation guard, for Claude Code and for Codex.
 - Setup can be repeated after `/new` in the owner's private chat: it follows the conversation that leads the chat now.
 
 ## 0.4.75

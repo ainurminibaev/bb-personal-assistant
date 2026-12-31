@@ -669,7 +669,29 @@ def check_bridge_pair(bb):
                 "агент не знает, ответил ли человек на его вопрос, а просьба молчать об ответе не соблюдается", f"поставить мост {needed}")
 
 
-def check_people(root, bb, report=None, keeps=None):
+def guards_not_closed(root, home=None):
+    """Where the guard of a new assistant does not say «the owner only», in Claude Code or Codex: it holds other people out even
+    with an older bridge. The project always has it, the account only when setup put it there. Settings with our own guard are
+    asked about that one alone: another assistant's beside it lets nobody in."""
+    import homes
+    own, bad = Path(root) / ".bb" / "hooks" / GUARD.name, []
+    account = (homes.account_home(home) / ".claude/settings.json", homes.codex_home(home) / "hooks.json")
+    for config in (Path(root) / ".claude/settings.json", Path(root) / ".codex/hooks.json", *account):
+        try:
+            hooks = json.loads(config.read_text(encoding="utf-8")).get("hooks", {}).get("PreToolUse", []) if config.exists() else []
+            said = {str(h.get("command")).removeprefix("python3 ") for group in hooks for h in group.get("hooks", [])}
+            guards = [one for one in said if one.endswith(f"/.bb/hooks/{GUARD.name}")]
+            guards = [own] if str(own) in guards else guards
+            closed = (bool(guards) or config in account) and all(
+                json.loads(Path(one).with_suffix(".json").read_text(encoding="utf-8"))["ownerOnly"] is True for one in guards)
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+            closed = False
+        if not closed:
+            bad.append(str(config))
+    return bad
+
+
+def check_people(root, bb, report=None, keeps=None, home=None):
     """С188: a new assistant works with its owner only, and the platform and the bridge both keep to it. An installation from
     before the record: only said when its people are let in without the isolation of BB."""
     import first_install, setup, tempfile
@@ -692,6 +714,9 @@ def check_people(root, bb, report=None, keeps=None):
         if not (keeps or setup.bridge_keeps_people_out)():
             return _row("people", FAIL, "помощник новый, а мост не подтвердил, что бот отвечает только владельцу",
                         f"поставить мост {'.'.join(map(str, setup.PEOPLE_BRIDGE))} или новее")
+        if bad := guards_not_closed(root, home):
+            return _row("people", FAIL, "помощник новый, а защита разговоров не закрыта для других людей или её настройки не читаются: " + ", ".join(bad),
+                        "повторить установку той же командой")
         return _row("people", OK, "новый помощник: отвечает только владельцу в личке, другие люди закрыты")
     apart = [one["name"] for part in ("missing", "later", "no") for one in (report or {}).get(part, [])]
     if "bb-isolation" in apart:
@@ -811,7 +836,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
     report = composition(root, data_dir)
     rows = [
         check_bridge_pair(bb),
-        check_people(root, bb, report),
+        check_people(root, bb, report, home=home),
         check_owner_chat(status, project.get("id")),
         *filter(None, [check_owner(status, description, employee)]),
         check_colleagues(values, description, root.name, employee, clone) if clone else None,
