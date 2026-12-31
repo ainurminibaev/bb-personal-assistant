@@ -398,7 +398,8 @@ def owner_of(args, description, employee, status):
     tid = args.owner_telegram_id
     if tid is None and not status.get("owner") and not status.get("ownerExpected") and "ownerPairing" in status and not args.yes \
             and not args.owner_first_to_send_by and sys.stdin.isatty():
-        said = input("Telegram ID of the owner (a number; Enter — later): ").strip()
+        said = input("Ваш числовой Telegram ID (покажет бот @userinfobot; Enter – позже): " if args.language == "ru" else
+                     "Your numeric Telegram ID (the bot @userinfobot shows it; Enter — later): ").strip()
         tid = int(said) if said.isdigit() and int(said) > 0 else None
     return args.owner_name, tid
 
@@ -1154,8 +1155,15 @@ def _main():
     if args.arrival and args.kind != "assistant":
         raise SystemExit("--first-install and --moved are for an assistant.")
     first = arrival_of(args, root, new, installed, package) if args.kind == "assistant" else None
+    light = bool(first) or args.kind == "assistant" and first_install.says_first(first_install.read(root))
     asked = completeness.questions(full, states)
-    if asked and args.ask:
+    if light:
+        asked = completeness.without_a_key(asked, full)
+        providers = bb("provider", "list")
+        if not any(p.get("available") for p in (providers if isinstance(providers, list) else providers.get("providers", []))):
+            raise SystemExit("УСТАНОВКА НЕ НАЧАТА: в BB нет ни одного готового агента. Откройте BB → Settings → Providers, "
+                             "поставьте Codex или Claude Code, войдите в свой аккаунт и повторите команду.")
+    if asked and (args.ask or first and at_terminal()):
         answers_file = root / "employee.yml" if clone is not None else root / completeness.ANSWERS
         for question in asked:
             completeness.write_answer(answers_file, question["name"], *ask_module(question))
@@ -1180,9 +1188,13 @@ def _main():
                                         {"account": runner.profile["account"], "catalog": completeness.catalog()})
     if before:
         refusal = completeness.render_refusal(before)
-        if new:
+        if light:
+            before = completeness.terminal_node(before, max((str(t["node_min"]) for t in full.values() if t.get("node_min")), key=completeness._version))
+            print(f"Часть возможностей сейчас не поставить ({len(before)}). Установка идёт дальше, список будет в конце.", flush=True)
+        elif new:
             raise SystemExit(refusal)
-        print(refusal.replace("УСТАНОВКА НЕ НАЧАТА", "ВНИМАНИЕ: установка уже есть, идёт дальше, но"), flush=True)
+        else:
+            print(refusal.replace("УСТАНОВКА НЕ НАЧАТА", "ВНИМАНИЕ: установка уже есть, идёт дальше, но"), flush=True)
     decisions, tool_problems = tools.select(REGISTRY, args.kind, description, employee)
     if args.telegram_public_origin:
         if not decisions["telegram-integration"][0]:
@@ -1200,7 +1212,9 @@ def _main():
             sources.get(n) or REGISTRY[n]["source"] + (f" (folder {REGISTRY[n]['subdirectory']})"
                                                      if REGISTRY[n].get("subdirectory") else "") for n in extra),
               sep="\n", flush=True)
-        if not args.yes and (not sys.stdin.isatty() or input("Install [y/N]? ").lower() != "y"):
+        if first:
+            print("Займёт 5–15 минут и около 3 ГБ на диске.", flush=True)
+        if not args.yes and (not sys.stdin.isatty() or not agreed(args.language)):
             raise SystemExit("Installation requires confirmation. For unattended installation use --yes.")
     if first is not None:   # before the platform, the bridge and the hooks; not written — nothing is installed
         try:
@@ -1374,7 +1388,9 @@ def _main():
         facts, _ = completeness.facts_of(completeness.profile(root, data_dir), full)
         standing = completeness.standing(full, states, facts)
     final = completeness.result(full, states, standing, rows)
-    print(completeness.render(final), flush=True)
+    lacking = completeness.core_missing(final, full) if light else None
+    if not light or lacking:
+        print(completeness.render(final), flush=True)
     print("Полнота позже: python3 setup.py completeness --workspace " + str(root), flush=True)
     status = bb("plugin", "rpc", "call", "telegram-projects", "status")
     preferences = bb("plugin", "rpc", "call", "telegram-projects", "preferences")
@@ -1417,11 +1433,17 @@ def _main():
                 bb("plugin", "config", "personal-assistant", "set", "overdueWaits", "true")
             bb("plugin", "reload", "personal-assistant")
         print("The private chat and assistant instructions are bound to the coordinator.")
+    elif light and not lacking:
+        pass   # said below, with what is not there
     elif preferences["tokenPresent"] or status.get("owner") or status["chatBindings"]:
         print("Telegram is already configured in this BB instance. To run an independent second bot, "
               "use a separate BB instance. The existing chat binding was preserved.")
     else:
         print("Follow the owner pairing steps in README.md to connect your first bot.")
+    if light and not lacking:
+        paired = bool(preferences["tokenPresent"] and status.get("owner"))
+        print("\n" + completeness.render_new(final, full, before, paired), flush=True)
+        return 0 if paired else completeness.INCOMPLETE
     if not final["complete"]:
         return completeness.INCOMPLETE   # a loud refusal at the end: the list above says what and who (С134)
 
@@ -1469,6 +1491,11 @@ def bridge_keeps_people_out():
         return asked.returncode == 0 and json.loads(asked.stdout)["required"] is True
     except (ValueError, KeyError, TypeError):
         return False
+
+
+def agreed(language):
+    reply = input("Установить? [да / нет]: " if language == "ru" else "Install [y/N]? ").strip().lower()
+    return reply in ("y", "yes", "д", "да")
 
 
 def at_terminal():

@@ -357,6 +357,56 @@ def render_refusal(problems):
     return "\n".join(lines)
 
 
+# --- a new assistant (С188): what it cannot answer without holds its installation, the rest is a list at the end ----
+
+def without_a_key(asked, registry, home=None):
+    """The questions of a new assistant: what needs a key of a paid service is not advised to someone without that key."""
+    home = home or Path.home()
+
+    def has(setting):
+        return bool(os.environ.get(setting["env"])) or bool(setting.get("file")) and (home / setting["file"].removeprefix("~/")).is_file()
+    return [dict(q, recommended="no") if (registry[q["name"]].get("setting") or {}).get("env") and not has(registry[q["name"]]["setting"])
+            else q for q in asked]
+
+
+def terminal_node(problems, need, which=shutil.which):
+    """Node that the person at the terminal has and the agents do not see: say where it is and how to show it to them."""
+    path = which("node")
+    if not path:
+        return problems
+    try:
+        have = subprocess.run([path, "--version"], text=True, capture_output=True, timeout=20).stdout.strip().lstrip("v")
+    except (OSError, subprocess.SubprocessError):
+        return problems
+    if not have or _version(have) < _version(need):
+        return problems
+    said = f"Node {have} есть ({path}), но служба BB его не видит. Покажите: mkdir -p ~/.local/bin && ln -s {path} ~/.local/bin/node"
+    if "/.nvm/" in path or "/fnm" in path or "/.volta/" in path:
+        said += " (после смены версии Node повторите)"
+    return [(rows, item, said if item == "node-version" else wrong, who) for rows, item, wrong, who in problems]
+
+
+def core_missing(report, registry):
+    return [row["name"] for row in report["missing"] if registry[row["name"]].get("core")]
+
+
+def render_new(report, registry, problems, paired):
+    """The end of a new assistant's installation, for a person who sees it for the first time."""
+    why = {name: wrong for rows, _, wrong, _ in problems for name in rows.split(", ")}
+    lines = []
+    if report["missing"]:
+        lines.append(f"Чего пока нет ({len(report['missing'])}). Бот отвечает и без этого:")
+        for row in report["missing"]:
+            how = why.get(row["name"]) or (row["why"] if row["why"] != "не стоит" else "")
+            lines += [f"  {row['name']} – {registry[row['name']]['what']}",
+                      f"    как поставить: {how or 'повторите установку той же командой'}"]
+    lines.append("")
+    lines.append("УСТАНОВКА ЗАКОНЧЕНА. Бот привязан: напишите ему в личку." if paired else
+                 "ГОТОВ К ШАГУ 3 README: создайте бота и привяжите его к себе. Потом повторите эту же команду.")
+    lines.append("Пока бот отвечает только вам и только в личке. Открыть его другим людям можно будет в следующей версии.")
+    return "\n".join(lines)
+
+
 # --- the server's part (root): the services one server shares, put in one pass ----------------------------------
 
 def _ok(*args):

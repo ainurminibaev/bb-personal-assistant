@@ -1,5 +1,5 @@
 """С188: a new assistant works with its owner only; that it is new is written down first and never guessed."""
-import json, os, subprocess, sys, tempfile, unittest
+import contextlib, json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -131,8 +131,10 @@ class Decide(Folder):
         self.refused("уже записано", said="moved")
 
 
-class Installer(Folder):
-    """The record is written after the confirmation and before the first plugin; what stops earlier leaves nothing."""
+class Runs(Folder):
+    """setup up to the first plugin; what BB and the server answer is the test's."""
+    PREFLIGHT, PROVIDERS, QUESTIONS = [], [{"id": "codex", "available": True}], []
+
     def run_setup(self, *extra, projects=(), plugins=(), tty=False, answers=()):
         self.calls, self.seen = [], []
 
@@ -145,7 +147,7 @@ class Installer(Folder):
             if args == ("project", "list"):
                 return list(projects)
             if args == ("provider", "list"):
-                return [{"id": "codex", "available": True}]
+                return self.PROVIDERS
             if args == ("status",):
                 return {"dataDir": str(self.root.parent / "data")}
             if args[:3] == ("plugin", "rpc", "call"):
@@ -158,14 +160,17 @@ class Installer(Folder):
         asked = iter(answers)
         with patch.object(sys, "argv", argv), patch.object(setup, "bb", fake_bb), \
                 patch.object(setup, "at_terminal", lambda: tty), patch("builtins.input", lambda text="": next(asked)), \
-                patch.object(setup.completeness, "questions", return_value=[]), \
+                patch.object(setup.completeness, "questions", return_value=self.QUESTIONS), \
                 patch.object(setup.completeness, "facts_of", return_value=(None, MagicMock())), \
                 patch.object(setup.completeness, "standing", return_value={}), \
-                patch.object(setup.completeness, "preflight", return_value=[]), \
+                (patch.object(setup.completeness, "preflight", return_value=[]) if self.PREFLIGHT is not None else contextlib.nullcontext()), \
                 self.assertRaises(SystemExit) as stop:
             setup._main()   # without the lock of the account the tests run under
         return str(stop.exception)
 
+
+class Installer(Runs):
+    """The record is written after the confirmation and before the first plugin; what stops earlier leaves nothing."""
     def test_a_new_one_is_written_down_before_the_first_plugin(self):
         self.assertIn("stopped at the first plugin", self.run_setup("--yes"))
         self.assertEqual([one["first"] for one in self.seen], [True])
@@ -216,6 +221,84 @@ class Guard(unittest.TestCase):
         setup.install_guest_guard(PACKAGE, root, "/data/bb", owner_only=True)
         setup.install_guest_guard(PACKAGE, root, "/data/bb")   # lost by the next run
         self.assertIs(json.loads(settings.read_text())["ownerOnly"], True)
+
+
+class Light(Runs):
+    """A new assistant is held only by what it cannot answer without; the rest is a list at the end."""
+    PROBLEMS = [("speech, pdf", "root", "служба сервера не стоит", "администратор"), ("context-mode", "node-version", "Node не найден", "")]
+
+    def test_what_is_missing_on_the_server_does_not_hold_it(self):
+        with patch.object(setup.completeness, "preflight", return_value=self.PROBLEMS), patch("builtins.print") as said:
+            self.assertIn("stopped at the first plugin", self.go("--yes"))
+        self.assertIn("Установка идёт дальше", " ".join(str(c.args[0]) for c in said.call_args_list if c.args))
+
+    def go(self, *extra, **kwargs):
+        """run_setup with its own answer to the preflight left to the test."""
+        with patch.object(self, "PREFLIGHT", None):
+            return self.run_setup(*extra, **kwargs)
+
+    def test_one_carried_over_is_measured_in_full(self):
+        self.lived_in()
+        with patch.object(setup.completeness, "preflight", return_value=self.PROBLEMS):
+            self.assertIn("не выполнены предусловия", self.go("--yes", "--moved"))
+        self.assertFalse(self.path.exists())
+
+    def test_without_an_agent_in_bb_nothing_starts(self):
+        for providers in ([], [{"id": "codex", "available": False}], {"providers": []}):
+            with patch.object(self, "PROVIDERS", providers):
+                self.assertIn("ни одного готового агента", self.run_setup("--yes"))
+        self.assertFalse(self.path.exists())
+
+    def test_questions_are_asked_at_a_terminal_and_listed_without_one(self):
+        question = [{"name": "agent-mail", "question": "Почта?", "recommended": "yes"}]
+        with patch.object(self, "QUESTIONS", question):
+            self.assertIn("нет ответа на вопросы модулей", self.run_setup("--yes"))
+            asked = []
+            with patch.object(setup, "ask_module", side_effect=lambda q: asked.append(q) or ("no", None, None)):
+                self.run_setup("--yes", tty=True)
+        self.assertEqual([q["name"] for q in asked], ["agent-mail"])
+
+    def test_a_paid_key_nobody_has_is_not_advised(self):
+        registry = {"mail": {"setting": {"env": "FP_TEST_KEY", "file": "~/.secrets/key"}}, "drive": {}}
+        asked = [{"name": "mail", "question": "", "recommended": "yes"}, {"name": "drive", "question": "", "recommended": "yes"}]
+
+        def advised():
+            return [q["recommended"] for q in setup.completeness.without_a_key(asked, registry, self.root)]
+        self.assertEqual(advised(), ["no", "yes"])
+        with patch.dict(os.environ, {"FP_TEST_KEY": "x"}):
+            self.assertEqual(advised(), ["yes", "yes"])
+        (self.root / ".secrets").mkdir()
+        (self.root / ".secrets" / "key").write_text("x")
+        self.assertEqual(advised(), ["yes", "yes"])
+
+    def test_node_of_the_terminal_is_shown_with_its_place(self):
+        node = self.root / ".nvm" / "node"
+        node.parent.mkdir()
+        node.write_text("#!/bin/sh\necho v24.15.1\n")
+        node.chmod(0o755)
+        found = setup.completeness.terminal_node(self.PROBLEMS, "24.15.0", lambda name: str(node))
+        self.assertEqual(found[0], self.PROBLEMS[0])
+        self.assertIn(f"Node 24.15.1 есть ({node})", found[1][2])
+        self.assertIn("после смены версии", found[1][2])
+        self.assertEqual(setup.completeness.terminal_node(self.PROBLEMS, "24.16.0", lambda name: str(node)), self.PROBLEMS)
+        self.assertEqual(setup.completeness.terminal_node(self.PROBLEMS, "24.15.0", lambda name: None), self.PROBLEMS)
+
+    def test_the_end_says_what_is_not_there_and_what_to_do_next(self):
+        registry = {"pdf": {"what": "PDF"}, "gh": {"what": "GitHub"}, "bridge": {"what": "Мост", "core": True}}
+        report = {"missing": [{"name": "pdf", "state": "absent", "why": "не стоит"}, {"name": "gh", "state": "absent", "why": "нужен вход"}]}
+        self.assertEqual(setup.completeness.core_missing(report, registry), [])
+        text = setup.completeness.render_new(report, registry, self.PROBLEMS, False)
+        for words in ("Чего пока нет (2)", "pdf – PDF", "служба сервера не стоит", "нужен вход", "ГОТОВ К ШАГУ 3", "только вам"):
+            self.assertIn(words, text)
+        self.assertIn("УСТАНОВКА ЗАКОНЧЕНА", setup.completeness.render_new({"missing": []}, registry, [], True))
+        report["missing"].append({"name": "bridge", "state": "absent", "why": "не стоит"})
+        self.assertEqual(setup.completeness.core_missing(report, registry), ["bridge"])
+
+    def test_the_confirmation_is_in_the_language_asked_for(self):
+        for language, reply, words, agreed in (("ru", "да", "Установить", True), ("ru", "", "Установить", False), ("en", "y", "Install", True), ("en", "n", "Install", False)):
+            with patch("builtins.input", return_value=reply) as asked:
+                self.assertIs(setup.agreed(language), agreed)
+            self.assertIn(words, asked.call_args.args[0])
 
 
 class Confirmed(Folder):

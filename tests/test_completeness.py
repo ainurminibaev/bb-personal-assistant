@@ -293,6 +293,8 @@ class Installer(unittest.TestCase):
                 return []
             if args == ("status",):
                 return {"dataDir": str(Path(folder) / "data")}
+            if args == ("provider", "list"):
+                return [{"id": "codex", "available": True}]
             raise AssertionError(f"no change before the gate: {args}")
         argv = ["setup.py", "--workspace", str(Path(folder) / "ws"), "--machine", "host", *extra]
         with patch.object(sys, "argv", argv), patch.object(setup, "bb", fake_bb), \
@@ -309,14 +311,18 @@ class Installer(unittest.TestCase):
         self.assertFalse([c for c in calls if c[:2] == ("plugin", "install")])
 
     def test_answered_but_a_service_missing_is_refused_before_any_change(self):
+        """One carried over is measured in full; a new assistant is not held by it (С188, test_first_install.py)."""
         with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "ws" / "local" / "cases").mkdir(parents=True)
+            (Path(folder) / "ws" / "local" / "cases" / "one.md").write_text("x")
+            (Path(folder) / "ws" / "projects.md").write_text("x")
             for name in ("claude-code", "agent-mail", "google-workspace", "telegram-integration", "private-history",
                          "vpn-egress"):
                 completeness.write_answer(Path(folder) / "ws" / completeness.ANSWERS, name, "no", today=TODAY)
             fake = type("F", (), {"probe": lambda self, name, tool: (None if name == "pdf" else "1", "")})()
             runner = FakeRunner({})
             with patch.object(completeness, "facts_of", return_value=(fake, runner)):
-                text = self.run_setup(folder, [])
+                text = self.run_setup(folder, [], ["--moved"])
         self.assertTrue(text.startswith("УСТАНОВКА НЕ НАЧАТА: не выполнены предусловия"), text)
         self.assertIn("pdf: root — служба сервера не стоит: pdf", text)
 
