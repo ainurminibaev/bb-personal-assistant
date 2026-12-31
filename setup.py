@@ -404,6 +404,14 @@ def owner_of(args, description, employee, status):
     return args.owner_name, tid
 
 
+def another_coordinator(configured, expected):
+    """True when the settings name a coordinator of another project. In the same project the bridge knows which thread leads
+    the owner's private chat: after «/new» there it is a new one, and a repeated installation follows it (С141)."""
+    if configured.get("projectId"):
+        return configured["projectId"] != expected["projectId"]
+    return bool(configured.get("threadId")) and configured["threadId"] != expected["threadId"]
+
+
 def configure_owner_chat(project_id, status, run=subprocess.run):
     """С102: the owner's private chat is bound to the employee's project by the installer, never by «/project» in the
     chat. The bridge binds it itself when the owner pairs the bot (employeeProject); a bot already paired is bound now.
@@ -1422,7 +1430,7 @@ def _main():
             raise SystemExit("Select a single coordinator for the private chat.")
         expected = {"projectId": project["id"], "threadId": personal[0]["threadId"]}
         configured = bb("plugin", "config", "personal-assistant")["values"]
-        if any(configured.get(k) and configured[k] != v for k, v in expected.items()):
+        if another_coordinator(configured, expected):
             raise SystemExit("A different coordinator is already configured. Check the chat binding before replacing it.")
         if any(configured.get(k) != v for k, v in expected.items()):
             first = not configured.get("projectId")

@@ -32,6 +32,15 @@ class OwnerChat(unittest.TestCase):
         self.assertEqual(runs, [["bb", "telegram-projects", "bind-owner-chat", "--project", "proj_x"]])
         self.assertIn("bound to project proj_x", line)
 
+    def test_a_new_conversation_of_the_owner_is_no_other_coordinator(self):
+        expected = {"projectId": "proj_a", "threadId": "thr_new"}
+        for configured, other in (({}, False), ({"projectId": "", "threadId": ""}, False), (expected, False),
+                                  ({"projectId": "proj_a", "threadId": "thr_old"}, False), ({"projectId": "proj_a"}, False),
+                                  ({"projectId": "proj_b", "threadId": "thr_new"}, True), ({"projectId": "proj_b"}, True),
+                                  ({"threadId": "thr_old"}, True), ({"threadId": "thr_new"}, False)):
+            with self.subTest(configured=configured):
+                self.assertIs(setup.another_coordinator(configured, expected), other)
+
     def test_already_bound_or_refused(self):
         line, _, runs = self.run_with({"owner": 1, "chatBindings": [{"topicId": 0, "projectId": "proj_x", "threadId": "thr_a"}]})
         self.assertEqual(runs, []); self.assertIn("agent answers", line)
