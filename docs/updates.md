@@ -144,8 +144,9 @@ python3 setup.py update-copy list
 - A copy is known by `made-by-update.json` in it, not by its name. A folder without it, a link, a folder of another installation or of another
   place is never touched. An interrupted removal is finished by the next `accept`.
 
-The files are one archive, `files.tar`, with paths from the root of the disk. Unpack it as the account, never as root:
-`tar -xf - -C / < files.tar`; the databases go back while BB is stopped. Of a `bb.db` over 1 GB the copy has only the tables of the plugins,
+There are two archives with paths from the root of the disk: `files.tar`, and `programs.tar` with the files of the former versions, which BB
+deletes when it replaces them. Unpack both as the account, never as root: `tar -xf - -C / < files.tar`. The databases go back while BB is
+stopped. A `bb.db` put back without `programs.tar` names versions that are not on the disk, and BB shows the plugins as missing. Of a `bb.db` over 1 GB the copy has only the tables of the plugins,
 `bb-plugins.db`: BB's own database then stays in its place, the former versions are put back by `bb plugin update`, and a lost setting or
 record is taken from the copy row by row. Never put `bb-plugins.db` in the place of `bb.db`.
 

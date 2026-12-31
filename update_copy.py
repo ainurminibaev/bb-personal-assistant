@@ -185,6 +185,14 @@ class Installation:
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise Refused(f"BB did not say which versions stand ({type(error).__name__}: {str(error)[:120]})") from None
 
+    def programs(self):
+        """Where the files of the versions that stand lie, from the root of the disk. BB deletes them when it replaces a version, and a
+        restored bb.db then names a folder that is not there."""
+        listed = self.runner.bb("plugin", "list")
+        rows = listed.get("plugins", []) if isinstance(listed, dict) else listed
+        return sorted(row["rootDir"][1:] for row in rows if row["id"] in PLUGINS.values()
+                      and str(row.get("rootDir") or "").startswith("/") and os.path.isdir(row["rootDir"]))
+
     def checks(self):
         """The rows of the acceptance: [[check, state, the text of a red one]]. It runs whole or it is a refusal."""
         done = self.runner.run("python3", "-B", str(Path(__file__).resolve().parent / "setup.py"), "acceptance", "--workspace",
@@ -255,6 +263,20 @@ def check(folder, about):
             raise Refused(f"{folder / name} is not what was copied")
 
 
+def pack(one, target, leave, paths):
+    """The account reads its own files and root keeps one closed archive: nothing of the account's is unpacked by root."""
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+        command = ["tar", "-C", "/", *leave, "--warning=no-file-changed", "-cf", "-", *paths]
+        if os.getuid() != one.uid:
+            command = ["runuser", "-u", one.account, "--", "env", "-i", "PATH=/usr/bin:/bin", *command]
+        done = subprocess.run(command, stdout=stream, stderr=subprocess.PIPE, text=True, timeout=900, cwd="/")
+    if done.returncode not in (0, 1):   # 1: a file changed while it was read
+        raise Refused(f"the files were not copied: {done.stderr.strip()[-200:]}")
+    with tarfile.open(target) as archive:
+        if not any(True for _ in archive):
+            raise Refused(f"the archive {target.name} is empty")
+
+
 def make(one, to, rollback, place=None, say=print):
     place = place or PLACE
     held = [folder for folder, about in unfinished(place) if same(about, one.account, one.uid, one.data)]
@@ -268,15 +290,19 @@ def make(one, to, rollback, place=None, say=print):
     if before == to:
         raise Refused("the versions of --to stand already: the copy is made before the update")
     bases, paths = sources(one)
+    programs = one.programs()
+    if len(programs) != len(PLUGINS):
+        raise Refused("BB did not say where the files of the bridge and the platform lie")
     for source in bases.values():   # root reads them: a link would bring somebody else's database into the copy
         if not source.is_file() or os.path.realpath(source) != str(source) or source.stat().st_uid != one.uid:
             raise Refused(f"{source} is not a database of this account")
     size = sum(p.stat().st_size for p in bases.values() if p.stat().st_size <= WHOLE_BB or p.name != "bb.db")
-    counted = one.runner.run("du", "-sbc", "--exclude=cache", *["/" + p for p in paths], timeout=120)
-    try:
-        size += int(counted.stdout.strip().splitlines()[-1].split()[0])
-    except (IndexError, ValueError):
-        raise Refused("the size of the installation could not be counted") from None
+    for leave, some in ((["--exclude=cache"], paths), ([], programs)):
+        counted = one.runner.run("du", "-sbc", *leave, *["/" + p for p in some], timeout=120)
+        try:
+            size += int(counted.stdout.strip().splitlines()[-1].split()[0])
+        except (IndexError, ValueError):
+            raise Refused("the size of the installation could not be counted") from None
     place.mkdir(mode=0o755, exist_ok=True)
     free = shutil.disk_usage(place).free
     if free < 2 * size:
@@ -290,22 +316,12 @@ def make(one, to, rollback, place=None, say=print):
     try:
         write(folder, about)
         names = [copy_base(source, folder / name) for name, source in bases.items()]
-        # The account reads its own files and root keeps one closed archive: nothing of the account's is unpacked by root.
-        fresh = os.open(folder / "files.tar", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fresh, "wb") as stream:
-            command = ["tar", "-C", "/", "--exclude=plugins/*/cache", "--exclude=plugins/*/data.db*", "--warning=no-file-changed", "-cf", "-", *paths]
-            if os.getuid() != one.uid:
-                command = ["runuser", "-u", one.account, "--", "env", "-i", "PATH=/usr/bin:/bin", *command]
-            done = subprocess.run(command, stdout=stream, stderr=subprocess.PIPE, text=True, timeout=900, cwd="/")
-        if done.returncode not in (0, 1):   # 1: a file changed while it was read
-            raise Refused(f"the files were not copied: {done.stderr.strip()[-200:]}")
-        with tarfile.open(folder / "files.tar") as archive:
-            if not any(True for _ in archive):
-                raise Refused("the archive of the files is empty")
+        pack(one, folder / "files.tar", ["--exclude=plugins/*/cache", "--exclude=plugins/*/data.db*"], paths)
+        pack(one, folder / "programs.tar", [], programs)
         guard = Path(f"/etc/vallis-guest-guard/{one.uid}.json")
         if guard.is_file():
             shutil.copy(guard, folder / "guard.json")
-        about = {**about, "state": "made", "databases": names, "files": {"files.tar": digest(folder / "files.tar")},
+        about = {**about, "state": "made", "databases": names, "files": {name: digest(folder / name) for name in ("files.tar", "programs.tar")},
                  "checks_before": checks, "rollback": rollback}
         check(folder, about)
         write(folder, about)
