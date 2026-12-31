@@ -448,6 +448,8 @@ class TelegramStatusTest(unittest.TestCase):
                 return {"plugins": []}
             if args == ("project", "list"):
                 return []
+            if args == ("provider", "list"):   # С188: is there an agent for a new assistant
+                return []
             self.fail(f"unexpected BB command before the host phase: {args}")
 
         for kind, instance_args in (("assistant", ()), ("employee", ("--instance", "alpha"))):
@@ -458,6 +460,7 @@ class TelegramStatusTest(unittest.TestCase):
                         "--telegram-public-origin", "https://telegram.example.org", *install_args]), patch.object(setup, "bb", fake_bb),
                         patch.object(setup.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="example-bb")),
                         patch.object(setup.completeness, "full_list", dict),
+                        patch.object(setup.completeness, "agent_for_a_new_one", return_value=("", "")),
                         patch.object(setup, "telegram_host_setup", side_effect=HostStepReached) as host_step):
                     with self.assertRaises(HostStepReached):
                         setup.main()

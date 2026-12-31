@@ -115,9 +115,10 @@ class TheBridgeIsTold(unittest.TestCase):
         self.assertEqual(self.told({"owner": 1001}), (None, []))
 
     def test_an_assistant_takes_the_parameter_or_asks(self):
-        args = SimpleNamespace(owner_telegram_id=None, owner_name="Анна", yes=False, owner_first_to_send_by=None)
+        args = SimpleNamespace(owner_telegram_id=None, owner_name="Анна", yes=False, owner_first_to_send_by=None, language="ru")
         with patch.object(setup.sys, "stdin", SimpleNamespace(isatty=lambda: True)), patch("builtins.input", return_value="1001") as asked:
             self.assertEqual(setup.owner_of(args, None, None, FRESH), ("Анна", 1001))
+            self.assertIn("Ваш числовой", asked.call_args.args[0])
             self.assertEqual(setup.owner_of(args, None, None, PAIRED), ("Анна", None))
             self.assertEqual(asked.call_count, 1)
             args.owner_telegram_id = 1002

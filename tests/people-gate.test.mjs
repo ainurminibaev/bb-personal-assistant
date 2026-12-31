@@ -1,3 +1,4 @@
+import "./host-isolation.mjs";
 // С188: the platform's answer to the bridge — may people besides the owner be let in — and its memory of the record.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
