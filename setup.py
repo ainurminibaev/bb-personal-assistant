@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import egress
+import first_install
 import hashlib
 import os
 import json
@@ -702,7 +703,7 @@ def same_guard(command, root, target, data_dir):
         return False
 
 
-def install_guest_guard(package, root, data_dir, private=None, user_level=False, home=None, channel=False):
+def install_guest_guard(package, root, data_dir, private=None, user_level=False, home=None, channel=False, owner_only=False):
     """Guest thread guard for Codex and Claude Code: threads with groups and other people keep
     every tool but do not manage BB. Codex runs a new or changed hook only after the owner allows it."""
     if user_level:
@@ -730,6 +731,8 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
     socket = os.environ.get("VALLIS_TG_SOCKET")
     if socket and os.path.isabs(socket):
         wanted["telegramSocket"] = socket
+    if owner_only:   # С188: a new assistant; a later run that finds no record does not take it back
+        wanted["ownerOnly"] = True
     if private:  # С76: the owner's folder, closed to conversations that live in their own folders
         folder, allow = private
         # For another channel under names of its own: a group in Telegram may work in a folder of its choice, as before.
@@ -1047,6 +1050,11 @@ def _main():
     parser.add_argument("--language", choices=("en", "ru"), default="en",
                         help="Telegram menu language for a newly installed bridge (default: en)")
     parser.add_argument("--yes", action="store_true", help="Approve installation of the displayed release sources")
+    arrival = parser.add_mutually_exclusive_group()
+    arrival.add_argument("--first-install", dest="arrival", action="store_const", const="first",
+                         help="an assistant: a new one in a folder that is not empty; it answers its owner only (С188)")
+    arrival.add_argument("--moved", dest="arrival", action="store_const", const="moved",
+                         help="an assistant: an earlier one carried over from another machine or folder; its people keep their access")
     parser.add_argument("--allow-guest-guard", action="store_true",
                         help="Allow the guest thread guard in Codex now, without the BB interface (only this hook)")
     parser.add_argument("--workspace", type=Path, required=True,
@@ -1106,7 +1114,7 @@ def _main():
     if args.workspace_repo:
         clone_workspace(args.workspace_repo, root)
     cloned = (bool(args.workspace_repo) and (root / ".git").exists()) or clone is not None
-    if root.exists() and (not root.is_dir() or (only_answers(root) and not (root / "projects.md").is_file() and not cloned)):
+    if root.exists() and (not root.is_dir() or (first_install.anything(root) and not (root / "projects.md").is_file() and not cloned)):
         raise SystemExit("Choose an empty directory or an existing assistant workspace containing projects.md.")
     machines = bb("machine", "list")
     if not any(m["id"] == args.machine and m["status"] == "connected" for m in machines):
@@ -1143,6 +1151,9 @@ def _main():
     full = completeness.full_list()
     states, _ = completeness.expected(full, args.kind, description, employee)
     new = not projects
+    if args.arrival and args.kind != "assistant":
+        raise SystemExit("--first-install and --moved are for an assistant.")
+    first = arrival_of(args, root, new, installed, package) if args.kind == "assistant" else None
     asked = completeness.questions(full, states)
     if asked and args.ask:
         answers_file = root / "employee.yml" if clone is not None else root / completeness.ANSWERS
@@ -1191,6 +1202,9 @@ def _main():
               sep="\n", flush=True)
         if not args.yes and (not sys.stdin.isatty() or input("Install [y/N]? ").lower() != "y"):
             raise SystemExit("Installation requires confirmation. For unattended installation use --yes.")
+    if first is not None:   # before the platform, the bridge and the hooks; not written — nothing is installed
+        first_install.write(root, first, own_version(package))
+    if missing or extra:
         for src in missing:
             bb("plugin", "install", src, "--yes")
             if src == SOURCES["telegram-projects"]:
@@ -1258,7 +1272,8 @@ def _main():
     folders, rules, allow = conversation_folders(args.kind, root, clone)
     own_folders = args.own_conversation_folders and configure_conversation_folders(folders, rules)
     install_guest_guard(package, root, bb("status")["dataDir"], (root, allow) if own_folders else None,
-                        user_level=bool(own_folders) or clone is not None)   # an employee's account is guarded whole: a code worktree is outside too
+                        user_level=bool(own_folders) or clone is not None,
+                        owner_only=first_install.says_first(first_install.read(root)))   # an employee's account is guarded whole: a code worktree is outside too
     if args.allow_guest_guard:
         subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root),
                         *([str(folders)] if own_folders else [])], check=True)
@@ -1272,6 +1287,8 @@ def _main():
         "project", "create", "--name", args.employee if clone is not None and args.name == "Personal Assistant" else args.name, "--root", str(root),
         "--machine", args.machine
     )
+    if args.kind == "assistant" and first_install.read(root) is not None:   # before the bot can be given an owner
+        confirm_people(root)
     if args.provider or args.model:
         remember_agent(project["id"], args.provider, args.model)
     # Voice transcripts: through the server's speech service when it is installed (Codex first, local models as the
@@ -1405,12 +1422,57 @@ def _main():
         return completeness.INCOMPLETE   # a loud refusal at the end: the list above says what and who (С134)
 
 
-def only_answers(root):
-    """Something in the folder besides the answers written before the first installation (local/modules.yml)."""
-    for path in root.iterdir():
-        if path.name != "local" or not path.is_dir() or {p.name for p in path.iterdir()} - {"modules.yml"}:
-            return True
-    return False
+def arrival_of(args, root, new, installed, package):
+    """Is this assistant new or carried over (first_install.decide), asked before anything changes."""
+    bot = False
+    if new and "telegram-projects" in installed:
+        status = bb("plugin", "rpc", "call", "telegram-projects", "status")
+        bot = bool(status.get("owner") or status.get("chatBindings"))
+    ask = input if at_terminal() else None
+    first = first_install.decide(root, not new, bot, package / "projects.md", args.arrival, ask)
+    if first and "telegram-projects" in installed and stable_version(installed["telegram-projects"].get("version", "")) < PEOPLE_BRIDGE:
+        raise SystemExit(UNCONFIRMED.format(why="установленный мост не умеет держать нового помощника только для владельца",
+                                            what=f"Обновите мост в BB до {'.'.join(map(str, PEOPLE_BRIDGE))} или новее").replace("НЕ ЗАКОНЧЕНА", "НЕ НАЧАТА"))
+    return first
+
+
+PEOPLE_BRIDGE = (0, 9, 133)   # the first bridge that keeps a new assistant to its owner
+UNCONFIRMED = ("УСТАНОВКА НЕ ЗАКОНЧЕНА: {why}.\nНовый помощник отвечает только владельцу, и без этого подтверждения бота "
+               "привязывать нельзя. {what}, затем повторите ту же команду.")
+
+
+def confirm_people(root):
+    """С188: the platform and the bridge both say they have remembered whether people are closed here; else setup stops."""
+    if first_install.read(root) == first_install.BROKEN:
+        raise SystemExit(UNCONFIRMED.format(why=f"запись {root / first_install.RECORD} испорчена", what="Верните её из копии"))
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+        json.dump({"folder": str(root)}, f)
+        f.flush()
+        try:
+            closed = bb("plugin", "rpc", "call", "personal-assistant", "installationRecorded", "--input-file", f.name)["required"]
+        except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+            closed = None
+    if closed is None:
+        raise SystemExit(UNCONFIRMED.format(why="платформа не запомнила запись о первой установке", what="Обновите платформу в BB"))
+    if closed and not bridge_keeps_people_out():
+        raise SystemExit(UNCONFIRMED.format(why="мост не подтвердил, что бот будет отвечать только владельцу",
+                                            what=f"Нужен мост {'.'.join(map(str, PEOPLE_BRIDGE))} или новее: обновите его в BB"))
+
+
+def bridge_keeps_people_out():
+    asked = subprocess.run(["bb", "telegram-projects", "people-gate"], text=True, capture_output=True)
+    try:
+        return asked.returncode == 0 and json.loads(asked.stdout)["required"] is True
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def at_terminal():
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def own_version(package):
+    return json.loads((package / "package.json").read_text(encoding="utf-8"))["version"]
 
 
 def ask_module(question):

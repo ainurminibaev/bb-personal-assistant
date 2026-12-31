@@ -67,6 +67,26 @@ class GuestGuard(unittest.TestCase):
         self.assertIn("tg_account_*", result.stderr)
         self.assertNotIn("/run/vallis-integrations", result.stderr)
 
+    def test_a_new_assistant_works_with_its_owner_only(self):
+        """С188: closed people and groups lose every tool, the owner loses none; without the setting all is as before."""
+        settings = os.path.join(self.dir, "hooks", "guest-thread-guard.json")
+        owner, others = ("s-owner", "s-ownertopic"), ("s-group", "s-child", "s-person", "s-ownergroup", "s-unknown")
+        plain = {"command": "ls"}
+        for one in (*owner, "s-group", "s-person", "s-ownergroup"):
+            self.assertEqual(self.run_hook(one, plain), 0)
+        with open(settings) as f:
+            stood = json.load(f)
+        with open(settings, "w") as f:
+            json.dump({**stood, "ownerOnly": True}, f)
+        for one in others:
+            for tool, call in (("Bash", plain), ("Read", {"file_path": "/etc/hostname"}), ("WebSearch", {"query": "x"})):
+                with self.subTest(session=one, tool=tool):
+                    result = self.hook_result(one, call, tool=tool)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("отвечает только", result.stderr)
+        for one in owner:
+            self.assertEqual(self.run_hook(one, plain), 0)
+
     def test_my_telegram_denies_direct_socket_clients_for_guests(self):
         socket = "/run/vallis-integrations/telegram.sock"
         commands = (

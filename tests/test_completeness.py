@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 import acceptance  # noqa: E402
 import codex_requirements  # noqa: E402
 import completeness  # noqa: E402
+import first_install  # noqa: E402
 import setup  # noqa: E402
 import tools  # noqa: E402
 
@@ -277,9 +278,9 @@ class Installer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             completeness.write_answer(root / completeness.ANSWERS, "claude-code", "no", today=TODAY)
-            self.assertFalse(setup.only_answers(root))
+            self.assertFalse(first_install.anything(root))
             (root / "notes.txt").write_text("x")
-            self.assertTrue(setup.only_answers(root))
+            self.assertTrue(first_install.anything(root))
 
     def run_setup(self, folder, calls, extra=()):
         def fake_bb(*args):

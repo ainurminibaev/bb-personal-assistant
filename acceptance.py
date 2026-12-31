@@ -669,6 +669,36 @@ def check_bridge_pair(bb):
                 "агент не знает, ответил ли человек на его вопрос, а просьба молчать об ответе не соблюдается", f"поставить мост {needed}")
 
 
+def check_people(root, bb, report=None, keeps=None):
+    """С188: a new assistant works with its owner only, and the platform and the bridge both keep to it. An installation from
+    before the record: only said when its people are let in without the isolation of BB."""
+    import first_install, setup, tempfile
+    record = first_install.read(root)
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+        f.write("{}")
+        f.flush()
+        try:
+            gate = bb("plugin", "rpc", "call", "personal-assistant", "peopleGate", "--input-file", f.name)
+            required, missing = gate["required"], gate["missing"]
+        except Exception as error:   # the other rows must be reported all the same
+            return _row("people", UNCHECKED if record is None else FAIL,
+                        f"платформа не ответила, закрыты ли другие люди ({type(error).__name__})", "повторить приёмку; не помогло — откат")
+    if record == first_install.BROKEN or "record" in missing:
+        return _row("people", FAIL, f"запись об установке {first_install.RECORD} пропала или испорчена" + (": другие люди закрыты" if required else ""),
+                    "вернуть запись из копии")
+    if required or record and record["first"]:
+        if not required:
+            return _row("people", FAIL, "помощник новый, а платформа этого не помнит: другие люди могут быть открыты", "повторить установку той же командой")
+        if not (keeps or setup.bridge_keeps_people_out)():
+            return _row("people", FAIL, "помощник новый, а мост не подтвердил, что бот отвечает только владельцу",
+                        f"поставить мост {'.'.join(map(str, setup.PEOPLE_BRIDGE))} или новее")
+        return _row("people", OK, "новый помощник: отвечает только владельцу в личке, другие люди закрыты")
+    apart = [one["name"] for part in ("missing", "later", "no") for one in (report or {}).get(part, [])]
+    if "bb-isolation" in apart:
+        return _row("people", OWNER, "другие люди допущены, а порты BB от других учётных записей сервера не закрыты: так было и до обновления")
+    return None
+
+
 def check_limit_wait(bb):
     """С158: what the model's limit breaks is carried on only while BB keeps the repeats however long it is closed."""
     try:
@@ -778,8 +808,10 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
     approved = {p.get("id") for p in (bb("plugin", "rpc", "call", "telegram-projects", "rightsAccess") or [])}
     listing = run(["bb", "plugin", "list"], capture_output=True, text=True).stdout
     rights = bot_rights_answer(run)
+    report = composition(root, data_dir)
     rows = [
         check_bridge_pair(bb),
+        check_people(root, bb, report),
         check_owner_chat(status, project.get("id")),
         *filter(None, [check_owner(status, description, employee)]),
         check_colleagues(values, description, root.name, employee, clone) if clone else None,
@@ -806,7 +838,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_group_rights(run, rights),
         check_bot_privacy(rights),
         check_avatar(root, employee, data_dir),
-        check_composition(composition(root, data_dir)),
+        check_composition(report),
     ]
     return [r for r in rows if r]
 

@@ -624,6 +624,16 @@ def guard_settings():
         return {}
 
 
+OWNER_ONLY_REASON = ("Этот помощник отвечает только своему владельцу: он установлен недавно и других людей пока не обслуживает. "
+                     "Скажи одной строкой, что бот отвечает только владельцу, и закончи ход.")
+
+
+def owner_only():
+    """С188: a new assistant works with its owner only. Setup says so here when the record of the installation says it, and
+    nothing that happens to that record later takes it back."""
+    return bool(guard_settings().get("ownerOnly"))
+
+
 def read_plain(path, most=1_000_000):
     """An ordinary file of an ordinary size: a pipe or a device left in its place would hold the check."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
@@ -1840,7 +1850,7 @@ class Reach:
     def setups_in(self, top):
         key = ("setups in", top)
         if key not in self.known:
-            names = ("employee.y*ml", "passport.y*ml", "capabilities.y*ml", "guest-tools.json", "channels.json", "local/modules.y*ml", "local/*-managed.json")
+            names = ("employee.y*ml", "passport.y*ml", "capabilities.y*ml", "guest-tools.json", "channels.json", "local/modules.y*ml", "local/installation.json", "local/*-managed.json")
             self.known[key] = {one for name in ("organization.y*ml", *names, *("employees/*/" + name for name in names)) for one in glob.glob(os.path.join(glob.escape(top), name))}
         return self.known[key]
 
@@ -5443,12 +5453,21 @@ def main():
     records = records_problem(event, tool_input)
     own_bb = re.match(r"mcp__bb(?:[-_]bridge)?__", str(event.get("tool_name") or "").lower())
     plain = not commands and not paths and not links_of(event) and not used and not knowledge and not code and not places and not records and not own_bb
-    if plain and not has_readers():
+    closed = owner_only()
+    if plain and not closed and not has_readers():
         return 0
     try:
         guest, data_dir, thread, bb = is_guest(event)
     except Exception:
         guest, data_dir, thread, bb = True, data_dir_setting(), None, None
+    if closed:
+        try:
+            others = guest or shared_group(thread, data_dir)
+        except (OSError, sqlite3.Error, ValueError, AttributeError, TypeError):
+            others = True
+        if others:
+            print(OWNER_ONLY_REASON, file=sys.stderr)
+            return 2
     if thread:
         try:
             reading = reading_turn(thread, data_dir, bb, not guest)

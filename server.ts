@@ -42,6 +42,7 @@ import { registerPlatformMcp } from "./live-tools-mcp.ts";
 import { POLL_MS, noticeParts, serviceReader } from "./watch.ts";
 import { watches, WATCH_USAGE } from "./watch-command.ts";
 import { askedByOwner, isOwner, ownerConversation, readOwnerConversation } from "./owner-conversation.ts";
+import { gateLine, peopleGate, peopleGateRpc } from "./people-gate.ts";
 import { RECALL_USAGE, recalls, UNAVAILABLE } from "./recall-command.ts";
 import readerRules from "./.bb/skills/recall-topic/reader.md" with { type: "text" };
 
@@ -49,6 +50,7 @@ import readerRules from "./.bb/skills/recall-topic/reader.md" with { type: "text
 // The contract object as defineRpcContract would return it (an identity helper): the plugin has no runtime SDK import.
 export const rpcContract = ({
   ...liveToolRpc,
+  ...peopleGateRpc,
   turnRules: {
     input: z.object({ projectId: z.string().min(1) }).strict(),
     output: z.object({ version: z.string(), text: z.string() }).nullable(),
@@ -282,7 +284,11 @@ export default async function personalAssistant(bb: BbPluginApi) {
   });
   const platformTools = livePlatformTools(bb.agents as never, threadId =>
     platformWorkingTools(guardPath(), pluginFolder ? join(pluginFolder, "../..") : process.env.BB_DATA_DIR, threadId));
+  // С188: a new installation works with its owner only.
+  const people = peopleGate(bb.storage.kv as never, async () => { await refreshFolders(); return folders.values(); });
   bb.rpc.register(rpcContract, {
+    peopleGate: () => people.gate(),
+    installationRecorded: ({ folder }) => people.recorded(folder),
     listLiveTools: platformTools.listLiveTools,
     callLiveTool: platformTools.callLiveTool,
     turnRules: async ({ projectId }) => {
@@ -633,7 +639,8 @@ export default async function personalAssistant(bb: BbPluginApi) {
         });
         if (!rows.some(row => ownerOf(row.projectId, row.id)))
           return { exitCode: 1, stderr: "The configured project has no active coordinator with this thread ID." };
-        return { exitCode: 0, stdout: `Coordinator and project verified.\n${tracesStatus(casesRoot(own.projectId))}` };
+        return { exitCode: 0, stdout: ["Coordinator and project verified.", gateLine(await people.gate().catch(() => undefined)),
+          tracesStatus(casesRoot(own.projectId))].filter(Boolean).join("\n") };
       }
       if (!ownerOf(ctx.projectId, ctx.threadId))
         return { exitCode: 1, stderr: "Open this command in the registered coordinator thread." };
