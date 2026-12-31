@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.76
+
+Needs bridge 0.9.133, the bridge first, the platform right after it, and Tool Catalog 0.4.3.
+
+- A new personal assistant can be installed by the README alone: what needs the server's administrator, a key or another account no longer
+  stops setup. It is listed at the end with what it gives and the command that adds it. Employees are checked in full as before.
+- A new personal assistant answers its owner only, in the private chat. Other people, groups and other channels are closed; opening them comes in
+  the next version. Installations that stand already keep their people and groups as they were.
+- Setup asks its questions at the terminal by itself, says what to do next in its last lines, and names Node that only the terminal sees.
+- When the folder is not empty, setup asks whether the assistant is new or carried over (`--first-install`, `--moved`). See docs/install.md.
+
 ## 0.4.75
 
 Needs bridge 0.9.131, the bridge first, the platform right after it, and Tool Catalog 0.4.3.

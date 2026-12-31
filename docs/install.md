@@ -90,6 +90,23 @@ If this step newly enabled lingering, roll it back with
 `sudo loginctl disable-linger <bb-user>` after rolling back the browser tool.
 Do not disable a manager that was already enabled before this installation.
 
+## A new assistant and one carried over
+
+A new assistant (`--kind assistant`) works with its owner only, in the private chat with the bot. Setup writes that it is new into
+`local/installation.json` of the workspace before it installs anything, and gives no way on to pairing until the platform and the
+bridge (0.9.133 or later) have both confirmed: `bb telegram-projects people-gate` answers `"required": true`. This version does not
+open such an assistant to other people; the next one will.
+
+An assistant installed before this record has none and works as it did; an update does not close anybody. Keep the file with the
+workspace: it goes with its backup and its move. When it is lost or changed later, acceptance says so and it is put back from the copy.
+
+Setup asks when the folder is not empty and has no record. `--first-install` is a new assistant, `--moved` an earlier one carried over
+from another machine or folder: its cases, its list of projects or its bot must be there already, and its people keep their access.
+
+A new assistant is held only by what it cannot answer without: a ready agent in BB, the bridge, the platform. The rest is listed at the
+end with the command that adds it. Exit code 3 — the bot is not paired yet, 0 — it is. An employee, the agents' accounts and an assistant
+carried over are measured in full before setup starts, as before; `setup.py completeness` measures every installation in full.
+
 ## Server services
 
 Speech, the quick decision service and PDF are one per server and are set up by their own installers in `deploy/`
