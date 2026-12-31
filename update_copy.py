@@ -375,6 +375,9 @@ def accept(one, known=(), named=None, place=None, say=print):
              "checks_after": after, "known": sorted(set(known))}
     write(folder, about)
     say(f"accepted: {folder}")
+    still = [f"\n- {name}: {text}" for name, state, text in after if state == acceptance.FAIL]
+    if still:
+        say("still red, as before the update or left by a person:" + "".join(still))
     sweep(one, folder, place, say)
 
 

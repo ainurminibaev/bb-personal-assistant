@@ -172,6 +172,7 @@ class UpdateCopy(unittest.TestCase):
         self.reds = [["composition", "one part"]]                             # one was mended
         self.rows.append(["rights", "OK"])
         self.accept()
+        self.assertIn("still red, as before the update or left by a person:\n- composition: one part", self.said)   # it is not hidden
 
     def test_a_line_a_person_has_read_is_recorded(self):
         folder = self.make(1)
