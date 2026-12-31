@@ -415,6 +415,14 @@ test("a wait without a date is refused", async () => {
   assert.equal((await c.run("group", "set", id, "--waiting-who", "Вера", "--waiting-back", "2099-01-01")).exitCode, 0);
 });
 
+test("a wait written without the number of its question says so, once it has the number it is quiet", async () => {
+  const w = world(), id = open(w), c = commands(w), ask = /--waiting-ask <номер>/;
+  const first = await c.run("group", "set", id, "--waiting-back", "2099-01-01"); assert.equal(first.exitCode, 0); assert.match(first.stdout, ask); assert.ok(first.stdout.includes(id));
+  assert.doesNotMatch((await c.run("group", "set", id, "--next", "ждём Веру")).stdout, ask, "another note says nothing of it");
+  assert.doesNotMatch((await c.run("group", "set", id, "--waiting-who", "Вера", "--waiting-back", "2099-01-02", "--waiting-ask", "ab12cd34@-1009:5")).stdout, ask);
+  assert.doesNotMatch((await c.run("group", "set", id, "--waiting-back", "2099-01-03")).stdout, ask);
+});
+
 test("a torn ledger is an error, not a new beginning", async () => {
   const w = world(); w.add(A); await w.tick(w.now); const file = join(w.root, "local", "cases", "assignments.json");
   const { writeFileSync } = await import("node:fs"); writeFileSync(file, readFileSync(file, "utf8").slice(0, 40)); await assert.rejects(w.tick(w.now + MIN)); assert.equal(readFileSync(file, "utf8").length, 40);

@@ -10,7 +10,7 @@ import {
   readIndex, recordCleanup, releaseDeliveryLease, setCase, workState,
   type Card, type DeliveryTarget, type IndexRow,
 } from "./cases";
-import { overdueReport, raised, sayOnly, waitOver, type WaitView } from "./case-waits";
+import { askMissing, overdueReport, raised, sayOnly, waitOver, type WaitView } from "./case-waits";
 import { termOf } from "./case-term";
 import { placeViewer } from "./place-access";
 import { cleanUpCase, closerOf, writersOf, closerWords, closingRefusal, waitingRefusal, recordingOfThread, type Closer } from "./case-cleanup";
@@ -794,7 +794,8 @@ export async function runCase(
           scheduleRemove: f.many("--unschedule"), space: f.one("--space"), person: f.one("--person"),
           deliver: exp.target, clearDeliver: f.has("--clear-deliver"), note: f.one("--note"), onRefused: why => { unsaid = why; } });
         if (res.outcome) traceOutcome(root, c, res.outcome, chatCtx);
-        return { exitCode: 0, stdout: `${c.id}: ${c.state}${c.next ? `; дальше: ${c.next}` : ""}${unsaid ? `\nРасписания, подтред и ссылки записаны, слова — нет. ${unsaid}` : ""}${sayOnly(c) ? `\n${sayOnly(c)}` : ""}` };
+        const noAsk = askMissing(c, { waitingWho: f.one("--waiting-who"), waitingBack: f.one("--waiting-back") });
+        return { exitCode: 0, stdout: `${c.id}: ${c.state}${c.next ? `; дальше: ${c.next}` : ""}${unsaid ? `\nРасписания, подтред и ссылки записаны, слова — нет. ${unsaid}` : ""}${sayOnly(c) ? `\n${sayOnly(c)}` : ""}${noAsk ? `\n${noAsk}` : ""}` };
       }
       case "deliver": {
         const id = f.pos[0];

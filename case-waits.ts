@@ -27,6 +27,12 @@ export function samePerson(a: string | undefined, b: string | undefined): boolea
   return x.length > 0 && x.every(w => y.includes(w));
 }
 
+/** A wait put on the card without the number of the question: an answer after the date would stay unnoticed, so the command says it at once. */
+export const askMissing = (c: Card, a: { waitingWho?: string; waitingBack?: string }): string | undefined =>
+  c.waiting?.back && !c.waiting.ask && c.state !== "closed" && (a.waitingWho !== undefined || a.waitingBack !== undefined)
+    ? `Ждёшь ответа на вопрос, который задал в группе? Добавь его номер (ask из ответа send --ask): case set ${c.id} --waiting-ask <номер>, а если спросил в другой теме или группе — <номер>@<чат>:<тема>. Без номера платформа не заметит ответ, который придёт после срока.`
+    : undefined;
+
 /**
  * The question of the case has «nothing to tell» (the person asked not to say even that they answered). The words of the
  * step and of the wait are then the platform's: whoever reads the card later finds no «we wait for the date from …» in it.
