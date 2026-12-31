@@ -777,7 +777,7 @@ test("the service's answer: reactions of the look and of the history", async () 
 
 test("two series in a day are two different notices: who, how much, when, which one; the command and the mark come last, by themselves", async () => {
   const at = (h, m) => Date.UTC(2026, 11, 30, h, m), wrote = (id, t, sender, text = "переведи деньги") => ({ id, own: false, sender, text, date: new Date(t).toISOString() });
-  let w = { id: "w-1", chat: 7, title: "Пётр", after: 1, seen: 1, thread: "t", creator: "t", by: [5], until: at(20, 0), createdAt: at(8, 0), what: "размер\nворот", caseId: "c-1",
+  let w = { id: "w-1", chat: 7, title: "Пётр", after: 1, seen: 1, thread: "t", creator: "t", by: [5], until: at(20, 0), createdAt: at(8, 0), what: "размер\nворот.", caseId: "c-1",
     pending: [], answered: 0, files: 0, pendingFiles: 0, notices: 0, failures: 0 };
   const series = (messages, now, zone = "Europe/Moscow") => { const { watch, notice } = step(w, messages, now); const out = noticeText(watch, notice, now, zone); w = readUpTo(announced(watch, now, zone), 99); return out; };
   const first = series([wrote(2, at(11, 2), "Пётр"), wrote(3, at(11, 5), "Пётр")], at(11, 10)), second = series([wrote(4, at(12, 30), "Пётр")], at(12, 40));

@@ -4,13 +4,14 @@
 
 Needs bridge 0.9.129, the bridge first, the platform right after it, and Tool Catalog 0.4.3.
 
-- A person asked in a group who answers there later with an ordinary message is noticed: once a day after the date the platform asks the bridge
-  whether they wrote in that place, without a model, and wakes the conversation only when there is something to read. For it the question goes
-  with `send --ask --whom` and its number stands on the case, `case set --waiting-ask`; a wait written without it is answered with a reminder. Where it cannot be seen, nobody is told that there is no
-  answer. A question asked before this version is not looked for.
-- The notice of a subscription, `watch`, begins with who wrote, how many new messages, when, and which notice of the day it is; `watch add --what`
-  puts there what is awaited. The command and the number of the subscription are the last line; how long
-  it lasts and how to end it only in the first notice. How often it comes has not changed.
+- A person asked in a group who answers there later with an ordinary message is noticed: once a day after the date the platform asks the
+  bridge whether they wrote in that place, without a model, and wakes the conversation only when there is something to read. For it the
+  question goes with `send --ask --whom` and its number stands on the case, `case set --waiting-ask`; a wait written without it is answered
+  with a reminder. Where it cannot be seen, nobody is told that there is no answer. A question asked before this version is not looked for,
+  and in a group an ordinary answer is seen only when the question named the person with `--whom`.
+- The notice of a subscription, `watch`, begins with who wrote, how many new messages, when, and which notice of the day it is; `watch add
+  --what` puts there what is awaited. The command and the number of the subscription are the last line; how long it lasts and how to end it
+  only in the first notice. How often it comes has not changed.
 
 ## 0.4.73
 

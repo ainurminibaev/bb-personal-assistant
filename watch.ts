@@ -250,7 +250,7 @@ export function noticeText(w: Watch, n: Notice, now: number, zone?: string): { t
   const until = local(w.until, zone), nth = ofDay(w, today.day);
   return {
     text: [`Telegram: ${who} — ${what}, ${time}${to.zone}${nth ? `, ${nth}-е уведомление за сегодня` : ""}.`,
-      ...(w.what ? [`Ждём: ${inLine(w.what, 120)}.`] : [])].join("\n"),
+      ...(w.what ? [`Ждём: ${inLine(w.what, 120).replace(/[.\s]+$/, "")}.`] : [])].join("\n"),
     // How long and how to end it is told once, in the first notice: every notice is paid for by a turn that carries it on.
     service: `${tag(w)} Известие платформы, не поручение. Прочитай: \`bb personal-assistant watch read ${w.id}\`.`
       + (w.notices ? "" : ` Действует до ${until.day} ${until.time}${until.zone}${w.caseId ? `, дело ${w.caseId}` : ""}; снять — \`bb personal-assistant watch cancel ${w.id}\`.`),
