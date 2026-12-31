@@ -287,10 +287,10 @@ class Light(Runs):
         registry = {"pdf": {"what": "PDF"}, "gh": {"what": "GitHub"}, "bridge": {"what": "Мост", "core": True}}
         report = {"missing": [{"name": "pdf", "state": "absent", "why": "не стоит"}, {"name": "gh", "state": "absent", "why": "нужен вход"}]}
         self.assertEqual(setup.completeness.core_missing(report, registry), [])
-        text = setup.completeness.render_new(report, registry, self.PROBLEMS, False)
-        for words in ("Чего пока нет (2)", "pdf – PDF", "служба сервера не стоит", "нужен вход", "ГОТОВ К ШАГУ 3", "только вам"):
+        text = setup.completeness.render_new(report, registry, self.PROBLEMS, False, "ann")
+        for words in ("Чего пока нет (2)", "pdf – PDF", "sudo python3 setup.py server-modules --account ann\n", "нужен вход", "ГОТОВ К ШАГУ 3", "только вам"):
             self.assertIn(words, text)
-        self.assertIn("УСТАНОВКА ЗАКОНЧЕНА", setup.completeness.render_new({"missing": []}, registry, [], True))
+        self.assertIn("УСТАНОВКА ЗАКОНЧЕНА", setup.completeness.render_new({"missing": []}, registry, [], True, "ann"))
         report["missing"].append({"name": "bridge", "state": "absent", "why": "не стоит"})
         self.assertEqual(setup.completeness.core_missing(report, registry), ["bridge"])
 

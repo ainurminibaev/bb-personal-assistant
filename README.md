@@ -16,23 +16,53 @@ This is an early release for owners of a self-hosted BB instance. Start with a p
 
 ## Install on your BB host
 
-These instructions apply to version 0.2 and later. For the older ZIP, use the [v0.1.9 instructions](https://github.com/ainurminibaev/bb-personal-assistant/blob/v0.1.9/README.md).
+Allow 30–40 minutes: setup itself takes 5–15, the rest is signing the agent in and creating the bot. It needs about 4 GB of disk. Tested on Ubuntu 24.04.
 
-1. Start BB 0.49 or later with Git, Python 3 and a configured Claude Code or Codex provider. Take the installer from the latest version on [GitHub Releases](https://github.com/ainurminibaev/bb-personal-assistant/releases): download its source archive and open the extracted directory on the BB host.
-2. Run `bb machine list` to find the host ID. Choose a separate working directory for your registry, project files and personal instructions. Keep that directory between releases.
+**What you get.** A Telegram bot that answers you alone, in your private chat. In a new installation groups, other people and other channels are closed; opening them comes in the next version.
+
+1. **Install BB** 0.49 or later from [getbb.app](https://getbb.app) and sign in to Claude Code or Codex in **Settings → Providers**. You also need Git, Python 3 and Node 24.15 or later (`node -v`).
+
+   Run `bb machine list` in a terminal. If it says “command not found”, open **Settings → General → Command line** in BB, install **bb CLI** and open a new terminal. Take this machine's ID from the answer.
+
+2. **Run setup.** Download the source archive of the latest version from [GitHub Releases](https://github.com/ainurminibaev/bb-personal-assistant/releases), extract it and open a terminal in that folder. Give the assistant a new working directory; keep it between releases.
 
    ```sh
    python3 setup.py --language en --machine <host-id> --workspace ~/my-assistant
    ```
 
-   Review the two release sources at the prompt. Setup installs the assistant and the Telegram bridge and registers the workspace as a BB project.
-   The language option sets the Telegram menu on first installation. Running setup again preserves the language you selected in BB.
+   Setup asks a few questions about optional parts: if unsure, answer “no”, you can change it later. It then shows what will be downloaded and asks to confirm. At the end it asks for your numeric Telegram ID, which for example the bot @userinfobot shows: this is how your bot knows its owner. Some of setup's messages are in Russian.
 
-3. Open the project in BB and create the personal coordinator thread. Create your bot with BotFather. In BB's Telegram connection settings, save its token, enable sync and chat, and follow the owner pairing link. The pairing code is good for the owner only, so the bridge gives none until it knows the owner's Telegram ID: with an organization it comes from `owner` in the passport and `people` in `organization.yml`; for an assistant run setup with `--owner-telegram-id <id> --owner-name <name>`. `--owner-first-to-send-by <person>` gives the bot to whoever sends the code first: an agent never chooses that itself, only at the explicit word of the person it names, and setup says in its report that this was chosen.
-4. Write to the bot in your private chat. Setup has bound that chat to the project already (with bridge 0.9.72 or later — on its own when you pair the bot), so your first message starts the coordinator conversation; no `/project` is needed. Run the same setup command once more so the assistant plugin finds that thread, then `bb personal-assistant doctor` to check the project and thread IDs.
-5. Send “What projects can you work in?” from Telegram. With a new registry, the assistant should explain that it can do one-off work here and that you can authorize additional projects. Open the same conversation in BB and check that it contains the question and answer. Inside the coordinator, `bb personal-assistant work` lists its open child threads.
+   The last lines should say `ГОТОВ К ШАГУ 3` (ready for step 3). Exit code 3 is not an error here: the bot is not paired yet. The list above it, `Чего пока нет`, names what is not there; the bot answers without it.
 
-If you already use the original Telegram Projects plugin, check the [migration guide](BRIDGE-MIGRATION.md) before installation. Both bridges use the same BB plugin ID.
+3. **Create the bot and pair it.** In Telegram open @BotFather, send `/newbot` and copy the token. In the bot's settings there turn on **Threaded Mode** (topics in private chats): the bridge does not connect without it. In BB open the Telegram connection settings, save the token, enable sync and chat, and follow the owner pairing link.
+
+4. **Write to the bot in your private chat.** The first message starts the conversation with the assistant; you do not create a thread by hand. Then run the command of step 2 again: it finds that conversation and connects the instructions to it. The end says `УСТАНОВКА ЗАКОНЧЕНА` (installation finished).
+
+   Check: `bb personal-assistant doctor` answers “Coordinator and project verified”.
+
+5. **Codex:** open the assistant's project in BB. If there is a “Codex hooks” card, allow the `guest-thread-guard` hook: it keeps other people's conversations from managing BB. Without it the bot works and that guard does not.
+
+### What you can add later
+
+The bot answers without any of this. After each item run the command of step 2 again.
+
+| Not there | What it gives | How to add it |
+|---|---|---|
+| The agent's own browser (Linux) | the agent opens sites, signs in to accounts and reads pages | once, as root: `sudo python3 setup.py tools prepare-browser-user --account <your account>`. It lets this account's services run while nobody is logged in |
+| Node seen only by the terminal (nvm and the like) | large command output does not fill the conversation's memory | setup shows the path and a ready command that makes a link; repeat it after changing the Node version |
+| Server services: speech, PDF | voice messages transcribed on your server, PDF documents | once, as root: `sudo python3 setup.py server-modules --account <your account>` |
+| An OpenAI key | the bot settles small things itself: which reaction to give, which icon a topic gets. Answers in the private chat need no key | the same command with `--openai-key-from <file with the key>` |
+| BB port isolation | other accounts of the same server cannot open your BB. Not needed when the server is yours alone. It does not protect from people in Telegram | as root, [docs/install.md](docs/install.md#bb-port-isolation) |
+
+### If something goes wrong
+
+- `УСТАНОВКА НЕ НАЧАТА` (not started): nothing was installed; the same line says why and what to do.
+- Setup was interrupted: run the same command, it goes on.
+- The folder is not empty: setup asks whether the assistant is new or carried over from elsewhere. Without a terminal answer with `--first-install` or `--moved`. A move is accepted only if the earlier assistant's data is really there; its people then keep their access.
+- `bb personal-assistant work`, the list of open work, answers only inside the assistant's conversation, not in a terminal.
+- The original Telegram Projects plugin is already in BB: setup stops before any change, as both bridges use one plugin ID. See the [migration guide](BRIDGE-MIGRATION.md).
+
+For versions before 0.2 use the [v0.1.9 instructions](https://github.com/ainurminibaev/bb-personal-assistant/blob/v0.1.9/README.md).
 
 ## Install a digital employee
 
@@ -56,8 +86,8 @@ A digital employee is the same platform with the `employee` setting: its own ser
    --bb-data <data dir> --bb-path <user's runtime PATH> --restart-unit <user>-bb`. Back to api.telegram.org: the same
    with `--to cloud` (Telegram accepts the bot there about 10 minutes later). Without it the bridge uses api.telegram.org
    with its usual file limits.
-4. Create the bot, pair it and bind your private chat as in the steps above. For commits and PRs under the employee's own name, see [GitHub App](deploy/github-app.md).
-5. Add the bot to a group and make it an administrator: otherwise Telegram shows it only replies and commands, not mentions. You receive a short message with what happens if nothing is changed and a three-step setup.
+5. Create the bot, pair it and bind your private chat as in the steps above. The pairing code is good for the owner only, so the bridge gives none until it knows the owner's Telegram ID: with an organization it comes from `owner` in the passport and `people` in `organization.yml`, otherwise from `--owner-telegram-id <id> --owner-name <name>`. `--owner-first-to-send-by <person>` gives the bot to whoever sends the code first: an agent never chooses that itself, only at the explicit word of the person it names, and setup says in its report that this was chosen. For commits and PRs under the employee's own name, see [GitHub App](deploy/github-app.md).
+6. Add the bot to a group and make it an administrator: otherwise Telegram shows it only replies and commands, not mentions. You receive a short message with what happens if nothing is changed and a three-step setup.
 
 | Setting | Choices | When |
 |---|---|---|

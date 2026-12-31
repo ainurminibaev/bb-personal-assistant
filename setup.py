@@ -1442,7 +1442,7 @@ def _main():
         print("Follow the owner pairing steps in README.md to connect your first bot.")
     if light and not lacking:
         paired = bool(preferences["tokenPresent"] and status.get("owner"))
-        print("\n" + completeness.render_new(final, full, before, paired), flush=True)
+        print("\n" + completeness.render_new(final, full, before, paired, pwd.getpwuid(os.getuid()).pw_name), flush=True)
         return 0 if paired else completeness.INCOMPLETE
     if not final["complete"]:
         return completeness.INCOMPLETE   # a loud refusal at the end: the list above says what and who (С134)

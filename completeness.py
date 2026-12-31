@@ -390,9 +390,21 @@ def core_missing(report, registry):
     return [row["name"] for row in report["missing"] if registry[row["name"]].get("core")]
 
 
-def render_new(report, registry, problems, paired):
+def _server_how(name, account):
+    """How a person puts one line of the server on their own machine: this account stays, no other is made."""
+    if name == "bb-isolation":
+        return "нужна, если на этом сервере есть чужие учётные записи: docs/install.md, раздел «BB port isolation»"
+    more = {"speech": "", "pdf": "", "decide": " --openai-key-from <файл с ключом OpenAI>",
+            "telegram-bot-api": " --telegram-app <файл с TELEGRAM_API_ID и TELEGRAM_API_HASH>"}
+    if name not in more:
+        return "ставит администратор сервера: docs/install.md, раздел «Server services»"
+    return f"sudo python3 setup.py server-modules --account {account}{more[name]}"
+
+
+def render_new(report, registry, problems, paired, account):
     """The end of a new assistant's installation, for a person who sees it for the first time."""
-    why = {name: wrong for rows, _, wrong, _ in problems for name in rows.split(", ")}
+    why = {name: wrong if item != "root" else _server_how(name, account)
+           for rows, item, wrong, _ in reversed(problems) for name in rows.split(", ")}
     lines = []
     if report["missing"]:
         lines.append(f"Чего пока нет ({len(report['missing'])}). Бот отвечает и без этого:")
