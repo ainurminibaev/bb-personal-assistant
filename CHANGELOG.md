@@ -4,6 +4,10 @@
 
 Needs bridge 0.9.131, the bridge first, the platform right after it, and Tool Catalog 0.4.3.
 
+- A subscription to a person's answer (`watch`) wakes the way the task needs: at once as before, in a batch at most once in N minutes (`--every`), or
+  by a named time (`--at`); `watch mode <id>` changes a living one, also from a group conversation for its own subscription.
+- Looking up a period or what followed a decision reads the chat with `search-history --short`: fewer calls and shorter answers.
+- The common rules say where the result of a turn goes when another thread began it: to the chat, and `NO_REPLY` when people do not need it.
 - A request to confirm work already begun says what was asked, what is done, what is missing and what follows, without inner reasons. A senior agent
   entrusts a junior one that knows the data and has access to enter them itself, then checks the result.
 - Copies made before an update no longer pile up: `setup.py update-copy make` before it, `accept` after it. The previous copy is removed only

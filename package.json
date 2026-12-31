@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-personal-assistant",
-  "version": "0.4.74",
+  "version": "0.4.75",
   "type": "module",
   "engines": {
     "bb": ">=0.49",
