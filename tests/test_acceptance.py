@@ -110,6 +110,47 @@ class Checks(unittest.TestCase):
         self.assertEqual(a.check_login("abcd1234", {"третий": "ffff0000"})["state"], a.OK)
         self.assertEqual(a.check_login("abcd1234", None)["state"], a.UNCHECKED)
 
+    def test_login_by_a_key_is_a_login(self):
+        with tempfile.TemporaryDirectory() as d:
+            auth = Path(d) / ".codex" / "auth.json"
+            auth.parent.mkdir()
+            auth.write_text(json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "made-up-key-of-a-test"}))
+            first = a.login_fingerprint(Path(d))
+            self.assertRegex(first, "^[0-9a-f]{8}$")
+            auth.write_text(json.dumps({"OPENAI_API_KEY": "another-made-up-key"}))
+            self.assertNotEqual(a.login_fingerprint(Path(d)), first)
+            auth.write_text(json.dumps({"OPENAI_API_KEY": None}))
+            self.assertIsNone(a.login_fingerprint(Path(d)))
+
+    def test_login_of_an_assistant_without_an_organization(self):
+        states = [a.check_login(own, others, agents)["state"] for own, others, agents in (
+            ("abcd1234", None, {"Codex": True, "Claude Code": None}),
+            (None, None, {"Codex": None, "Claude Code": True}),     # it works on Claude Code alone
+            (None, None, {"Codex": False, "Claude Code": None}),
+            (None, None, {"Codex": None, "Claude Code": None}),
+            ("abcd1234", {"первый": "abcd1234"}, {"Codex": True}))]
+        self.assertEqual(states, [a.OK, a.OK, a.FAIL, a.UNCHECKED, a.OWNER])
+        self.assertIn("claude auth login", a.check_login(None, None, {"Codex": False})["action"])
+
+    def test_composition_of_a_new_assistant(self):
+        report = {"expected": 3, "missing": [{"name": "pdf", "state": "missing", "why": ""}], "questions": [], "later": []}
+        self.assertEqual(a.check_composition(report)["state"], a.FAIL)
+        r = a.check_composition(report, {"bridge"})
+        self.assertEqual(r["state"], a.OK)
+        self.assertIn("pdf", r["text"])
+        self.assertEqual(a.check_composition(report, {"pdf"})["state"], a.FAIL)   # it does not answer without this one
+        self.assertTrue(a.core_lines())
+
+    def test_who_is_a_new_assistant(self):
+        import first_install
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(a.new_one(Path(d)))
+            first_install.write(Path(d), True, "0.4.76")
+            self.assertTrue(a.new_one(Path(d)))
+        with tempfile.TemporaryDirectory() as d:
+            first_install.write(Path(d), False, "0.4.76")
+            self.assertFalse(a.new_one(Path(d)))
+
     def test_prints_exchange(self):
         with tempfile.TemporaryDirectory() as d:
             folder = Path(d)

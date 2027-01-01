@@ -12,6 +12,8 @@ Needs bridge 0.9.133, the bridge first, the platform right after it, and Tool Ca
 - When the folder is not empty, setup asks whether the assistant is new or carried over (`--first-install`, `--moved`). See docs/install.md.
 - The acceptance of a new assistant also reads the settings of its conversation guard, for Claude Code and for Codex.
 - Setup can be repeated after `/new` in the owner's private chat: it follows the conversation that leads the chat now.
+- The acceptance knows a Codex login by an API key, and an assistant that works on Claude Code alone. An assistant without an organization is no
+  longer told to fill in an organization, and a new one is not asked about groups it does not have; what it may still add is listed, not a fault.
 
 ## 0.4.75
 

@@ -322,12 +322,27 @@ def login_fingerprint(home):
         data = json.loads(auth.read_text())
     except (OSError, ValueError):
         return None
-    account = (data.get("tokens") or {}).get("account_id") or data.get("account_id")
+    account = (data.get("tokens") or {}).get("account_id") or data.get("account_id") or data.get("OPENAI_API_KEY")   # by a key: the key is the account
     return hashlib.sha256(str(account).encode()).hexdigest()[:8] if account else None
 
 
-def check_login(own, others):
-    """others: {employee: fingerprint} of the other employees of this server (from the shared prints, when there)."""
+def signed_agents():
+    """Codex and Claude Code by their own word: an assistant without an organization works on either, and by a key as well."""
+    import completeness
+    return {name: completeness.signed_in(command) for name, command, _ in completeness.AGENTS.values()}
+
+
+def check_login(own, others, agents=None):
+    """others: {employee: fingerprint} of the other employees of this server (from the shared prints, when there).
+    agents: {agent: signed in?} for an assistant without an organization, which has no colleagues it must be told from."""
+    shared = own and any(fp == own for fp in (others or {}).values())
+    if agents is not None and not shared:
+        signed = [name for name, answer in agents.items() if answer]
+        if own or signed:
+            return _row("model_login", OK, "вход в модель есть" + (": " + ", ".join(signed) if signed else ""))
+        if any(answer is None for answer in agents.values()) and False not in agents.values():
+            return _row("model_login", UNCHECKED, "вход в модель не проверен: ни Codex, ни Claude Code не ответили", "запустить приёмку с PATH агента")
+        return _row("model_login", FAIL, "нет входа в модель", "войти в Codex (codex login) или Claude Code (claude auth login)")
     if not own:
         return _row("model_login", FAIL, "нет входа в модель", "войти в Codex под учёткой сотрудника")
     same = sorted(name for name, fp in (others or {}).items() if fp == own)
@@ -601,10 +616,15 @@ def check_avatar(folder, employee, data_dir):
     return _row("avatar", OK, "аватар из паспорта")
 
 
-def check_composition(report):
-    """С134: every line the installation must have stands; «later» is the owner's decision with a date."""
+def check_composition(report, core=None):
+    """С134: every line the installation must have stands; «later» is the owner's decision with a date.
+    core: for a new assistant, the lines it cannot answer without. The rest is what its owner may add, as setup says at its end."""
     if report is None:
         return _row("composition", UNCHECKED, "состав установки не проверен")
+    if core is not None and not any(m["name"] in core for m in report["missing"]):
+        more = [m["name"] for m in report["missing"]] + [q["name"] for q in report["questions"]]
+        return _row("composition", OK, "всё, без чего бот не отвечает, стоит" + (f"; можно добавить ({len(more)}): " + ", ".join(more) if more else ""),
+                    "как поставить: setup.py completeness" if more else "")
     if report["missing"] or report["questions"]:
         parts = [f"{m['name']} ({m['why'] or m['state']})" for m in report["missing"]]
         parts += [f"{q['name']} (нет ответа)" for q in report["questions"]]
@@ -689,6 +709,17 @@ def guards_not_closed(root, home=None):
         if not closed:
             bad.append(str(config))
     return bad
+
+
+def new_one(root):
+    """A new assistant that answers its owner only. A record that cannot be read is check_people's red line, not a new one."""
+    import first_install
+    return first_install.says_first(first_install.read(root))
+
+
+def core_lines():
+    import completeness
+    return {name for name, row in completeness.full_list().items() if row.get("core")}
 
 
 def check_people(root, bb, report=None, keeps=None, home=None):
@@ -834,6 +865,8 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
     listing = run(["bb", "plugin", "list"], capture_output=True, text=True).stdout
     rights = bot_rights_answer(run)
     report = composition(root, data_dir)
+    prints = others if others is not None else exchange_prints(root.name, login_fingerprint(home))
+    alone = new_one(root)   # its groups are closed: there are no rights and no privacy in them to ask about
     rows = [
         check_bridge_pair(bb),
         check_people(root, bb, report, home=home),
@@ -841,7 +874,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         *filter(None, [check_owner(status, description, employee)]),
         check_colleagues(values, description, root.name, employee, clone) if clone else None,
         check_files(values, machine),
-        check_access(description, status.get("owner"), approved),
+        check_access(description, status.get("owner"), approved) if clone else None,
         check_org_copy(clone, run),
         check_guest_guard(root, data_dir, home, run, employee=clone is not None),
         check_guest_tools(root, data_dir, run),
@@ -849,9 +882,9 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_role_values(root, clone),
         check_unrecorded(root, home, description, employee) if clone else None,
         check_codex_hooks(home) if clone else None,
-        check_login(login_fingerprint(home), others if others is not None else exchange_prints(root.name, login_fingerprint(home))),
+        check_login(login_fingerprint(home), prints, None if clone else signed_agents()),
         check_resources(meminfo if meminfo is not None else Path("/proc/meminfo").read_text()),
-        check_idle(bb("settings", "show")),
+        check_idle(bb("settings", "show")) if clone else None,   # setup shortens the wait for an employee only
         daily_cases_row(bb, project.get("id"), status),
         programs_row(bb, plugin_folders(bb)),
         check_program_authors(data_dir),
@@ -860,10 +893,10 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_cost_rule(bb, project.get("id")),
         check_own_runs_rule(bb, project.get("id")),
         check_configured(listing),
-        check_group_rights(run, rights),
-        check_bot_privacy(rights),
+        None if alone else check_group_rights(run, rights),
+        None if alone else check_bot_privacy(rights),
         check_avatar(root, employee, data_dir),
-        check_composition(report),
+        check_composition(report, core_lines() if alone else None),
     ]
     return [r for r in rows if r]
 
