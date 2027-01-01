@@ -1167,9 +1167,13 @@ def _main():
     asked = completeness.questions(full, states)
     if light:
         asked = completeness.without_a_key(asked, full)
-        refusal, unsure = completeness.agent_for_a_new_one(bb("provider", "list"))
+        begun = projects and bb("thread", "list", "--project", projects[0]["id"], "--limit", "1")
+        refusal, unsure, agent = completeness.agent_for_a_new_one(
+            bb("provider", "list"), args.provider or (completeness.agent_at_work(bb, projects[0]["id"]) if begun else ""))
         if refusal:
             raise SystemExit(f"УСТАНОВКА НЕ НАЧАТА: {refusal}.")
+        if agent:   # BB would begin on Codex, where nobody is signed in
+            args.provider = agent
         if unsure:
             print(unsure, flush=True)
     if asked and (args.ask or first and at_terminal()):

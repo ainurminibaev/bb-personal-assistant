@@ -305,12 +305,12 @@ def result(registry, states, standing_, tool_rows=None):
             if standing_.get(name) == UNCHECKED:
                 unchecked.append(name)
             elif row and row.get("state") not in (None, "installed"):
-                missing.append({"name": name, "state": row["state"],
+                missing.append({"name": name, "state": row["state"], "broken": bool(standing_.get(name)) or row["state"] == "error",
                                 "why": " → ".join(x for x in (row.get("reason"), row.get("action")) if x)})
             elif isinstance(standing_.get(name), Stale):
-                missing.append({"name": name, "state": "stale", "why": str(standing_[name])})
+                missing.append({"name": name, "state": "stale", "broken": True, "why": str(standing_[name])})
             elif not standing_.get(name):
-                missing.append({"name": name, "state": "absent", "why": "не стоит"})
+                missing.append({"name": name, "state": "absent", "broken": False, "why": "не стоит"})
         elif state == "later":
             later.append({"name": name, "why": note})
         elif state == "no":
@@ -407,21 +407,50 @@ def signed_in(command, which=None):
     return {0: True, 1: False}.get(code)
 
 
-def agent_for_a_new_one(providers, signed=signed_in):
-    """(why a new assistant cannot start, what to say when that is not known): the agents it can work on, and their sign-in."""
+def agent_at_work(bb, project_id, owner_thread=None):
+    """The agent an assistant works on: that of its owner's conversation, else of the last one begun in the project, which BB
+    repeats. A project where nothing was begun gets Codex from BB, whoever is signed in. "" – BB did not say."""
+    try:
+        if owner_thread:
+            said = bb("thread", "show", owner_thread)
+            return said.get("thread", said).get("providerId") or ""
+        rows = bb("thread", "list", "--project", project_id, "--limit", "50") if project_id else []
+        rows = rows if isinstance(rows, list) else rows.get("threads", [])
+        return max(rows, key=lambda t: t.get("createdAt") or 0).get("providerId") or "" if rows else "codex"
+    except Exception:   # the caller says that it is not known
+        return ""
+
+
+def agent_for_a_new_one(providers, wanted, signed=signed_in):
+    """(why a new assistant cannot start, what to say when that is not known, the agent to start it on when it is not the one BB
+    takes by itself). wanted: the agent it is told to work on or works on already; "" – nothing was begun yet."""
     providers = providers if isinstance(providers, list) else providers.get("providers", [])
-    here = [AGENTS[p["id"]] for p in providers if p.get("id") in AGENTS and p.get("available")]
+    ids = [p["id"] for p in providers if p.get("id") in AGENTS and p.get("available")]
+    here = [AGENTS[i] for i in ids]
+    if wanted and wanted not in AGENTS:
+        return "", f"Вход в агента {wanted} не проверен: бот не ответит, пока вы не войдёте в свой аккаунт.", ""
+    if wanted and wanted in ids:
+        name, command, login = AGENTS[wanted]
+        answer = signed(command)
+        if answer is None:
+            return "", f"Вход в {name} не проверен: бот не ответит, пока вы не войдёте в свой аккаунт.", ""
+        other = next((i for i in ids if i != wanted and signed(AGENTS[i][1])), None) if not answer else None
+        return ("" if answer else f"помощник работает на {name}, а вход там не выполнен: {login}. Войдите и повторите установку"
+                + (f" или добавьте к команде --provider {other}: в {AGENTS[other][0]} вы уже вошли" if other else "")), "", ""
+    if wanted:
+        return f"в BB нет {AGENTS[wanted][0]}. Откройте BB → Settings → Providers, поставьте его и войдите в свой аккаунт", "", ""
     if not here:
         return ("в BB нет ни Codex, ни Claude Code. Откройте BB → Settings → Providers, поставьте один из них, войдите в свой "
-                "аккаунт и повторите команду"), ""
+                "аккаунт и повторите команду"), "", ""
     answers = [(name, signed(command), login) for name, command, login in here]
     if any(answer for _, answer, _ in answers):
-        return "", ""
+        first = next(i for i in sorted(ids, key=lambda i: i != "codex") if signed(AGENTS[i][1]))
+        return "", "", "" if first == "codex" else first
     unknown = [name for name, answer, _ in answers if answer is None]
     if unknown:
-        return "", f"Вход в {' и '.join(unknown)} не проверен: бот не ответит, пока вы не войдёте в свой аккаунт."
+        return "", f"Вход в {' и '.join(unknown)} не проверен: бот не ответит, пока вы не войдёте в свой аккаунт.", ""
     return ("вход не выполнен: " + "; ".join(f"{name} – {login}" for name, _, login in answers) +
-            ". Войдите в свой аккаунт в BB → Settings → Providers или этой командой в терминале и повторите установку"), ""
+            ". Войдите в свой аккаунт в BB → Settings → Providers или этой командой в терминале и повторите установку"), "", ""
 
 
 def _server_how(name, account):

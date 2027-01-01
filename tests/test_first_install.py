@@ -258,11 +258,32 @@ class Light(Runs):
         both = [{"id": "codex", "available": True}, {"id": "claude-code", "available": True}]
 
         def said(codex, claude):
-            return setup.completeness.agent_for_a_new_one(both, lambda command: {"codex": codex, "claude": claude}[command[0]])
-        for pair in ((True, False), (None, True), (True, None)):
-            self.assertEqual(said(*pair), ("", ""))
+            return setup.completeness.agent_for_a_new_one(both, wanted, lambda command: {"codex": codex, "claude": claude}[command[0]])
+        wanted = ""
+        for pair, agent in (((True, False), ""), ((True, True), ""), ((True, None), ""), ((None, True), "claude-code"), ((False, True), "claude-code")):
+            self.assertEqual(said(*pair), ("", "", agent))   # BB takes Codex by itself: another agent has to be named
         self.assertIn("Claude Code не проверен", said(False, None)[1])
         self.assertIn("claude auth login", said(False, False)[0])
+        wanted = "codex"   # named, or the assistant works on it already: signed in elsewhere is not enough
+        self.assertEqual(said(True, False), ("", "", ""))
+        self.assertIn("--provider claude-code", said(False, True)[0])
+        self.assertNotIn("--provider", said(False, False)[0])
+        self.assertIn("Codex не проверен", said(None, True)[1])
+        wanted = "claude-code"
+        self.assertEqual(said(False, True), ("", "", ""))
+        wanted = "pi"
+        self.assertIn("pi не проверен", said(True, True)[1])
+
+    def test_the_agent_an_assistant_works_on(self):
+        rows = [{"id": "a", "createdAt": 1, "providerId": "codex"}, {"id": "b", "createdAt": 2, "providerId": "claude-code"}]
+
+        def bb(*args):
+            return {"thread": rows[0]} if args[1] == "show" else rows
+        at_work = setup.completeness.agent_at_work
+        self.assertEqual(at_work(bb, "p", "a"), "codex")          # the owner's conversation
+        self.assertEqual(at_work(bb, "p"), "claude-code")         # the last one begun
+        self.assertEqual(at_work(lambda *args: [], "p"), "codex")   # BB's own choice
+        self.assertEqual(at_work(MagicMock(side_effect=OSError), "p", "a"), "")
 
     def test_the_agent_is_asked_and_its_words_are_not_shown(self):
         program = self.root / "agent"

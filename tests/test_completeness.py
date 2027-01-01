@@ -298,7 +298,7 @@ class Installer(unittest.TestCase):
             raise AssertionError(f"no change before the gate: {args}")
         argv = ["setup.py", "--workspace", str(Path(folder) / "ws"), "--machine", "host", *extra]
         with patch.object(sys, "argv", argv), patch.object(setup, "bb", fake_bb), \
-                patch.object(completeness, "agent_for_a_new_one", return_value=("", "")), \
+                patch.object(completeness, "agent_for_a_new_one", return_value=("", "", "")), \
                 self.assertRaises(SystemExit) as stop:
             setup.main()
         return str(stop.exception)

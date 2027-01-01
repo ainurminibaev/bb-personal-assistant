@@ -123,23 +123,44 @@ class Checks(unittest.TestCase):
             self.assertIsNone(a.login_fingerprint(Path(d)))
 
     def test_login_of_an_assistant_without_an_organization(self):
-        states = [a.check_login(own, others, agents)["state"] for own, others, agents in (
-            ("abcd1234", None, {"Codex": True, "Claude Code": None}),
-            (None, None, {"Codex": None, "Claude Code": True}),     # it works on Claude Code alone
-            (None, None, {"Codex": False, "Claude Code": None}),
-            (None, None, {"Codex": None, "Claude Code": None}),
-            ("abcd1234", {"первый": "abcd1234"}, {"Codex": True}))]
-        self.assertEqual(states, [a.OK, a.OK, a.FAIL, a.UNCHECKED, a.OWNER])
-        self.assertIn("claude auth login", a.check_login(None, None, {"Codex": False})["action"])
+        codex, claude = ("Codex", "codex login"), ("Claude Code", "claude auth login")
+        states = [a.check_login(own, others, (name, signed, login))["state"] for own, others, (name, login), signed in (
+            ("abcd1234", None, codex, True),
+            ("abcd1234", None, codex, False),     # the file is there, the agent says it is not signed in
+            ("abcd1234", None, codex, None),      # the agent cannot be asked: the file
+            (None, None, codex, None),
+            (None, None, codex, False),           # signed in to Claude Code alone, and it works on Codex
+            (None, None, claude, True),
+            ("abcd1234", None, claude, None),     # Codex's file says nothing of Claude Code
+            ("abcd1234", None, ("", ""), None),   # BB did not say which agent
+            ("abcd1234", {"первый": "abcd1234"}, codex, True))]
+        self.assertEqual(states, [a.OK, a.FAIL, a.OK, a.UNCHECKED, a.FAIL, a.OK, a.UNCHECKED, a.UNCHECKED, a.OWNER])
+        self.assertIn("claude auth login", a.check_login(None, None, ("Claude Code", False, "claude auth login"))["action"])
 
     def test_composition_of_a_new_assistant(self):
-        report = {"expected": 3, "missing": [{"name": "pdf", "state": "missing", "why": ""}], "questions": [], "later": []}
-        self.assertEqual(a.check_composition(report)["state"], a.FAIL)
-        r = a.check_composition(report, {"bridge"})
-        self.assertEqual(r["state"], a.OK)
-        self.assertIn("pdf", r["text"])
-        self.assertEqual(a.check_composition(report, {"pdf"})["state"], a.FAIL)   # it does not answer without this one
+        def row(core=(), questions=(), **one):
+            report = {"expected": 3, "missing": [dict({"name": "pdf", "state": "absent", "broken": False, "why": ""}, **one)],
+                      "questions": [{"name": q} for q in questions], "later": []}
+            return a.check_composition(report, set(core))
+        self.assertEqual(row()["state"], a.OK)
+        self.assertIn("pdf", row()["text"])
+        self.assertEqual(row(core=["pdf"])["state"], a.FAIL)   # it does not answer without this one
+        for state in ("stale", "error"):   # it stands and does not work: nothing to «add»
+            r = row(state=state, broken=True, why="ключ не принят")
+            self.assertEqual(r["state"], a.FAIL)
+            self.assertIn("ключ не принят", r["text"])
+        self.assertEqual(row(questions=["pdf"])["state"], a.OK)
+        r = row(questions=["speech"])   # it stands, and nobody said whether it is wanted
+        self.assertEqual(r["state"], a.OWNER)
+        self.assertIn("speech", r["text"])
         self.assertTrue(a.core_lines())
+
+    def test_what_stands_and_does_not_work_is_broken(self):
+        import completeness
+        states = {name: ("expected", "") for name in ("a", "b", "c", "d")}
+        rows = [{"id": "a", "state": "needs_setup"}, {"id": "b", "state": "needs_setup"}, {"id": "c", "state": "error"}]
+        found = completeness.result({}, states, {"a": True, "b": False, "c": False, "d": completeness.Stale("молчит")}, rows)
+        self.assertEqual({m["name"]: m["broken"] for m in found["missing"]}, {"a": True, "b": False, "c": True, "d": True})
 
     def test_who_is_a_new_assistant(self):
         import first_install

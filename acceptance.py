@@ -326,23 +326,29 @@ def login_fingerprint(home):
     return hashlib.sha256(str(account).encode()).hexdigest()[:8] if account else None
 
 
-def signed_agents():
-    """Codex and Claude Code by their own word: an assistant without an organization works on either, and by a key as well."""
+def agent_login(bb, project_id, owner_thread):
+    """(agent, signed in?, how to sign in) of the agent an assistant without an organization works on, by the agent's own word."""
     import completeness
-    return {name: completeness.signed_in(command) for name, command, _ in completeness.AGENTS.values()}
+    agent = completeness.agent_at_work(bb, project_id, owner_thread)
+    if agent not in completeness.AGENTS:
+        return agent, None, ""
+    name, command, login = completeness.AGENTS[agent]
+    return name, completeness.signed_in(command), login
 
 
-def check_login(own, others, agents=None):
+def check_login(own, others, agent=None):
     """others: {employee: fingerprint} of the other employees of this server (from the shared prints, when there).
-    agents: {agent: signed in?} for an assistant without an organization, which has no colleagues it must be told from."""
-    shared = own and any(fp == own for fp in (others or {}).values())
-    if agents is not None and not shared:
-        signed = [name for name, answer in agents.items() if answer]
-        if own or signed:
-            return _row("model_login", OK, "вход в модель есть" + (": " + ", ".join(signed) if signed else ""))
-        if any(answer is None for answer in agents.values()) and False not in agents.values():
-            return _row("model_login", UNCHECKED, "вход в модель не проверен: ни Codex, ни Claude Code не ответили", "запустить приёмку с PATH агента")
-        return _row("model_login", FAIL, "нет входа в модель", "войти в Codex (codex login) или Claude Code (claude auth login)")
+    agent: see agent_login, for an assistant without an organization. The agent's word weighs more than its file."""
+    if agent is not None:
+        name, signed, login = agent
+        if signed is False:
+            return _row("model_login", FAIL, f"помощник работает на {name}, а вход там не выполнен: бот не ответит",
+                        f"войти: {login}; или сменить агента: команда боту /model, затем /new")
+        own = own if name == "Codex" else None   # the file is Codex's own
+        if signed is None and not own:
+            return _row("model_login", UNCHECKED, f"вход в модель не проверен: {name or 'агент помощника неизвестен'}", "запустить приёмку с PATH агента")
+        if not any(fp == own for fp in (others or {}).values()):
+            return _row("model_login", OK, f"вход в модель есть: {name}")
     if not own:
         return _row("model_login", FAIL, "нет входа в модель", "войти в Codex под учёткой сотрудника")
     same = sorted(name for name, fp in (others or {}).items() if fp == own)
@@ -621,10 +627,17 @@ def check_composition(report, core=None):
     core: for a new assistant, the lines it cannot answer without. The rest is what its owner may add, as setup says at its end."""
     if report is None:
         return _row("composition", UNCHECKED, "состав установки не проверен")
-    if core is not None and not any(m["name"] in core for m in report["missing"]):
-        more = [m["name"] for m in report["missing"]] + [q["name"] for q in report["questions"]]
-        return _row("composition", OK, "всё, без чего бот не отвечает, стоит" + (f"; можно добавить ({len(more)}): " + ", ".join(more) if more else ""),
-                    "как поставить: setup.py completeness" if more else "")
+    if core is not None:
+        bad = [m for m in report["missing"] if m["name"] in core or m["broken"]]
+        if bad:
+            return _row("composition", FAIL, "не стоит или не работает: " + ", ".join(f"{m['name']} ({m['why'] or m['state']})" for m in bad),
+                        "устранить названную причину и повторить установку той же командой")
+        more = [m["name"] for m in report["missing"]]
+        asked = [q["name"] for q in report["questions"] if q["name"] not in more]   # it stands, or its answer is not given yet
+        said = "всё, без чего бот не отвечает, стоит" + (f"; можно добавить ({len(more)}): " + ", ".join(more) if more else "")
+        if asked:
+            return _row("composition", OWNER, said + "; нет ответа, нужно ли: " + ", ".join(asked), "ответить: setup.py questions")
+        return _row("composition", OK, said, "как поставить: setup.py completeness" if more else "")
     if report["missing"] or report["questions"]:
         parts = [f"{m['name']} ({m['why'] or m['state']})" for m in report["missing"]]
         parts += [f"{q['name']} (нет ответа)" for q in report["questions"]]
@@ -865,6 +878,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
     listing = run(["bb", "plugin", "list"], capture_output=True, text=True).stdout
     rights = bot_rights_answer(run)
     report = composition(root, data_dir)
+    owner_thread = owner_thread_of(status, (bb("plugin", "config", "personal-assistant") or {}).get("values", {}))
     prints = others if others is not None else exchange_prints(root.name, login_fingerprint(home))
     alone = new_one(root)   # its groups are closed: there are no rights and no privacy in them to ask about
     rows = [
@@ -882,13 +896,13 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_role_values(root, clone),
         check_unrecorded(root, home, description, employee) if clone else None,
         check_codex_hooks(home) if clone else None,
-        check_login(login_fingerprint(home), prints, None if clone else signed_agents()),
+        check_login(login_fingerprint(home), prints, None if clone else agent_login(bb, project.get("id"), owner_thread)),
         check_resources(meminfo if meminfo is not None else Path("/proc/meminfo").read_text()),
         check_idle(bb("settings", "show")) if clone else None,   # setup shortens the wait for an employee only
         daily_cases_row(bb, project.get("id"), status),
         programs_row(bb, plugin_folders(bb)),
         check_program_authors(data_dir),
-        program_browser_row(bb, project.get("id"), owner_thread_of(status, (bb("plugin", "config", "personal-assistant") or {}).get("values", {}))),
+        program_browser_row(bb, project.get("id"), owner_thread),
         check_limit_wait(bb) if clone else None,
         check_cost_rule(bb, project.get("id")),
         check_own_runs_rule(bb, project.get("id")),
