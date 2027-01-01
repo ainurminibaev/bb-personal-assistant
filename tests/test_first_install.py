@@ -335,14 +335,44 @@ class Light(Runs):
 
     def test_the_end_says_what_is_not_there_and_what_to_do_next(self):
         registry = {"pdf": {"what": "PDF"}, "gh": {"what": "GitHub"}, "bridge": {"what": "Мост", "core": True}}
-        report = {"missing": [{"name": "pdf", "state": "absent", "why": "не стоит"}, {"name": "gh", "state": "absent", "why": "нужен вход"}]}
+        report = {"missing": [{"name": "pdf", "state": "absent", "broken": False, "why": "не стоит"},
+                              {"name": "gh", "state": "absent", "broken": False, "why": "нужен вход"}]}
         self.assertEqual(setup.completeness.core_missing(report, registry), [])
         text = setup.completeness.render_new(report, registry, self.PROBLEMS, False, "ann")
         for words in ("Чего пока нет (2)", "pdf – PDF", "sudo python3 setup.py server-modules --account ann\n", "нужен вход", "ГОТОВ К ШАГУ 3", "только вам"):
             self.assertIn(words, text)
         self.assertIn("УСТАНОВКА ЗАКОНЧЕНА", setup.completeness.render_new({"missing": []}, registry, [], True, "ann"))
-        report["missing"].append({"name": "bridge", "state": "absent", "why": "не стоит"})
+        report["missing"].append({"name": "bridge", "state": "absent", "broken": False, "why": "не стоит"})
         self.assertEqual(setup.completeness.core_missing(report, registry), ["bridge"])
+
+    def test_the_advice_is_what_really_helps(self):
+        registry = {name: {"what": f"{name} (С10, С20)"} for name in ("gh", "backup", "docker", "updates-executor", "browser", "reading", "codex-cli")}
+        row = {"state": "absent", "broken": False, "why": "не стоит"}
+        report = {"expected": 9, "missing": [dict(row, name=name) for name in ("gh", "backup", "docker", "updates-executor", "codex-cli")]
+                  + [dict(row, name="browser", state="error", broken=True, why="диск переполнен"), dict(row, name="reading", state="error", broken=True, why="venv")]}
+        report = setup.completeness.for_one(report)
+        self.assertEqual(report["expected"], 7)
+        problems = [("browser", "user-manager", "нет systemd", ""), ("reading", "python-venv", "поставьте python3-venv", "")]
+        text = "\n".join(setup.completeness.optional_lines(report, registry, problems, "ann"))
+        for words in ("Не работает (2)", "причина: диск переполнен", "как поставить: поставьте python3-venv", "sudo apt install gh", "npm install -g @openai/codex", "остановите BB"):
+            self.assertIn(words, text)
+        for words in ("docker", "updates-executor", "нет systemd", "С10", "повторите установку"):
+            self.assertNotIn(words, text)
+
+    def test_the_step_that_remains_is_said_when_the_bot_is_paired(self):
+        said = [setup.completeness.render_new({"missing": []}, {}, [], paired, "ann", left="Остался шаг 5") for paired in (True, False)]
+        self.assertIn("Остался шаг 5", said[0])
+        self.assertNotIn("Остался шаг 5", said[1])   # first things first
+        with patch.object(setup.shutil, "which", lambda program: None):
+            self.assertEqual(setup.guard_step(PACKAGE, self.root), "")   # no Codex here
+
+    def test_a_stranger_reads_plain_russian(self):
+        import plain_ru
+        for line in ("Guest thread guard installed and allowed in Codex.", "Owner: the pairing code is good for владелец only.",
+                     "Codex ChatGPT apps already off.", "Files in chats: accepted.",
+                     "reader: The virtual environment was not created\nbecause of x. Setup goes on; the tools list at the end says what to do."):
+            self.assertNotRegex(plain_ru.say(line), "installed|owner|already|accepted|Setup")
+        self.assertEqual(plain_ru.say("Something else."), "Something else.")
 
     def test_the_confirmation_is_in_the_language_asked_for(self):
         for language, reply, words, agreed in (("ru", "да", "Установить", True), ("ru", "", "Установить", False), ("en", "y", "Install", True), ("en", "n", "Install", False)):

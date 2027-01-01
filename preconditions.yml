@@ -29,6 +29,11 @@ preconditions:
     # закреплённая версия — version строки node и NODE_VERSION в deploy/server-setup.sh; их согласованность и
     # node_min всех строк проверяет выпуск, а не установка
 
+  python-venv:
+    what: пакет python3-venv – для чтения страниц и своего браузера агента
+    check: python3 -c "import ensurepip, venv"
+    who: server-admin
+
   user-manager:
     what: пользовательский systemd (linger) у учётки — для чтения страниц и своего браузера агента
     check: loginctl show-user <учётка> -p Linger → Linger=yes; systemctl --user -M <учётка>@ is-system-running

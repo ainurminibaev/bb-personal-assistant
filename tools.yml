@@ -309,7 +309,7 @@ tools:
   web-reading-browsers:
     what: Чтение публичных страниц — Scrapling и Obscura (обычная и stealth), команда vallis-web
     class: required
-    preconditions: [user-manager]
+    preconditions: [python-venv, user-manager]
     scope: account
     where: ~/.local/share/vallis/web-reading
     latest: platform
@@ -331,7 +331,7 @@ tools:
   persistent-browser:
     what: Свой браузер агента со входами — профиль на диске, запуск на задачу, сам закрывается в простое (С133)
     class: required
-    preconditions: [user-manager]
+    preconditions: [python-venv, user-manager]
     kind: cli
     scope: account
     where: ~/.local/bin/vallis-browser

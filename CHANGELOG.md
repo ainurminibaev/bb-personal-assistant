@@ -12,6 +12,9 @@ Needs bridge 0.9.133, the bridge first, the platform right after it, and Tool Ca
 - When the folder is not empty, setup asks whether the assistant is new or carried over (`--first-install`, `--moved`). See docs/install.md.
 - The acceptance of a new assistant also reads the settings of its conversation guard, for Claude Code and for Codex.
 - Setup can be repeated after `/new` in the owner's private chat: it follows the conversation that leads the chat now.
+- The README names every package a clean machine needs, and the command that allows the conversation guard in Codex.
+- A new assistant's setup speaks plain Russian with `--language ru`. What the bot needs and what may be added are told apart, in setup and in
+  `setup.py completeness`; each item says what really puts it there. Programs of a person's own Node (nvm) are seen.
 - A new assistant starts on the agent its owner is signed in to. With a login in Claude Code alone it used to begin on Codex and stay silent.
 - The acceptance looks at the login of the agent the assistant works on, and knows a Codex login by an API key. An assistant without an
   organization is no longer told to fill in an organization, and a new one is not asked about groups it does not have. What a new one may still

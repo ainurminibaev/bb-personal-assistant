@@ -23,6 +23,7 @@ import capabilities
 import completeness
 import homes
 import organization
+import plain_ru
 import tools
 
 # The platform list (tools.yml): core plugins are the base of every installation, the rest is general by default.
@@ -401,7 +402,7 @@ def owner_of(args, description, employee, status):
         said = input("Ваш числовой Telegram ID (покажет бот @userinfobot; Enter – позже): " if args.language == "ru" else
                      "Your numeric Telegram ID (the bot @userinfobot shows it; Enter — later): ").strip()
         tid = int(said) if said.isdigit() and int(said) > 0 else None
-    return args.owner_name, tid
+    return args.owner_name or ("владелец" if args.language == "ru" else None), tid
 
 
 def another_coordinator(configured, expected):
@@ -1164,6 +1165,7 @@ def _main():
         raise SystemExit("--first-install and --moved are for an assistant.")
     first = arrival_of(args, root, new, installed, package) if args.kind == "assistant" else None
     light = bool(first) or args.kind == "assistant" and first_install.says_first(first_install.read(root))
+    say = plain_ru.say if light and args.language == "ru" else str   # a stranger reads the output of their first installation
     asked = completeness.questions(full, states)
     if light:
         asked = completeness.without_a_key(asked, full)
@@ -1203,6 +1205,9 @@ def _main():
         refusal = completeness.render_refusal(before)
         if light:
             before = completeness.terminal_node(before, max((str(t["node_min"]) for t in full.values() if t.get("node_min")), key=completeness._version))
+            if venv := next((p for p in before if p[1] == "python-venv"), None):   # one command now saves a repeat later
+                print(f"Сейчас лучше остановиться и поставить пакет: {venv[2]}. Без него не встанут {venv[0].replace(', ', ' и ')}. "
+                      "Можно и продолжить: бот ответит без них.", flush=True)
             print(f"Часть возможностей сейчас не поставить ({len(before)}). Установка идёт дальше, список будет в конце.", flush=True)
         elif new:
             raise SystemExit(refusal)
@@ -1220,13 +1225,19 @@ def _main():
     # General plugins of the list (knowledge base, pictures...): what this installation gets and does not have yet.
     extra = [name for name, tool in REGISTRY.items() if tool["kind"] == "plugin" and not tool.get("core")
              and decisions[name][0] and tools.plugin_id(name, tool) not in installed]
-    if missing or extra:
+    if (missing or extra) and light and args.language == "ru":
+        print("Будет скачано и поставлено в BB:", flush=True)
+        for source, name in [*((src, pid) for pid, src in SOURCES.items() if pid not in installed),
+                             *((sources.get(n) or REGISTRY[n]["source"], n) for n in extra)]:
+            print(f"  {name} – {plain_ru.what(REGISTRY.get(name, {})) or 'часть помощника'}\n    {source}", flush=True)
+    elif missing or extra:
         print("BB release sources:", *missing, *(
             sources.get(n) or REGISTRY[n]["source"] + (f" (folder {REGISTRY[n]['subdirectory']})"
                                                      if REGISTRY[n].get("subdirectory") else "") for n in extra),
               sep="\n", flush=True)
+    if missing or extra:
         if first:
-            print("Займёт 5–15 минут и около 3 ГБ на диске.", flush=True)
+            print("Займёт 5–15 минут и до 5 ГБ на диске. Иногда минуту-две новых строк нет, это нормально.", flush=True)
         if not args.yes and (not sys.stdin.isatty() or not agreed(args.language)):
             raise SystemExit("Installation requires confirmation. For unattended installation use --yes.")
     if first is not None:   # before the platform, the bridge and the hooks; not written — nothing is installed
@@ -1244,7 +1255,7 @@ def _main():
     for name in extra:
         error = tools.install_tool(name, REGISTRY[name], None, {}, bb, {}, sources.get(name))
         if error:
-            print(f"{name}: {error}. Setup goes on; the tools list at the end says what to do.", flush=True)
+            print(say(f"{name}: {error}. Setup goes on; the tools list at the end says what to do."), flush=True)
             tool_errors[name] = error
     for name, tool in REGISTRY.items():   # what stands follows the same line of the list as a new installation (С171)
         plugin = installed.get(tools.plugin_id(name, tool)) if tool["kind"] == "plugin" and decisions[name][0] else None
@@ -1308,10 +1319,10 @@ def _main():
     if args.allow_guest_guard:
         subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root),
                         *([str(folders)] if own_folders else [])], check=True)
-        print("Guest thread guard installed and allowed in Codex.")
+        print(say("Guest thread guard installed and allowed in Codex."))
     else:
-        print("Guest thread guard installed; the guard must be allowed in Codex. Allow it once: the \"Codex hooks\" "
-              f"card in BB, or setup.py guest-guard --workspace {root}. The acceptance checks it.")
+        print(say(f"Guest thread guard installed; the guard must be allowed in Codex. Allow it once: setup.py guest-guard --workspace {root}, "
+                  "or the \"Codex hooks\" card when BB shows one. The acceptance checks it."))
     if own_folders or clone is not None:
         print(WHOLE_ACCOUNT)
     project = projects[0] if projects else bb(
@@ -1339,7 +1350,7 @@ def _main():
             error = tools.install_tool(name, tool, account, {p["id"]: p for p in bb("plugin", "list")["plugins"]},
                                        bb, cache, admins=admins)
             if error:
-                print(f"{name}: {error}. Setup goes on; the tools list at the end says what to do.", flush=True)
+                print(say(f"{name}: {error}. Setup goes on; the tools list at the end says what to do."), flush=True)
                 tool_errors[name] = error
     for folder in cache.values():
         shutil.rmtree(folder, ignore_errors=True)
@@ -1348,10 +1359,10 @@ def _main():
     data_dir = tools.bb_data_dir(bb)
     for name, tool in REGISTRY.items():
         if tool.get("runtime") and decisions[name][0] and name not in tool_errors:
-            print(f"{name}: checking the browser on this server (first time downloads it, a few minutes)", flush=True)
+            print(say(f"{name}: checking the browser on this server (first time downloads it, a few minutes)"), flush=True)
             error = tools.install_browser(tool, data_dir)
             if error:
-                print(f"{name}: {error}. Setup goes on; the tools list at the end says what to do.", flush=True)
+                print(say(f"{name}: {error}. Setup goes on; the tools list at the end says what to do."), flush=True)
                 tool_errors[name] = error
     note = tools.install_leak_check(clone if clone is not None else root, tools._cli_dir(account) / "vallis-secret")
     if note:
@@ -1368,7 +1379,7 @@ def _main():
         except (OSError, UnicodeError, ValueError, subprocess.SubprocessError):
             print("Codex Vallis guest policy not changed; check the account and workspace config, Codex CLI, and BB version.")
     try:  # С139: whatever the main provider, Codex of this account (subthreads, tests) gets no ChatGPT apps.
-        print(configure_codex_apps())
+        print(say(configure_codex_apps()))
     except (OSError, UnicodeError, ValueError) as error:
         print(f"Codex ChatGPT apps not turned off: {error}. Fix the Codex config and rerun the installer.")
     mcp_errors.update(tools.write_catalog(root, to_catalog))
@@ -1393,31 +1404,36 @@ def _main():
     report = tools.report(args.kind, rows, tool_problems + mcp_problems + secret_problems + space_problems,
                           args.employee, spaces=space_list, accesses=tools.access_rows(account))
     tools.save_report(root, report)
-    tools.print_report(report)
-    print("The same list later: python3 setup.py tools status [--json] --workspace " + str(root))
+    if light and args.language == "ru":
+        print("Стоит: " + ", ".join(r["id"] for r in report["tools"] if r["state"] == "installed"), flush=True)
+    else:
+        tools.print_report(report)
+        print("The same list later: python3 setup.py tools status [--json] --workspace " + str(root))
     # С134: every expected line, the described ones too (services of the server, the local Bot API, the backup).
     standing = {}
     if states:
         facts, _ = completeness.facts_of(completeness.profile(root, data_dir), full)
         standing = completeness.standing(full, states, facts)
     final = completeness.result(full, states, standing, rows)
+    if light:
+        final = completeness.for_one(final)
     lacking = completeness.core_missing(final, full) if light else None
     if not light or lacking:
         print(completeness.render(final), flush=True)
     print("Полнота позже: python3 setup.py completeness --workspace " + str(root), flush=True)
     status = bb("plugin", "rpc", "call", "telegram-projects", "status")
     preferences = bb("plugin", "rpc", "call", "telegram-projects", "preferences")
-    print(f"Workspace registered as BB project {project['id']}.")
+    print(say(f"Workspace registered as BB project {project['id']}."))
     line = configure_owner(*owner_of(args, description if clone is not None else None, employee if clone is not None else None, status), status,
                            first_by=args.owner_first_to_send_by, described=clone is not None)
     if line:
-        print(line, flush=True)
-    print(configure_owner_chat(project["id"], status), flush=True)
-    print(configure_daily_cases(project["id"]), flush=True)
+        print(say(line), flush=True)
+    print(say(configure_owner_chat(project["id"], status)), flush=True)
+    print(say(configure_daily_cases(project["id"])), flush=True)
     if clone is not None:
         print(configure_limit_wait(), flush=True)
     bridge_values = bb("plugin", "config", "telegram-projects")
-    print(files_readiness(bridge_values.get("values", bridge_values), args.machine), flush=True)
+    print(say(files_readiness(bridge_values.get("values", bridge_values), args.machine)), flush=True)
     if clone is not None:
         values = bb("plugin", "config", "telegram-projects")
         line = configure_avatar(root, employee, data_dir, values.get("values", values))
@@ -1445,7 +1461,7 @@ def _main():
                     next((home / "local" / "cases").glob("c-*.md"), None) for home in (root, Path(data_dir) / "plugins" / "personal-assistant")):
                 bb("plugin", "config", "personal-assistant", "set", "overdueWaits", "true")
             bb("plugin", "reload", "personal-assistant")
-        print("The private chat and assistant instructions are bound to the coordinator.")
+        print(say("The private chat and assistant instructions are bound to the coordinator."))
     elif light and not lacking:
         pass   # said below, with what is not there
     elif preferences["tokenPresent"] or status.get("owner") or status["chatBindings"]:
@@ -1455,10 +1471,18 @@ def _main():
         print("Follow the owner pairing steps in README.md to connect your first bot.")
     if light and not lacking:
         paired = bool(preferences["tokenPresent"] and status.get("owner"))
-        print("\n" + completeness.render_new(final, full, before, paired, pwd.getpwuid(os.getuid()).pw_name, unsure), flush=True)
+        print("\n" + completeness.render_new(final, full, before, paired, pwd.getpwuid(os.getuid()).pw_name, unsure, guard_step(package, root)), flush=True)
         return 0 if paired else completeness.INCOMPLETE
     if not final["complete"]:
         return completeness.INCOMPLETE   # a loud refusal at the end: the list above says what and who (С134)
+
+
+def guard_step(package, root):
+    """Step 5 of the README while it is not done: BB shows no card for it on a machine where nothing else asks for one."""
+    if not shutil.which("codex") or subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), "--check", str(root)],
+                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        return ""
+    return f"Остался шаг 5 README – разрешить защиту разговоров в Codex: python3 setup.py guest-guard --workspace {root}"
 
 
 def arrival_of(args, root, new, installed, package):

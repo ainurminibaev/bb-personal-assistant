@@ -94,7 +94,8 @@ class Runner:
         runtime = Path(profile.get("runtimeDir") or self.home / "runtime")
         self.runtime = runtime
         self.path = os.pathsep.join(str(p) for p in (runtime / "node" / "bin", runtime / "tools" / "node_modules" / ".bin",
-                                                     self.home / ".local" / "bin", "/usr/local/bin", "/usr/bin", "/bin"))
+                                                     self.home / ".local" / "bin", "/usr/local/bin", "/usr/bin", "/bin",
+                                                     *filter(None, str(profile.get("path") or "").split(os.pathsep))))
 
     def run(self, *args, timeout=None):
         env = {"HOME": str(self.home), "PATH": self.path, "LANG": "C.UTF-8",

@@ -29,7 +29,7 @@ ANSWERS = Path("local") / "modules.yml"   # an assistant has no description: its
 INCOMPLETE = 3                            # exit code of the installer when the installation is not complete
 # Preconditions a person or the server must meet before the installer may start; the others (a login, a key the
 # agent asks for) are states the installer reports at the end, after putting everything else.
-BEFORE = ("root", "node-version", "user-manager", "cgroup2", "egress", "tg-app-keys", "openai-key",
+BEFORE = ("root", "node-version", "python-venv", "user-manager", "cgroup2", "egress", "tg-app-keys", "openai-key",
           "python-pdf", "https-address")
 EGRESS_HOSTS = ("https://api.telegram.org", "https://api.openai.com", "https://github.com", "https://registry.npmjs.org")
 WHO = {"installer": "установщик", "platform": "платформа", "server-admin": "администратор сервера",
@@ -144,7 +144,9 @@ def profile(root, data_dir, account=None):
     # where the backup scripts mark the last good copy (scripts/backup): a copy put by hand is taken as it is
     stamp = BACKUPS / account / "last-ok"
     return {"account": account, "backupStamp": str(stamp), "dataDir": str(data_dir or ""), "workspace": str(root),
-            "runtimeDir": str(home / "runtime"), "bbCommand": [cli], "bbEnv": proxies}
+            "runtimeDir": str(home / "runtime"), "bbCommand": [cli], "bbEnv": proxies,
+            # a person's own machine has no runtime folder of ours: Node and the agents are where this account has them (nvm)
+            **({} if (home / "runtime").is_dir() or account != pwd.getpwuid(os.getuid()).pw_name else {"path": os.environ.get("PATH", "")})}
 
 
 def facts_of(profile_, registry):
@@ -225,6 +227,9 @@ def check_precondition(name, rows, registry, runner, context):
             return None
         return (f"Node {have or 'не найден'}, нужен не ниже {need} — поставьте закреплённый Node платформы "
                 "(deploy/server-setup.sh от root)")
+    if name == "python-venv":
+        done = _run(runner, "python3", "-c", "import ensurepip, venv")
+        return None if done.returncode == 0 else "нет пакета python3-venv: sudo apt install python3-venv"
     if name == "user-manager":
         done = subprocess.run(["loginctl", "show-user", context["account"], "-p", "Linger", "--value"], text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -309,7 +314,7 @@ def result(registry, states, standing_, tool_rows=None):
                                 "why": " → ".join(x for x in (row.get("reason"), row.get("action")) if x)})
             elif isinstance(standing_.get(name), Stale):
                 missing.append({"name": name, "state": "stale", "broken": True, "why": str(standing_[name])})
-            elif not standing_.get(name):
+            elif not standing_.get(name) and not (row and row.get("state") == "installed"):   # its own check has just passed
                 missing.append({"name": name, "state": "absent", "broken": False, "why": "не стоит"})
         elif state == "later":
             later.append({"name": name, "why": note})
@@ -325,13 +330,13 @@ def render(report):
     total, missing = report["expected"], report["missing"]
     if missing:
         # С134: «стоит» — строка есть; «работает» — её проверка прошла (ключ принят, программа отвечает, плагин запущен)
-        absent = [row for row in missing if row["state"] == "absent"]
+        absent = [row for row in missing if not row["broken"]]
         lines.append(f"УСТАНОВКА НЕПОЛНАЯ: работает {total - len(missing)} из {total}"
                      + (f", не стоит {len(absent)}" if absent else "")
                      + (f", стоит, но не работает {len(missing) - len(absent)}" if len(missing) > len(absent) else ""))
         lines.append(f"  {'строка':<24} {'стоит':<6} {'работает':<9} почему")
         for row in missing:
-            stands = "нет" if row["state"] == "absent" else "да"
+            stands = "да" if row["broken"] else "нет"
             lines.append(f"  {row['name']:<24} {stands:<6} {'нет':<9} {row['why']}")
     else:
         lines.append(f"Установка полная: {total} из {total}, все работают")
@@ -464,21 +469,57 @@ def _server_how(name, account):
     return f"sudo python3 setup.py server-modules --account {account}{more[name]}"
 
 
-def render_new(report, registry, problems, paired, account, unsure=""):
-    """The end of a new assistant's installation, for a person who sees it for the first time."""
-    why = {name: wrong if item != "root" else _server_how(name, account)
+# What one person's own assistant has no use for: they serve a server with several of them, or its local Bot API.
+NOT_FOR_ONE = ("docker", "updates-executor")
+# What setup does not put by itself. «Repeat the command» would change nothing.
+BY_HAND = {
+    "codex-cli": "npm install -g @openai/codex (нужен, если помощник работает на Codex)",
+    "gh": "sudo apt install gh, потом gh auth login (нужен, если помощник будет работать с GitHub)",
+    "backup": "готовой команды в этой версии нет. Копируйте сами: остановите BB и сохраните папку данных BB (~/.bb) и папку помощника",
+}
+
+
+def for_one(report):
+    """The report of a new assistant without what it has no use for."""
+    left = [row for row in report["missing"] if row["name"] not in NOT_FOR_ONE]
+    return dict(report, missing=left, expected=report["expected"] - len(report["missing"]) + len(left))
+
+
+def faulty(report, registry):
+    """What holds a new assistant: a part it does not answer without, or one that stands and does not work."""
+    return [row for row in report["missing"] if row["broken"] or registry[row["name"]].get("core")]
+
+
+def optional_lines(report, registry, problems, account):
+    """What a new assistant may still get, each with what it gives and what puts it there."""
+    import plain_ru
+    why = {name: (item, wrong if item != "root" else _server_how(name, account))
            for rows, item, wrong, _ in reversed(problems) for name in rows.split(", ")}
+    bad = [row["name"] for row in faulty(report, registry)]
     lines = []
-    if report["missing"]:
-        lines.append(f"Чего пока нет ({len(report['missing'])}). Бот отвечает и без этого:")
-        for row in report["missing"]:
-            how = why.get(row["name"]) or (row["why"] if row["why"] != "не стоит" else "")
-            lines += [f"  {row['name']} – {registry[row['name']]['what']}",
-                      f"    как поставить: {how or 'повторите установку той же командой'}"]
+    for title, rows in (("Не работает", [r for r in report["missing"] if r["name"] in bad]),
+                        ("Чего пока нет", [r for r in report["missing"] if r["name"] not in bad])):
+        if not rows:
+            continue
+        lines.append(f"{title} ({len(rows)})" + (". Бот отвечает и без этого:" if title != "Не работает" else ":"))
+        for row in rows:
+            item, how = why.get(row["name"], ("", ""))
+            if row["state"] == "error" and item != "python-venv":   # what really happened, not what might have
+                how = row["why"]
+            how = how or (row["why"] if row["why"] != "не стоит" else "") or BY_HAND.get(row["name"])
+            lines += [f"  {row['name']} – {plain_ru.what(registry[row['name']])}",
+                      f"    {'причина' if row['state'] == 'error' and item != 'python-venv' else 'как поставить'}: {how or 'повторите установку той же командой'}"]
+    return lines
+
+
+def render_new(report, registry, problems, paired, account, unsure="", left=""):
+    """The end of a new assistant's installation, for a person who sees it for the first time. left: the step that remains."""
+    lines = optional_lines(report, registry, problems, account)
     lines.append("")
     lines.append("УСТАНОВКА ЗАКОНЧЕНА. Бот привязан: напишите ему в личку." if paired else
                  "ГОТОВ К ШАГУ 3 README: создайте бота и привяжите его к себе. Потом повторите эту же команду.")
     lines += [unsure] if unsure else []
+    lines += [left] if left and paired else []
     lines.append("Пока бот отвечает только вам и только в личке. Открыть его другим людям можно будет в следующей версии.")
     return "\n".join(lines)
 
@@ -717,8 +758,21 @@ def main(argv):
         report["problems"] = ["состояние инструментов не прочитано (BB этой установки не ответил): "
                               "проверено только наличие, не работа"]
     report["problems"] = report.get("problems", []) + [str(p) for p in problems]
+    import first_install
+    alone = kind == "assistant" and first_install.says_first(first_install.read(args.workspace.expanduser().resolve()))
+    if alone:   # what its bot does not answer without is one thing, what may be added is another
+        report = for_one(report)
     if args.json:
         print(json.dumps(report, ensure_ascii=False))
+    elif alone:
+        bad = faulty(report, registry)
+        print("Установка не работает полностью, см. «Не работает»." if bad else "Всё нужное стоит и работает.")
+        before = preflight(registry, states, standing(registry, states, facts), facts.runner,
+                           {"account": facts.runner.profile["account"], "catalog": catalog()}) if report["missing"] else []
+        print("\n".join(optional_lines(report, registry, before, pwd.getpwuid(os.getuid()).pw_name)))
+        for line in report["problems"]:
+            print(f"  ! {line}")
+        return INCOMPLETE if bad else 0
     else:
         print(render(report))
     return 0 if report["complete"] else INCOMPLETE

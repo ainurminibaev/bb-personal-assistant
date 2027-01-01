@@ -221,7 +221,7 @@ def check_owner_chat(status, project_id):
     if not own or own[0].get("projectId") != project_id:
         return _row("owner_chat", FAIL, "личка владельца не привязана к проекту сотрудника",
                     "повторить установщик: он привязывает личку сам")
-    return _row("owner_chat", OK, "личка владельца привязана к проекту сотрудника")
+    return _row("owner_chat", OK, "личка владельца привязана к проекту агента")
 
 
 def check_owner(status, description, employee):

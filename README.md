@@ -4,7 +4,7 @@ English · [Русский](README.ru.md)
 
 Vallis is a platform on top of [BB](https://getbb.app): it gives you a personal assistant in Telegram, and your team digital employees with their own role, rules and access.
 
-Ask your assistant for a research brief on your phone. It can delegate the work to a Claude Code or Codex thread in the relevant BB project and send the finished PDF back to the same Telegram chat. Open that conversation in BB to inspect the work or continue it at your desk.
+Ask your assistant on your phone to compare three options and sum them up. It can delegate the work to a Claude Code or Codex thread in the relevant BB project and send the answer back to the same Telegram chat. Open that conversation in BB to inspect the work or continue it at your desk.
 
 This is an early release for owners of a self-hosted BB instance. Start with a private chat and a test project.
 
@@ -16,11 +16,11 @@ This is an early release for owners of a self-hosted BB instance. Start with a p
 
 ## Install on your BB host
 
-Allow 30–40 minutes: setup itself takes 5–15, the rest is signing the agent in and creating the bot. It needs about 4 GB of disk. Tested on Ubuntu 24.04.
+Allow 30–40 minutes: setup itself takes 5–15, the rest is signing the agent in and creating the bot. It needs up to 5 GB of disk. Tested on Ubuntu 24.04.
 
 **What you get.** A Telegram bot that answers you alone, in your private chat. In a new installation groups, other people and other channels are closed; opening them comes in the next version.
 
-1. **Install BB** 0.49 or later from [getbb.app](https://getbb.app) and sign in to Claude Code or Codex in **Settings → Providers**. You also need Git, Python 3 and Node 24.15 or later (`node -v`).
+1. **Install BB** 0.49 or later from [getbb.app](https://getbb.app) and sign in to Claude Code or Codex in **Settings → Providers**. If BB opens with a few welcome screens, you can go through them without turning anything on. You also need Node 24.15 or later (`node -v`), Git and Python 3 with two packages: `sudo apt install git python3-venv python3-yaml`.
 
    Run `bb machine list` in a terminal. If it says “command not found”, open **Settings → General → Command line** in BB, install **bb CLI** and open a new terminal. Take this machine's ID from the answer.
 
@@ -34,25 +34,34 @@ Allow 30–40 minutes: setup itself takes 5–15, the rest is signing the agent 
 
    The last lines should say `ГОТОВ К ШАГУ 3` (ready for step 3). Exit code 3 is not an error here: the bot is not paired yet. The list above it, `Чего пока нет`, names what is not there; the bot answers without it.
 
-3. **Create the bot and pair it.** In Telegram open @BotFather, send `/newbot` and copy the token. In the bot's settings there turn on **Threaded Mode** (topics in private chats): the bridge does not connect without it. In BB open the Telegram connection settings, save the token, enable sync and chat, and follow the owner pairing link.
+3. **Create the bot and pair it.** In Telegram open @BotFather, send `/newbot` and copy the token. In the bot's settings there turn on **Threaded Mode** (topics in private chats): the bridge does not connect without it. In BB open **Telegram → Connection** and save the token. On the **General** tab turn on sync and chat and press **Save**. Then follow the owner pairing link.
 
 4. **Write to the bot in your private chat.** The first message starts the conversation with the assistant; you do not create a thread by hand. Then run the command of step 2 again: it finds that conversation and connects the instructions to it. The end says `УСТАНОВКА ЗАКОНЧЕНА` (installation finished).
 
    Check: `bb personal-assistant doctor` answers “Coordinator and project verified”.
 
-5. **Codex:** open the assistant's project in BB. If there is a “Codex hooks” card, allow the `guest-thread-guard` hook: it keeps other people's conversations from managing BB. In a new installation the bridge keeps people out without it, so the bot works anyway. Allow it all the same: in the next version opening the bot to others will depend on this guard.
+5. **Codex only: allow the conversation guard.** In the folder of step 2:
+
+   ```sh
+   python3 setup.py guest-guard --workspace ~/my-assistant
+   ```
+
+   It keeps other people's conversations from managing BB. In a new installation the bridge keeps people out without it, so the bot works anyway. Allow it all the same: in the next version opening the bot to others will depend on this guard. If BB shows a “Codex hooks” card with `guest-thread-guard`, you can allow it there instead.
 
 ### What you can add later
 
-The bot answers without any of this. After each item run the command of step 2 again.
+The bot answers without any of this. Setup shows the same list at its end, with the commands for your machine; later run `python3 setup.py completeness --workspace ~/my-assistant`. After each item run the command of step 2 again.
 
-| Not there | What it gives | How to add it |
+| In the list | What it gives | How to add it |
 |---|---|---|
-| The agent's own browser (Linux) | the agent opens sites, signs in to accounts and reads pages | once, as root: `sudo python3 setup.py tools prepare-browser-user --account <your account>`. It lets this account's services run while nobody is logged in |
-| Node seen only by the terminal (nvm and the like) | large command output does not fill the conversation's memory | setup shows the path and a ready command that makes a link; repeat it after changing the Node version |
-| Server services: speech, PDF | voice messages transcribed on your server, PDF documents | once, as root: `sudo python3 setup.py server-modules --account <your account>` |
-| An OpenAI key | the bot settles small things itself: which reaction to give, which icon a topic gets. Answers in the private chat need no key | the same command with `--openai-key-from <file with the key>`. The file must be readable by you only (`chmod 600`); setup copies the key into the service, and you can delete the file afterwards |
-| BB port isolation | other accounts of the same server cannot open your BB. Not needed when the server is yours alone. It does not protect from people in Telegram | as root, [docs/install.md](docs/install.md#bb-port-isolation) |
+| `web-reading-browsers`, `persistent-browser` (Linux) | the agent opens sites, signs in to accounts and reads pages | `sudo apt install python3-venv`, then once, as root: `sudo python3 setup.py tools prepare-browser-user --account <your account>`. The second command lets this account's services run while nobody is logged in |
+| `context-mode` | large command output does not fill the conversation's memory | comes by itself when Node fits; otherwise setup names the reason and the command |
+| `speech`, `pdf` | voice messages transcribed on your server, PDF documents | once, as root: `sudo python3 setup.py server-modules --account <your account>` |
+| `decide` | the bot settles small things itself: which reaction to give, which icon a topic gets. Answers in the private chat do not need it | the same command with `--openai-key-from <file with the OpenAI key>`. The file must be readable by you only (`chmod 600`); setup copies the key into the service, and you can delete the file afterwards |
+| `codex-cli` | Codex for the assistant, if you work on Claude Code and want it too | `npm install -g @openai/codex`, then sign in to it |
+| `gh` | work with GitHub | `sudo apt install gh`, then `gh auth login` |
+| `backup` | a backup copy | this version has no ready command: stop BB and save `~/.bb` and the assistant's folder |
+| `bb-isolation` | other accounts of the same server cannot open your BB. Not needed when the server is yours alone. It does not protect from people in Telegram | as root, [docs/install.md](docs/install.md#bb-port-isolation) |
 
 ### If something goes wrong
 
