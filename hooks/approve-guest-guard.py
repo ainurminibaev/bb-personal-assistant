@@ -20,7 +20,7 @@ def works(h):
     """Allowed, switched on and called before every tool."""
     return (h["trustStatus"] in ("trusted","managed") and h.get("enabled") is not False
             and h.get("eventName")=="preToolUse" and h.get("matcher") in (None,"","*"))
-if check and not shutil.which("codex"): print("Codex is not installed: nothing to allow"); sys.exit(0)
+if not shutil.which("codex"): print("Codex is not installed: nothing to allow"); sys.exit(0)
 p=subprocess.Popen(["codex","app-server"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
 n=0
 def req(method,params):

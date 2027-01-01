@@ -64,8 +64,9 @@ class UpdateCopy(unittest.TestCase):
         answer = namedtuple("Done", "returncode stdout stderr")
         said = {}
         one.runner.run = lambda *args, timeout=None: answer(said["code"], said["text"], "")
-        said.update(code=1, text=json.dumps({"rows": rows}))
+        said.update(code=1, text=json.dumps({"rows": rows, "dropped": {"idle": "0.4.76"}}))
         self.assertEqual(one.checks(), [["programs", uc.acceptance.OK, ""], ["tools", uc.acceptance.FAIL, "a tool is not there"]])
+        self.assertEqual(one.dropped, {"idle": "0.4.76"})
         for code, text in ((1, ""), (1, "{}"), (2, json.dumps({"rows": rows})), (0, json.dumps({"rows": []}))):
             with self.subTest(code=code, text=text[:9]), self.assertRaises(uc.Refused):
                 said.update(code=code, text=text)
@@ -207,6 +208,19 @@ class UpdateCopy(unittest.TestCase):
         about = json.loads((folder / uc.ABOUT).read_text())
         self.assertEqual(about["known"], ["keys"])
         self.assertIn(["keys", uc.acceptance.FAIL, "a file"], about["checks_after"])
+
+    def test_a_check_given_up_on_purpose_is_not_a_lost_one(self):
+        self.reds = [["idle", "sessions are kept"]]
+        self.make(1)
+        self.stand(self.one, V[1])
+        self.reds = []
+        self.refused(self.accept, "idle: this check is not in the acceptance any more")
+        self.one.dropped = {"idle": "0.0.1"}        # it was given up long before the version that stood
+        self.refused(self.accept, "idle: this check is not in the acceptance any more")
+        self.one.dropped = {"access": "99.0.0"}     # another one
+        self.refused(self.accept, "idle: this check is not in the acceptance any more")
+        self.one.dropped = {"idle": "99.0.0"}
+        self.accept()
 
     def test_a_check_without_an_answer_is_not_a_good_one(self):
         self.update(1)

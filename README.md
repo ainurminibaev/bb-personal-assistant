@@ -60,7 +60,7 @@ The bot answers without any of this. Setup shows the same list at its end, with 
 | `decide` | the bot settles small things itself: which reaction to give, which icon a topic gets. Answers in the private chat do not need it | the same command with `--openai-key-from <file with the OpenAI key>`. The file must be readable by you only (`chmod 600`); setup copies the key into the service, and you can delete the file afterwards |
 | `codex-cli` | Codex for the assistant, if you work on Claude Code and want it too | `npm install -g @openai/codex`, then sign in to it |
 | `gh` | work with GitHub | `sudo apt install gh`, then `gh auth login` |
-| `backup` | a backup copy | this version has no ready command: stop BB and save `~/.bb` and the assistant's folder |
+| `backup` | a backup copy | this version has no ready command: stop BB and save `~/.bb` and the assistant's folder. The copy holds keys and the bot's token: keep it like a password |
 | `bb-isolation` | other accounts of the same server cannot open your BB. Not needed when the server is yours alone. It does not protect from people in Telegram | as root, [docs/install.md](docs/install.md#bb-port-isolation) |
 
 ### If something goes wrong

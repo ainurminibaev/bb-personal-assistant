@@ -336,10 +336,18 @@ def agent_login(bb, project_id, owner_thread):
     return name, completeness.signed_in(command), login
 
 
-def check_login(own, others, agent=None):
+def check_login(own, others, agent=None, new=False):
     """others: {employee: fingerprint} of the other employees of this server (from the shared prints, when there).
-    agent: see agent_login, for an assistant without an organization. The agent's word weighs more than its file."""
-    if agent is not None:
+    agent: see agent_login, for an assistant without an organization. The agent's word weighs more than its file.
+    An agent of another kind has no word we can ask for: then the file of Codex says what it can, and the row says what it cannot.
+    new: an assistant installed by 0.4.76 or later; one BB names no agent for is not taken for a signed in one."""
+    if agent is not None and not agent[2]:
+        name = agent[0]
+        if own and (name or not new) and own not in (others or {}).values():
+            return _row("model_login", OK, f"вход в Codex есть; сам {name or 'агент помощника'} не проверен")
+        if not own or not name and new:
+            return _row("model_login", UNCHECKED, f"вход в модель не проверен: {name or 'агент помощника неизвестен'}", "написать боту: ответил – вход есть")
+    elif agent is not None:
         name, signed, login = agent
         if signed is False:
             return _row("model_login", FAIL, f"помощник работает на {name}, а вход там не выполнен: бот не ответит",
@@ -898,7 +906,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_role_values(root, clone),
         check_unrecorded(root, home, description, employee) if clone else None,
         check_codex_hooks(home) if clone else None,
-        check_login(login_fingerprint(home), prints, None if clone else agent_login(bb, project.get("id"), owner_thread)),
+        check_login(login_fingerprint(home), prints, None if clone else agent_login(bb, project.get("id"), owner_thread), new=alone),
         check_resources(meminfo if meminfo is not None else Path("/proc/meminfo").read_text()),
         check_idle(bb("settings", "show")) if clone else None,   # setup shortens the wait for an employee only
         daily_cases_row(bb, project.get("id"), status),
@@ -915,6 +923,11 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_composition(report, core_lines() if alone else None),
     ]
     return [r for r in rows if r]
+
+
+def dropped(root):
+    """{check: version since which it is not made} for this installation, on purpose: an update must not take it for a lost one."""
+    return {} if Path(root).parent.name == "employees" else {"access": "0.4.76", "idle": "0.4.76"}
 
 
 def save(root, rows):

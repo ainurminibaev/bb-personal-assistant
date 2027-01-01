@@ -144,6 +144,9 @@ def guest_guard_main(argv):
             done = subprocess.run(allow, text=True, capture_output=True)
             if done.returncode:
                 raise SystemExit(plain_ru.say(done.stderr.strip()))
+            if not shutil.which("codex"):
+                print("Codex здесь не стоит, разрешать нечего. Защита разговоров уже работает.")
+                return
             print("Защита разговоров разрешена в Codex.\nРазговор, который уже идёт, подхватит её, когда вы остановите его: "
                   "bb thread stop <номер треда>. История сохранится.")
             return
@@ -688,7 +691,7 @@ def acceptance_main(argv):
     rows = acceptance.collect(root, bb, Path.home(), tools.bb_data_dir(bb))
     acceptance.save(root, rows)
     if args.json:
-        print(json.dumps({"rows": rows, "summary": acceptance.summary(rows)}, ensure_ascii=False, indent=2))
+        print(json.dumps({"rows": rows, "summary": acceptance.summary(rows), "dropped": acceptance.dropped(root)}, ensure_ascii=False, indent=2))
     else:
         print(acceptance.render(rows))
     return 0 if all(r["state"] != acceptance.FAIL for r in rows) else 1
@@ -1337,7 +1340,7 @@ def _main():
     if args.allow_guest_guard:
         subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root),
                         *([str(folders)] if own_folders else [])], check=True)
-        print(say("Guest thread guard installed and allowed in Codex."))
+        print(say("Guest thread guard installed and allowed in Codex." if shutil.which("codex") else "Guest thread guard installed."))
     elif light and not shutil.which("codex"):
         print(say("Guest thread guard installed."))
     else:

@@ -161,6 +161,7 @@ class Installation:
         self.data, self.workspace = os.path.realpath(data), os.path.realpath(workspace)
         env = {"BB_DATA_DIR": self.data, **({"BB_SERVER_URL": url} if url else {}), **({"BB_PROJECT_ID": project} if project else {})}
         self.url, self.project, self.account = url, project, account
+        self.dropped = {}
         self.runner = Runner({"account": account, "dataDir": self.data, "workspace": self.workspace, "bbEnv": env})
         self.runner.path = os.pathsep.join((f"{self.data}/bin", self.runner.path))   # an assistant's bb lies beside its data
         self.uid, self.home = self.runner.uid, os.path.realpath(self.runner.home)
@@ -201,6 +202,7 @@ class Installation:
             rows = json.loads(done.stdout)["rows"]
             if done.returncode not in (0, 1) or not rows:
                 raise ValueError
+            self.dropped = json.loads(done.stdout).get("dropped") or {}
             return sorted([row["id"], row["state"], row["text"] if row["state"] == acceptance.FAIL else ""] for row in rows)
         except (ValueError, KeyError, TypeError):
             raise Refused(f"the acceptance did not run to its end (exit {done.returncode}: {(done.stderr or '').strip()[-160:]})") from None
@@ -354,7 +356,13 @@ def remove(one, folder, about, place, say):
     say(f"removed: {folder}")
 
 
-def worse(before, after, known):
+def dropped(one, since):
+    """The checks the acceptance itself says it gave up on purpose after the version `since`; any other lost one is a fault."""
+    number = lambda version: [int(part) for part in version.split(".")]
+    return {name for name, version in one.dropped.items() if number(since) < number(version)}
+
+
+def worse(before, after, known, gone=()):
     """What the acceptance says worse than before the update: a red line that is new or says something else, and a check that had
     an answer and has none now — a bridge that keeps silent must not pass for a good one."""
     lines = []
@@ -364,6 +372,8 @@ def worse(before, after, known):
     count = lambda rows, name, *states: sum(1 for row in rows if row[0] == name and row[1] in states)
     for name in sorted({row[0] for row in before if row[1] in (acceptance.OK, acceptance.FAIL)}):
         if not count(after, name, acceptance.OK, acceptance.FAIL, acceptance.OWNER, acceptance.UNCHECKED):
+            if name in gone:
+                continue
             lines.append((name, "this check is not in the acceptance any more"))
         elif name not in WAITS and count(after, name, acceptance.UNCHECKED) > count(before, name, acceptance.UNCHECKED):
             lines.append((name, f"{acceptance.UNCHECKED}; before the update it had an answer"))
@@ -382,7 +392,7 @@ def accept(one, known=(), named=None, place=None, say=print):
         raise Refused("the former versions stand: after a rollback it is `update-copy undone`")
     check(folder, about)
     after = one.checks()
-    lines = worse([list(row) for row in about["checks_before"]], after, known)
+    lines = worse([list(row) for row in about["checks_before"]], after, known, dropped(one, about["from"]["platform"]["version"]))
     if lines:
         raise Refused("the acceptance is worse than before the update; nothing was removed:" + "".join(f"\n- {name}: {text}" for name, text in lines)
                       + "\nGo back, or, when a person has read a line and leaves it, repeat with --known <check>")

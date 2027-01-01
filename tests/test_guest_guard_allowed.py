@@ -90,6 +90,12 @@ class GuardAllowed(unittest.TestCase):
         self.codex(blind=[self.root], projects={str(self.root): {"trust_level": "untrusted"}})
         self.assertIn(f"папка {self.root} помечена недоверенной", plain_ru.say(self.approve(self.root).stderr.strip()))
 
+    def test_without_codex_there_is_nothing_to_allow(self):
+        for flags in ((), ("--check",)):
+            done = subprocess.run([sys.executable, str(PACKAGE / "hooks/approve-guest-guard.py"), *flags, str(self.root)], capture_output=True, text=True,
+                                  env={**os.environ, "PATH": "/nonexistent"})
+            self.assertEqual((done.returncode, done.stdout.strip(), done.stderr), (0, "Codex is not installed: nothing to allow", ""))
+
     def test_an_allowed_and_switched_on_entry_is_needed_and_one_is_enough(self):
         self.codex(trust=[self.root], off=[self.root])
         self.assertEqual(self.approve("--check", self.root).returncode, 1)

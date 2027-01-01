@@ -132,10 +132,25 @@ class Checks(unittest.TestCase):
             (None, None, codex, False),           # signed in to Claude Code alone, and it works on Codex
             (None, None, claude, True),
             ("abcd1234", None, claude, None),     # Codex's file says nothing of Claude Code
-            ("abcd1234", None, ("", ""), None),   # BB did not say which agent
+            ("abcd1234", None, ("", ""), None),   # BB did not say which agent, one that stood before: the file, as it was
             ("abcd1234", {"первый": "abcd1234"}, codex, True))]
-        self.assertEqual(states, [a.OK, a.FAIL, a.OK, a.UNCHECKED, a.FAIL, a.OK, a.UNCHECKED, a.UNCHECKED, a.OWNER])
+        self.assertEqual(states, [a.OK, a.FAIL, a.OK, a.UNCHECKED, a.FAIL, a.OK, a.UNCHECKED, a.OK, a.OWNER])
         self.assertIn("claude auth login", a.check_login(None, None, ("Claude Code", False, "claude auth login"))["action"])
+
+    def test_login_when_the_agent_is_of_another_kind(self):
+        """Such an agent cannot be asked; the file of Codex is told for what it is, and an update is not taken for a worse one."""
+        import update_copy
+        router = ("some-router", None, "")
+        row = a.check_login("abcd1234", None, router)
+        self.assertEqual((row["state"], row["text"]), (a.OK, "вход в Codex есть; сам some-router не проверен"))
+        self.assertEqual(update_copy.worse([["model_login", a.OK, ""]], [["model_login", row["state"], ""]], ()), [])
+        self.assertEqual(a.check_login(None, None, router)["state"], a.UNCHECKED)
+        self.assertEqual(a.check_login("abcd1234", {"первый": "abcd1234"}, router)["state"], a.OWNER)
+        self.assertEqual(a.check_login("abcd1234", None, ("", None, ""), new=True)["state"], a.UNCHECKED)
+
+    def test_checks_given_up_on_purpose_are_named_for_an_assistant_without_an_organization(self):
+        self.assertEqual(set(a.dropped("/x/assistant")), {"access", "idle"})
+        self.assertEqual(a.dropped("/x/employees/one"), {})
 
     def test_composition_of_a_new_assistant(self):
         def row(core=(), questions=(), **one):
