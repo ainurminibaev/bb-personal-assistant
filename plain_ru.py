@@ -3,6 +3,7 @@ made and are told here in plain words; a line that is not known is printed as it
 import re
 
 LINES = [(re.compile(pattern, re.S), said) for pattern, said in (
+    (r"Guest thread guard installed\.", "Защита разговоров поставлена."),
     (r"Guest thread guard installed and allowed in Codex\.", "Защита разговоров поставлена и разрешена в Codex."),
     (r"Guest thread guard installed; the guard must be allowed in Codex\..*", "Защита разговоров поставлена. В Codex её надо разрешить: что сделать, сказано в конце."),
     (r"\S+: checking the browser on this server.*", "Проверяю браузер агента. В первый раз он скачивается, это несколько минут."),
@@ -17,6 +18,9 @@ LINES = [(re.compile(pattern, re.S), said) for pattern, said in (
     (r"Files in chats: accepted\.", "Файлы в чате принимаются."),
     (r"The private chat and assistant instructions are bound to the coordinator\.", "Личка и правила помощника подключены к его разговору."),
     (r"(\S+): .*\. Setup goes on; the tools list at the end says what to do\.", r"\1: не встало. Причина и что сделать – в конце."),
+    (r"No change: Codex is not installed for this account\.", "Codex здесь не стоит, его настройки не нужны."),
+    (r".*Codex does not know this folder yet: .+", "Codex пока не знает папку помощника. Сначала напишите боту первое сообщение (шаг 4 README), потом повторите эту команду."),
+    (r".*Codex marks this folder untrusted .+?: (.+)\. Remove the mark.*", r"В настройках Codex папка \1 помечена недоверенной, поэтому защиту он не читает. Уберите эту пометку в ~/.codex/config.toml и повторите команду."),
     (r"Agent check started in thread (\S+)\.", r"Проверяю агента: короткий разговор \1 в BB."),
 )]
 NOTES = re.compile(r"\s*\((?:[^()]*\bС\d+[^()]*)\)")   # numbers of our own requirements mean nothing to a stranger

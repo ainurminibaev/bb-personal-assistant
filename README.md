@@ -40,7 +40,7 @@ Allow 30–40 minutes: setup itself takes 5–15, the rest is signing the agent 
 
    Check: `bb personal-assistant doctor` answers “Coordinator and project verified”.
 
-5. **Codex only: allow the conversation guard.** In the folder of step 2:
+5. **Codex only: allow the conversation guard.** After the bot has answered once, in the folder of step 2:
 
    ```sh
    python3 setup.py guest-guard --workspace ~/my-assistant

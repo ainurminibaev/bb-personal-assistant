@@ -25,7 +25,8 @@ for line in sys.stdin:
                  for k in ([] if c in s["blind"] else [c]) + (["account"] if s["account"] else [])]
         out = {"data": [{"cwd": c, "hooks": hooks}]}
     elif m == "config/read":
-        out = {"layers": [{"name": {"type": "user", "file": "/x/config.toml"}, "version": "1"}]}
+        out = {"layers": [{"name": {"type": "user", "file": "/x/config.toml"}, "version": "1",
+                          "config": {"projects": s.get("projects", {})}}]}
     elif m == "config/batchWrite":
         s["writes"] += 1
         if s["sticks"]: s["trust"] += [e["keyPath"].split('"')[1].split(":pre_tool_use")[0] for e in q["edits"]]
@@ -51,9 +52,9 @@ class GuardAllowed(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def codex(self, trust=(), blind=(), off=(), sticks=True, account=False, command=None, event="preToolUse", matcher="*"):
+    def codex(self, trust=(), blind=(), off=(), sticks=True, account=False, command=None, event="preToolUse", matcher="*", projects=None):
         self.state.write_text(json.dumps({"trust": [str(p) for p in trust], "blind": [str(p) for p in blind], "off": [str(p) for p in off],
-            "sticks": sticks, "account": account, "writes": 0, "event": event, "matcher": matcher, "command": command or f"python3 {self.root}/.bb/hooks/guest-thread-guard.py"}))
+            "projects": projects or {}, "sticks": sticks, "account": account, "writes": 0, "event": event, "matcher": matcher, "command": command or f"python3 {self.root}/.bb/hooks/guest-thread-guard.py"}))
 
     def approve(self, *args):
         return subprocess.run([sys.executable, str(PACKAGE / "hooks/approve-guest-guard.py"), *map(str, args)], capture_output=True, text=True)
@@ -74,6 +75,20 @@ class GuardAllowed(unittest.TestCase):
         self.assertEqual(self.approve(self.root).returncode, 1)
         self.codex(blind=[self.root])
         self.assertEqual(self.approve(self.root).returncode, 1)
+
+    def test_a_folder_codex_does_not_trust_is_named_as_the_reason(self):
+        import plain_ru
+        self.codex(blind=[self.root])
+        said = self.approve(self.root).stderr
+        self.assertIn("does not know this folder yet", said)
+        self.assertIn("Сначала напишите боту", plain_ru.say(said.strip()))
+        for level, reason in (("untrusted", "marks this folder untrusted"), ("trusted", "must be allowed in Codex")):
+            self.codex(blind=[self.root], projects={str(self.root): {"trust_level": level}})
+            said = self.approve(self.root).stderr
+            self.assertIn(reason, said)
+            self.assertEqual(json.loads(self.state.read_text())["writes"], 0)
+        self.codex(blind=[self.root], projects={str(self.root): {"trust_level": "untrusted"}})
+        self.assertIn(f"папка {self.root} помечена недоверенной", plain_ru.say(self.approve(self.root).stderr.strip()))
 
     def test_an_allowed_and_switched_on_entry_is_needed_and_one_is_enough(self):
         self.codex(trust=[self.root], off=[self.root])

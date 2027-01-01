@@ -6,7 +6,7 @@ code 1 names the folders where it is still to be put or allowed. One allowed ent
 worktree has its own copy of the project's entry next to the account's.
 Usage: approve-guest-guard.py [--check] <project folder with the guard> [<folder>...]   --check only looks and writes nothing"""
 import json, shutil, subprocess, sys
-args=sys.argv[1:]; check="--check" in args; folders=[a for a in args if a!="--check"]; bad=[]
+args=sys.argv[1:]; check="--check" in args; folders=[a for a in args if a!="--check"]; bad=[]; unread=[]
 SUFFIX="/.bb/hooks/guest-thread-guard.py"; COMMAND="python3 "+folders[0]+SUFFIX
 def ours(h):
     """This project's guard, or the same guard of another project folder of the account; the same release and the same BB."""
@@ -53,7 +53,13 @@ for cwd in folders:
     now=[h for h in after.get("hooks",[]) if ours(h)]
     st=[(h["key"][-60:],h["trustStatus"]+("" if h.get("enabled") is not False else ", switched off")
          +("" if h.get("eventName")=="preToolUse" and h.get("matcher") in (None,"","*") else f", only {h.get('eventName')} {h.get('matcher') or ''}".rstrip())) for h in now]
-    if not any(works(h) for h in now): bad.append(cwd)
+    if not any(works(h) for h in now):
+        bad.append(cwd)
+        trust=(((user.get("config") or {}).get("projects") or {}).get(cwd) or {}).get("trust_level")
+        if not now and trust!="trusted": unread.append((cwd,trust))
     print(cwd,"guard:",st or "not installed","| other untrusted hooks left as is:",len(others))
 p.stdin.close(); p.terminate()
+for cwd,trust in unread:   # Codex reads the hooks of a folder only when it trusts the folder; trust is not given here
+    raise SystemExit(f"Codex marks this folder untrusted and does not read its guard: {cwd}. Remove the mark in its config.toml, then run this again."
+                     if trust else f"Codex does not know this folder yet: {cwd}. Have the first conversation with the agent, then run this again.")
 if bad: raise SystemExit("The guest guard must be allowed in Codex (setup.py guest-guard --workspace <project folder>), folders: "+", ".join(bad))

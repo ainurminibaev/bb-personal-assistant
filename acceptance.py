@@ -628,6 +628,8 @@ def check_composition(report, core=None):
     if report is None:
         return _row("composition", UNCHECKED, "состав установки не проверен")
     if core is not None:
+        import completeness
+        report = completeness.for_one(report)
         bad = [m for m in report["missing"] if m["name"] in core or m["broken"]]
         if bad:
             return _row("composition", FAIL, "не стоит или не работает: " + ", ".join(f"{m['name']} ({m['why'] or m['state']})" for m in bad),

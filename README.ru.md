@@ -34,7 +34,7 @@ Vallis — платформа поверх [BB](https://getbb.app): тебе о�
 
    Проверка: `bb personal-assistant doctor` отвечает «Coordinator and project verified».
 
-5. **Только для Codex: разреши защиту разговоров.** В папке из шага 2:
+5. **Только для Codex: разреши защиту разговоров.** После первого ответа бота, в папке из шага 2:
 
    ```sh
    python3 setup.py guest-guard --workspace ~/my-assistant

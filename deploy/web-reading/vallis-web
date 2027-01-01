@@ -263,7 +263,7 @@ def worker(engine, url, proxy="", detect=""):
                 thread.start()
                 try:
                     url = f"http://127.0.0.1:{server.server_port}/"
-                    command = [str(python), "-I", "-c", "from scrapling.fetchers import StealthyFetcher; import sys; "
+                    command = [str(python), "-I", "-c", "import logging, sys; logging.disable(logging.INFO); from scrapling.fetchers import StealthyFetcher; "
                                "r=StealthyFetcher.fetch(sys.argv[1], headless=True, timeout=10000); "
                                "assert r.css('title::text').get() == 'Vallis OK'", url]
                     subprocess.run(command, env=env, cwd=tmp, check=True, stdout=subprocess.DEVNULL)

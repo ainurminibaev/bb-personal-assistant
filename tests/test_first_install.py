@@ -366,6 +366,22 @@ class Light(Runs):
         with patch.object(setup.shutil, "which", lambda program: None):
             self.assertEqual(setup.guard_step(PACKAGE, self.root), "")   # no Codex here
 
+    def test_a_part_without_a_sign_in_is_something_to_add(self):
+        row = {"name": "image-gen", "state": "needs_login", "broken": True, "why": "no login"}
+        report = {"missing": [row], "expected": 1}
+        registry = {"image-gen": {"what": "картинки"}}
+        said = "\n".join(setup.completeness.optional_lines(setup.completeness.for_one(report), registry, [], "ann"))
+        self.assertNotIn("Не работает", said)
+        self.assertNotIn("no login", said)
+        self.assertIn("codex login", said)
+        stopped = dict(row, state="error")
+        self.assertTrue(setup.completeness.for_one(dict(report, missing=[stopped]))["missing"][0]["broken"])
+
+    def test_the_second_agent_is_not_offered_to_who_has_it(self):
+        asked = [{"name": "claude-code", "question": "", "recommended": "no"}]
+        for path, left in ((None, 1), ("/usr/bin/claude", 0)):
+            self.assertEqual(len(setup.completeness.without_a_key(asked, {"claude-code": {}}, self.root, which=lambda _: path)), left)
+
     def test_a_stranger_reads_plain_russian(self):
         import plain_ru
         for line in ("Guest thread guard installed and allowed in Codex.", "Owner: the pairing code is good for владелец only.",

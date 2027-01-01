@@ -364,14 +364,15 @@ def render_refusal(problems):
 
 # --- a new assistant (С188): what it cannot answer without holds its installation, the rest is a list at the end ----
 
-def without_a_key(asked, registry, home=None):
-    """The questions of a new assistant: what needs a key of a paid service is not advised to someone without that key."""
+def without_a_key(asked, registry, home=None, which=shutil.which):
+    """The questions of a new assistant: what needs a key of a paid service is not advised to someone without that key,
+    and the second agent is not offered to a person who already has it."""
     home = home or Path.home()
 
     def has(setting):
         return bool(os.environ.get(setting["env"])) or bool(setting.get("file")) and (home / setting["file"].removeprefix("~/")).is_file()
     return [dict(q, recommended="no") if (registry[q["name"]].get("setting") or {}).get("env") and not has(registry[q["name"]]["setting"])
-            else q for q in asked]
+            else q for q in asked if not (q["name"] == "claude-code" and which("claude"))]
 
 
 def terminal_node(problems, need, which=shutil.which):
@@ -473,15 +474,17 @@ def _server_how(name, account):
 NOT_FOR_ONE = ("docker", "updates-executor")
 # What setup does not put by itself. «Repeat the command» would change nothing.
 BY_HAND = {
-    "codex-cli": "npm install -g @openai/codex (нужен, если помощник работает на Codex)",
+    "codex-cli": "npm install -g @openai/codex, потом codex login (нужен, если помощник работает на Codex или рисует картинки)",
+    "image-gen": "рисует Codex, а входа в нём нет: поставьте codex-cli из этого списка и войдите (codex login)",
     "gh": "sudo apt install gh, потом gh auth login (нужен, если помощник будет работать с GitHub)",
     "backup": "готовой команды в этой версии нет. Копируйте сами: остановите BB и сохраните папку данных BB (~/.bb) и папку помощника",
 }
 
 
 def for_one(report):
-    """The report of a new assistant without what it has no use for."""
-    left = [row for row in report["missing"] if row["name"] not in NOT_FOR_ONE]
+    """The report of a new assistant without what it has no use for. An account nobody signed in to is not a fault of the part."""
+    left = [dict(row, broken=row["broken"] and row["state"] != "needs_login")
+            for row in report["missing"] if row["name"] not in NOT_FOR_ONE]
     return dict(report, missing=left, expected=report["expected"] - len(report["missing"]) + len(left))
 
 
@@ -506,6 +509,8 @@ def optional_lines(report, registry, problems, account):
             item, how = why.get(row["name"], ("", ""))
             if row["state"] == "error" and item != "python-venv":   # what really happened, not what might have
                 how = row["why"]
+            if row["state"] == "needs_login":
+                how = BY_HAND.get(row["name"]) or how
             how = how or (row["why"] if row["why"] != "не стоит" else "") or BY_HAND.get(row["name"])
             lines += [f"  {row['name']} – {plain_ru.what(registry[row['name']])}",
                       f"    {'причина' if row['state'] == 'error' and item != 'python-venv' else 'как поставить'}: {how or 'повторите установку той же командой'}"]

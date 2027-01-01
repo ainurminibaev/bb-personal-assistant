@@ -139,11 +139,27 @@ def guest_guard_main(argv):
                              "command with --account.")
     else:
         install_guest_guard(package, root, bb("status")["dataDir"], user_level=args.account)
-        subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root)], check=True)
+        allow = [sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root)]
+        if in_russian(root):
+            done = subprocess.run(allow, text=True, capture_output=True)
+            if done.returncode:
+                raise SystemExit(plain_ru.say(done.stderr.strip()))
+            print("Защита разговоров разрешена в Codex.\nРазговор, который уже идёт, подхватит её, когда вы остановите его: "
+                  "bb thread stop <номер треда>. История сохранится.")
+            return
+        subprocess.run(allow, check=True)
     print("The guest guard covers " + ("the whole account." if args.account else "the project folder."))
     print("An open conversation keeps the old settings: `bb thread stop <thread>` when it is idle, its context stays.")
     if args.account:
         print(WHOLE_ACCOUNT)
+
+
+def in_russian(root):
+    """A new assistant whose owner chose Russian at its setup."""
+    if not first_install.says_first(first_install.read(root)):
+        return False
+    values = bb("plugin", "config", "telegram-projects")
+    return values.get("values", values).get("language") == "ru"
 
 
 def write_settings(path, data):
@@ -678,7 +694,7 @@ def acceptance_main(argv):
     return 0 if all(r["state"] != acceptance.FAIL for r in rows) else 1
 
 
-def remember_agent(project_id, provider, model):
+def remember_agent(project_id, provider, model, say=str):
     """BB remembers the agent and model of the last start in a project; a short check sets both."""
     args = ["thread", "spawn", "--project", project_id, "--title", "Setup: agent check",
             "--prompt", "Setup check. Reply with one line: the agent and model you run on. Do not use tools."]
@@ -687,7 +703,7 @@ def remember_agent(project_id, provider, model):
     if model:
         args += ["--model", model]
     thread = bb(*args)
-    print(f"Agent check started in thread {thread.get('id') or thread.get('thread', {}).get('id')}.")
+    print(say(f"Agent check started in thread {thread.get('id') or thread.get('thread', {}).get('id')}."), flush=True)
 
 
 def same_guard(command, root, target, data_dir):
@@ -1189,6 +1205,7 @@ def _main():
             employee = dict(employee, modules=completeness.local_answers(root).get("modules") or {})
         states, _ = completeness.expected(full, args.kind, description, employee)
         asked = completeness.questions(full, states)
+        asked = completeness.without_a_key(asked, full) if light else asked
     if asked:
         lines = "\n".join(f"  {q['name']}: {q['question']}" for q in asked)
         if new:
@@ -1239,7 +1256,8 @@ def _main():
         if first:
             print("Займёт 5–15 минут и до 5 ГБ на диске. Иногда минуту-две новых строк нет, это нормально.", flush=True)
         if not args.yes and (not sys.stdin.isatty() or not agreed(args.language)):
-            raise SystemExit("Installation requires confirmation. For unattended installation use --yes.")
+            raise SystemExit("Ничего не поставлено. Чтобы поставить, повторите команду и ответьте «да»; без терминала добавьте --yes."
+                             if args.language == "ru" else "Installation requires confirmation. For unattended installation use --yes.")
     if first is not None:   # before the platform, the bridge and the hooks; not written — nothing is installed
         try:
             first_install.write(root, first, own_version(package))
@@ -1320,6 +1338,8 @@ def _main():
         subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root),
                         *([str(folders)] if own_folders else [])], check=True)
         print(say("Guest thread guard installed and allowed in Codex."))
+    elif light and not shutil.which("codex"):
+        print(say("Guest thread guard installed."))
     else:
         print(say(f"Guest thread guard installed; the guard must be allowed in Codex. Allow it once: setup.py guest-guard --workspace {root}, "
                   "or the \"Codex hooks\" card when BB shows one. The acceptance checks it."))
@@ -1332,7 +1352,7 @@ def _main():
     if args.kind == "assistant" and first_install.read(root) is not None:   # before the bot can be given an owner
         confirm_people(root)
     if args.provider or args.model:
-        remember_agent(project["id"], args.provider, args.model)
+        remember_agent(project["id"], args.provider, args.model, say)
     # Voice transcripts: through the server's speech service when it is installed (Codex first, local models as the
     # fallback); otherwise Codex first (С23) — BB's "automatic" order would try the BB cloud first once signed in.
     if Path("/usr/local/bin/voice-to-text").exists():
