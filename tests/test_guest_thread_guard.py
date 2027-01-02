@@ -9,21 +9,24 @@ from unittest.mock import patch
 HOOK = os.path.join(os.path.dirname(__file__), "..", "hooks", "guest-thread-guard.py")
 
 
-def ready(hook, made={}):
+MADE, ONE = {}, threading.Lock()   # some tests start the guard from several threads
+
+
+def ready(hook):
     """The same file, read by Python beforehand: it takes more time to read its text than to answer, and these tests start it thousands
     of times. The ready file lies next to the text, a changed text is read anew. test_team_scenario_d5_d6_d8 starts the text itself."""
     with open(hook, "rb") as f:
         text = f.read()
-    text = next((known for known in made if known == text), text)
-    if text not in made:
-        with tempfile.TemporaryDirectory() as folder:
-            with open(py_compile.compile(hook, cfile=os.path.join(folder, "guard.pyc"), doraise=True), "rb") as f:
-                made[text] = f.read()
-    if made.get(hook) is not text or not os.path.exists(hook + "c"):
-        with open(hook + "c.new", "wb") as f:
-            f.write(made[text])
-        os.replace(hook + "c.new", hook + "c")
-        made[hook] = text
+    with ONE:
+        if text not in MADE:
+            with tempfile.TemporaryDirectory() as folder:
+                with open(py_compile.compile(hook, cfile=os.path.join(folder, "guard.pyc"), doraise=True), "rb") as f:
+                    MADE[text] = f.read()
+        if MADE.get(hook) != text or not os.path.exists(hook + "c"):
+            with open(hook + "c.new", "wb") as f:
+                f.write(MADE[text])
+            os.replace(hook + "c.new", hook + "c")
+            MADE[hook] = text
     return hook + "c"
 
 
