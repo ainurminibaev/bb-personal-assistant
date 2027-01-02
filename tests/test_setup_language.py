@@ -82,3 +82,11 @@ class SetupLanguageTest(unittest.TestCase):
                     setup.main()
                     self.assertEqual(custom.read_bytes(), b"local rule\n")
                     self.assertNotEqual(settings["language"], expected)
+                    # The guard: the project folder of an assistant, the whole account of an employee, also without an organization.
+                    for kind, whole in (("assistant", False), ("employee", True)):
+                        with patch.object(sys, "argv", [*argv, "--kind", kind]), \
+                                patch.object(setup, "install_guest_guard", side_effect=KeyboardInterrupt) as guard, \
+                                patch.object(setup, "configure_idle_sessions"), \
+                                self.assertRaises(KeyboardInterrupt):
+                            setup.main()
+                        self.assertIs(guard.call_args.kwargs["user_level"], whole)

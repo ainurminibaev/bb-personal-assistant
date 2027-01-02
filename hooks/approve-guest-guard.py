@@ -2,7 +2,7 @@
 
 The installing owner runs it (setup.py --allow-guest-guard). It uses Codex's own app-server API, the same
 calls the BB "Codex hooks" card makes, and touches no other hook. The guard must be allowed in Codex:
-code 1 names the folders where it is still to be put or allowed. One allowed entry is enough: a code
+code 1 names the folders where it is still to be put or allowed, code 4 (not with --check) a folder Codex has not met yet. One allowed entry is enough: a code
 worktree has its own copy of the project's entry next to the account's.
 Usage: approve-guest-guard.py [--check] <project folder with the guard> [<folder>...]   --check only looks and writes nothing"""
 import json, shutil, subprocess, sys
@@ -59,7 +59,8 @@ for cwd in folders:
         if not now and trust!="trusted": unread.append((cwd,trust))
     print(cwd,"guard:",st or "not installed","| other untrusted hooks left as is:",len(others))
 p.stdin.close(); p.terminate()
-for cwd,trust in unread:   # Codex reads the hooks of a folder only when it trusts the folder; trust is not given here
-    raise SystemExit(f"Codex marks this folder untrusted and does not read its guard: {cwd}. Remove the mark in its config.toml, then run this again."
-                     if trust else f"Codex does not know this folder yet: {cwd}. Have the first conversation with the agent, then run this again.")
+for cwd,trust in sorted(unread,key=lambda one: not one[1]):   # Codex reads the hooks of a folder only when it trusts the folder; trust is not given here
+    if trust: raise SystemExit(f"Codex marks this folder untrusted and does not read its guard: {cwd}. Remove the mark in its config.toml, then run this again.")
+    print(f"Codex does not know this folder yet: {cwd}. Have the first conversation with the agent, then run this again.",file=sys.stderr)
+    sys.exit(4 if len(bad)==len(unread) and not check else 1)
 if bad: raise SystemExit("The guest guard must be allowed in Codex (setup.py guest-guard --workspace <project folder>), folders: "+", ".join(bad))

@@ -74,7 +74,7 @@ class GuardAllowed(unittest.TestCase):
         self.codex(sticks=False)
         self.assertEqual(self.approve(self.root).returncode, 1)
         self.codex(blind=[self.root])
-        self.assertEqual(self.approve(self.root).returncode, 1)
+        self.assertEqual(self.approve(self.root).returncode, setup.NOT_MET)
 
     def test_a_folder_codex_does_not_trust_is_named_as_the_reason(self):
         import plain_ru
@@ -89,6 +89,31 @@ class GuardAllowed(unittest.TestCase):
             self.assertEqual(json.loads(self.state.read_text())["writes"], 0)
         self.codex(blind=[self.root], projects={str(self.root): {"trust_level": "untrusted"}})
         self.assertIn(f"папка {self.root} помечена недоверенной", plain_ru.say(self.approve(self.root).stderr.strip()))
+
+    def test_setup_goes_on_when_codex_has_not_met_the_folder_yet_and_stops_on_any_other_refusal(self):
+        quiet = lambda: contextlib.redirect_stdout(io.StringIO())
+        allow = lambda *more: setup.allow_guest_guard(PACKAGE, self.root, more)
+        self.codex(blind=[self.root])
+        with quiet():
+            self.assertFalse(allow())
+        self.assertEqual(json.loads(self.state.read_text())["writes"], 0)
+        # an employee's account has the entry too: it is allowed at once, the folder need not be known
+        self.codex(blind=[self.root], account=True)
+        with quiet():
+            self.assertTrue(allow())
+        self.assertEqual(json.loads(self.state.read_text())["trust"], ["account"])
+        for reason, state in (("untrusted", {"blind": [self.root], "projects": {str(self.root): {"trust_level": "untrusted"}}}),
+                              ("must be allowed", {"sticks": False}),
+                              ("must be allowed", {"blind": [self.root], "off": [self.copy]})):   # one not met, the other switched off
+            self.codex(**state)
+            with quiet(), self.assertRaisesRegex(SystemExit, reason if "off" not in state else "."):
+                allow(*([self.copy] if "off" in state else []))
+
+    def test_every_employee_is_guarded_as_a_whole_account(self):
+        for kind, own, whole in (("employee", None, True), ("assistant", None, False), ("assistant", "/talks", True)):
+            self.assertIs(setup.whole_account(kind, own), whole)
+        clone, one, other = Path("/org"), {"installKind": "employee"}, {"installKind": "assistant"}
+        self.assertEqual([acceptance.is_employee(*pair) for pair in ((clone, {}), (None, one), (None, other), (None, {}))], [True, True, False, False])
 
     def test_without_codex_there_is_nothing_to_allow(self):
         for flags in ((), ("--check",)):

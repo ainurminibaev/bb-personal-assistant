@@ -83,20 +83,16 @@ A digital employee is the same platform with the `employee` setting: its own ser
 
    ```sh
    python3 setup.py --kind employee --machine <host-id> --workspace ~/workspace/<name> \
-     --workspace-repo <git-url> --provider codex --model <model-id> --inbox ~/telegram-inbox
+     --workspace-repo <git-url> --provider codex --model <model-id> --inbox ~/telegram-inbox \
+     --owner-telegram-id <id> --owner-name <name> --allow-guest-guard
    ```
 
-   `--provider` and `--model` start one short check in the project; BB remembers them for new conversations. The installer also turns off Codex's built-in ChatGPT apps for the account (`[features] apps = false`): their
+   `--provider` and `--model` start one short check in the project; BB remembers them for new conversations. `--allow-guest-guard` turns on the conversation guard for the employee's whole account. The installer also turns off Codex's built-in ChatGPT apps for the account (`[features] apps = false`): their
    scheduled tasks run in ChatGPT's cloud, past the server and Telegram, and their mail, calendar and drive bypass the
    platform's guards; schedules go through `bb automation`. Back: `python3 setup.py codex-apps-off --remove`.
 
-   When the workspace is registered as a BB project, turn on the conversation guard for the employee's whole account:
-
-   ```sh
-   python3 setup.py guest-guard --workspace ~/workspace/<name> --account
-   ```
-
-   Do this before you give other people access to the bot or add it to groups.
+   Give other people access to the bot or add it to groups after the guard is on: `python3 setup.py acceptance --workspace ~/workspace/<name>` says so.
+   If it does not, run `python3 setup.py guest-guard --workspace ~/workspace/<name> --account`, then restart the employee's BB.
 4. Optional, for files up to 2 GB: one local Telegram server per machine, shared by every bot on it. As root:
    `deploy/telegram-local.sh install --credentials <file with TELEGRAM_API_ID and TELEGRAM_API_HASH>` (reuses a server
    that already runs), then for each bot `deploy/telegram-local.sh switch --bb-user <user> --bb-url http://127.0.0.1:<port>

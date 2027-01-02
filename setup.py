@@ -46,6 +46,7 @@ def supports_coordinator_handoff(version):
 
 
 GUARD = Path("hooks") / "guest-thread-guard.py"
+NOT_MET = 4   # approve-guest-guard.py: Codex does not know the folder yet
 WHOLE_ACCOUNT = "Agents started under this account outside BB now count as guests too: they get no BB control and no keys."
 VOICE_ROUTER = Path("/usr/local/bin/voice-to-text")   # the server's speech service router
 
@@ -155,6 +156,23 @@ def guest_guard_main(argv):
     print("An open conversation keeps the old settings: `bb thread stop <thread>` when it is idle, its context stays.")
     if args.account:
         print(WHOLE_ACCOUNT)
+
+
+def whole_account(kind, own_folders):
+    """An employee's account is the agent's alone, and its conversations also work outside the project folder."""
+    return kind == "employee" or bool(own_folders)
+
+
+def allow_guest_guard(package, root, folders, say=str):
+    """Allow the guard in Codex while setup runs. False: Codex has not met the project folder yet, the first check or conversation
+    there comes later in the setup; the step stays and the acceptance names it. Any other refusal stops setup."""
+    done = subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root), *map(str, folders)],
+                          text=True, capture_output=True)
+    if done.stdout.strip():
+        print(done.stdout.strip())
+    if done.returncode in (0, NOT_MET):
+        return done.returncode == 0
+    raise SystemExit(say(done.stderr.strip()))
 
 
 def in_russian(root):
@@ -1335,18 +1353,17 @@ def _main():
     folders, rules, allow = conversation_folders(args.kind, root, clone)
     own_folders = args.own_conversation_folders and configure_conversation_folders(folders, rules)
     install_guest_guard(package, root, bb("status")["dataDir"], (root, allow) if own_folders else None,
-                        user_level=bool(own_folders) or clone is not None,
+                        user_level=whole_account(args.kind, own_folders),
                         owner_only=first_install.says_first(first_install.read(root)))   # an employee's account is guarded whole: a code worktree is outside too
-    if args.allow_guest_guard:
-        subprocess.run([sys.executable, str(package / "hooks" / "approve-guest-guard.py"), str(root),
-                        *([str(folders)] if own_folders else [])], check=True)
+    if args.allow_guest_guard and allow_guest_guard(package, root, [folders] if own_folders else [], say):
         print(say("Guest thread guard installed and allowed in Codex." if shutil.which("codex") else "Guest thread guard installed."))
     elif light and not shutil.which("codex"):
         print(say("Guest thread guard installed."))
     else:
-        print(say(f"Guest thread guard installed; the guard must be allowed in Codex. Allow it once: setup.py guest-guard --workspace {root}, "
+        print(say(f"Guest thread guard installed; the guard must be allowed in Codex. Allow it once: setup.py guest-guard --workspace {root}"
+                  f"{' --account' if args.kind == 'employee' else ''}, "
                   "or the \"Codex hooks\" card when BB shows one. The acceptance checks it."))
-    if own_folders or clone is not None:
+    if whole_account(args.kind, own_folders):
         print(WHOLE_ACCOUNT)
     project = projects[0] if projects else bb(
         "project", "create", "--name", args.employee if clone is not None and args.name == "Personal Assistant" else args.name, "--root", str(root),

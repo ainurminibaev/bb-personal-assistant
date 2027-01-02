@@ -77,18 +77,14 @@ Vallis — платформа поверх [BB](https://getbb.app): тебе о�
 
    ```sh
    python3 setup.py --kind employee --machine <host-id> --workspace ~/workspace/<имя> \
-     --workspace-repo <git-url> --provider codex --model <model-id> --inbox ~/telegram-inbox
+     --workspace-repo <git-url> --provider codex --model <model-id> --inbox ~/telegram-inbox \
+     --owner-telegram-id <id> --owner-name <имя> --allow-guest-guard
    ```
 
-   `--provider` и `--model` запускают в проекте одну короткую проверку, BB запоминает их для новых разговоров.
+   `--provider` и `--model` запускают в проекте одну короткую проверку, BB запоминает их для новых разговоров. `--allow-guest-guard` включает защиту разговоров для всей учётки сотрудника.
 
-   Когда рабочая папка стала проектом BB, включить защиту разговоров для всей учётки сотрудника:
-
-   ```sh
-   python3 setup.py guest-guard --workspace ~/workspace/<имя> --account
-   ```
-
-   Сделать это до того, как давать доступ к боту другим людям или добавлять его в группы.
+   Давать доступ к боту другим людям и добавлять его в группы – когда защита включена: об этом говорит `python3 setup.py acceptance --workspace ~/workspace/<имя>`.
+   Если не включена – `python3 setup.py guest-guard --workspace ~/workspace/<имя> --account`, затем перезапустить BB сотрудника.
 4. По желанию, для файлов до 2 ГБ: один локальный сервер Telegram на машину, общий для всех её ботов. Под root:
    `deploy/telegram-local.sh install --credentials <файл с TELEGRAM_API_ID и TELEGRAM_API_HASH>` (уже работающий
    сервер переиспользуется), затем для каждого бота `deploy/telegram-local.sh switch --bb-user <пользователь>

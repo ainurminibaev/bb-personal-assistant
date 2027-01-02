@@ -873,6 +873,11 @@ def program_browser_row(bb, project_id, owner_thread):
     return _row("program_browser", OK, "программа по расписанию открывает браузер")
 
 
+def is_employee(clone, values):
+    """Installed from an organization's copy, from a repository of its own or from none: the kind setup wrote down."""
+    return clone is not None or values.get("installKind") == "employee"
+
+
 def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=None):
     """All the checks for an installation folder (employees/<name> inside the organization's copy)."""
     clone = root.parent.parent if root.parent.name == "employees" else None
@@ -900,7 +905,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_files(values, machine),
         check_access(description, status.get("owner"), approved) if clone else None,
         check_org_copy(clone, run),
-        check_guest_guard(root, data_dir, home, run, employee=clone is not None),
+        check_guest_guard(root, data_dir, home, run, employee=is_employee(clone, values)),
         check_guest_tools(root, data_dir, run),
         check_connection_keys(root, data_dir, run),
         check_role_values(root, clone),
