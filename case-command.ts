@@ -383,7 +383,7 @@ function answerOf(res: BridgeSendResult): { sent?: boolean; messageId?: number; 
 /** The bridge's own words on what this turn still has to do (a schedule's run sent by a command): the last line, so that a cut output keeps them.
  * The case sends one result a term, hence the command for the rest. */
 const restOf = (schedule: unknown, d: DeliveryTarget) => typeof schedule === "string" && schedule.trim()
-  ? [`Дослать недостающее — только так: bb telegram-projects send ${addressOf(d).join(" ")} --text "…"; case второй раз не отправит.`, schedule.trim()] : [];
+  ? [`Ниже «этой же командой» — это bb telegram-projects send ${addressOf(d).join(" ")} --text "…": case второй раз не отправит.`, schedule.trim()] : [];
 const SEEN = "--text увидят люди в чате: это и есть весь ответ, с вопросами и файлами (--file), а не запись о деле.";
 /** A place as the bridge's calls take it: numbers, and «owner» for the owner's private chat. */
 const bridgePlace = (d: DeliveryTarget) => d.person ? { person: Number(d.person) || d.person } : { chat: Number(d.chat) || d.chat, ...(Number(d.topic) ? { topic: Number(d.topic) } : {}) };

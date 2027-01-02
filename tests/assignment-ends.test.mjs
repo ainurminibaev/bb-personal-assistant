@@ -362,10 +362,10 @@ test("the bridge's word on the rest of the turn is the last line of deliver and 
   }
   for (const schedule of [undefined, "", { a: 1 }]) {
     c.send = { sent: true, messageId: 903, schedule };
-    for (const what of ["close", "deliver"]) assert.doesNotMatch((await c.run("group", what, open(w), "--text", "Итог")).stdout, /Дослать|object/);
+    for (const what of ["close", "deliver"]) assert.doesNotMatch((await c.run("group", what, open(w), "--text", "Итог")).stdout, /этой же командой|object/);
   }
   c.code = 1; c.send = null; const id = open(w), no = await c.run("group", "close", id, "--text", "Итог");
-  assert.match(no.stderr, /Дело открыто/); assert.doesNotMatch(no.stderr, /Дослать/); assert.notEqual(readCard(w.root, id).state, "closed");
+  assert.match(no.stderr, /Дело открыто/); assert.doesNotMatch(no.stderr, /этой же командой/); assert.notEqual(readCard(w.root, id).state, "closed");
 });
 
 test("5, 6: closed by the number of the result or of the message that stopped it; sent before — not sent again", async () => {
