@@ -77,17 +77,25 @@ Vallis — платформа поверх [BB](https://getbb.app): тебе о�
 
    ```sh
    python3 setup.py --kind employee --machine <host-id> --workspace ~/workspace/<имя> \
-     --workspace-repo <git-url> --provider codex --model <model-id> --inbox ~/telegram-inbox --allow-guest-guard
+     --workspace-repo <git-url> --provider codex --model <model-id> --inbox ~/telegram-inbox
    ```
 
-   `--provider` и `--model` запускают в проекте одну короткую проверку, BB запоминает их для новых разговоров. `--allow-guest-guard` одобряет хук гостевых тредов в Codex без интерфейса BB.
+   `--provider` и `--model` запускают в проекте одну короткую проверку, BB запоминает их для новых разговоров.
+
+   Когда рабочая папка стала проектом BB, включить защиту разговоров для всей учётки сотрудника:
+
+   ```sh
+   python3 setup.py guest-guard --workspace ~/workspace/<имя> --account
+   ```
+
+   Сделать это до того, как давать доступ к боту другим людям или добавлять его в группы.
 4. По желанию, для файлов до 2 ГБ: один локальный сервер Telegram на машину, общий для всех её ботов. Под root:
    `deploy/telegram-local.sh install --credentials <файл с TELEGRAM_API_ID и TELEGRAM_API_HASH>` (уже работающий
    сервер переиспользуется), затем для каждого бота `deploy/telegram-local.sh switch --bb-user <пользователь>
    --bb-url http://127.0.0.1:<порт> --bb-data <папка данных> --bb-path <PATH его runtime> --restart-unit <пользователь>-bb`.
    Назад на api.telegram.org — то же с `--to cloud` (Telegram примет бота там примерно через 10 минут). Без этого мост
    работает через api.telegram.org с обычными пределами размера файлов.
-5. Создать бота, привязать его и свою личку, как в шагах выше. Коммиты и PR под именем сотрудника — [GitHub App](deploy/github-app.md).
+5. Создать бота, привязать его и свою личку, как в шагах выше. Код привязки подходит только владельцу, поэтому мост не выдаёт его, пока не знает Telegram ID владельца: если сотрудник ставится из репозитория организации, ID берётся из `owner` в паспорте и `people` в `organization.yml`, иначе его задают установщику ключами `--owner-telegram-id <id> --owner-name <имя>`. Коммиты и PR под именем сотрудника — [GitHub App](deploy/github-app.md).
 6. Добавить бота в группу и сделать администратором: иначе Telegram показывает ему только ответы и команды, без отметок. Вам придёт короткое сообщение — что будет, если ничего не менять, и настройка в три шага.
 
 | Настройка | Варианты | Когда что |
