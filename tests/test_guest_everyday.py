@@ -3,11 +3,12 @@ import json, os, sqlite3, subprocess, sys, time, unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(__file__))
-from test_guest_thread_guard import GuestGuard as Base  # noqa: E402
+import test_guest_thread_guard  # noqa: E402 - the module, not the class: a class named here would run all its tests once more
+from test_guest_thread_guard import ready  # noqa: E402
 
 
 class Everyday(unittest.TestCase):
-    setUp_base, hook_result = Base.setUp, Base.hook_result
+    setUp_base, hook_result = test_guest_thread_guard.GuestGuard.setUp, test_guest_thread_guard.GuestGuard.hook_result
 
     def setUp(self):
         self.setUp_base()
@@ -24,7 +25,7 @@ class Everyday(unittest.TestCase):
         if codex:
             event["turn_id"] = "t"
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BB_", "VALLIS_TG_"))}
-        return subprocess.run([sys.executable, self.hook], input=json.dumps(event), capture_output=True, text=True, env={**env, "XDG_RUNTIME_DIR": self.dir})
+        return subprocess.run([sys.executable, ready(self.hook)], input=json.dumps(event), capture_output=True, text=True, env={**env, "XDG_RUNTIME_DIR": self.dir})
 
     def yes(self, command, runs=None, **more):
         done = self.ask(command, **more)

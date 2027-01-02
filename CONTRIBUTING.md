@@ -21,6 +21,8 @@ node --experimental-strip-types --test tests/*.test.mjs
 python3 -m unittest discover -s tests -t .
 ```
 
+The same set several times faster, files side by side: `python3 tests/run.py -j 4 --node`. `--only guard` takes the files with that word in the name, `--record` saves their times to `tests/durations.json`.
+
 Build first: some Node tests read the built `dist/server.js`. `tests.test_telegram_disconnect` needs the `fastapi` package and fails to load without it. To check one area, name its file: `node --experimental-strip-types --test tests/cases.test.mjs` or `python3 -m unittest tests.test_updates_skills`.
 
 ## Pull request
