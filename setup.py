@@ -311,21 +311,26 @@ def configure_agent_bots(description, employee_name, employee=None, clone=None):
         bb("plugin", "config", "telegram-projects", "set", "agentBots", wanted)
 
 
-def configure_ranks(description, name, employee, clone, root):
+def configure_ranks(description, name, employee, clone, root, data_dir, home=None):
     """С185: the seniors and the juniors among the colleague agents, for the bridge; empty lists are written too. Last of all:
-    only where the guard that leaves deletions and accesses to a person already stands. Returns a line, or None (an older bridge)."""
+    only where the guard that leaves deletions and accesses to a person already stands in every folder with conversations of guests.
+    Returns a line, or None (an older bridge)."""
+    import acceptance
     values = bb("plugin", "config", "telegram-projects")
     values = values.get("values", values)
     if not {"seniorAgents", "juniorAgents"} <= set(values):
         return None
-    guard = root / ".bb" / "hooks" / GUARD.name
-    ready = guard.is_file() and b"onlyAgents" in guard.read_bytes()
-    seniors, juniors, notes = organization.agent_ranks(description, name, employee, clone) if ready else ([], [], [])
+    try:
+        behind = acceptance.guards_behind(root, data_dir, home or Path.home())
+    except Exception as error:   # not seen is not the same as in order
+        behind = [f"not checked ({type(error).__name__})"]
+    seniors, juniors, notes = ([], [], []) if behind else organization.agent_ranks(description, name, employee, clone)
     for key, ids in (("seniorAgents", seniors), ("juniorAgents", juniors)):
         if re.findall(r"\d+", str(values.get(key) or "")) != ids:
             bb("plugin", "config", "telegram-projects", "set", key, ",".join(ids))
-    if not ready:
-        return "Agents' ranks: not written — the conversation guard of this version does not stand yet. Put it and run setup again."
+    if behind:
+        return ("Agents' ranks: not written — the conversation guard of this version does not stand everywhere yet: " + ", ".join(behind)[:400]
+                + ". `bb plugin reload personal-assistant` renews the copies; then run setup again.")
     return f"Agents' ranks: {len(seniors)} senior, {len(juniors)} junior." + (" No rank: " + "; ".join(notes) + "." if notes else "")
 
 
@@ -1549,7 +1554,7 @@ def _main():
     else:
         print("Follow the owner pairing steps in README.md to connect your first bot.")
     if clone is not None:
-        line = configure_ranks(description, args.employee, employee, clone, root)
+        line = configure_ranks(description, args.employee, employee, clone, root, data_dir)
         if line:
             print(line, flush=True)
     if light and not lacking:

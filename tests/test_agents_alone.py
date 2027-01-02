@@ -33,6 +33,12 @@ A_PERSON = [  # (tool, what it is given): a person decides
     ("cards", {"action": "details_reset"}), ("letters", {"action": "message_removecrmactivity"}), ("events", {"action": "unbind"}),
     ("update_file", {"writers_can_share": True}), ("update_file", {"copy_requires_writer_permission": False}), ("update_file", {"permissions": [{"who": 1}]}),
     ("board", {"a": {"b": {"c": [{"permanent": True, "action": "delete"}]}}}),
+    *((f"{verb}_rows", {}) for verb in ("erase", "wipe", "drop", "truncate", "prune", "expunge", "uninstall", "discard", "del", "rm", "deletes", "deleting", "deletion")),
+    ("empty_trash", {}), ("folder_empty", {}), ("bulkdelete", {}), ("deletemany", {}), ("board", {"action": "bulkremove"}), ("board", {"empty_trash": True}),
+    ("make_public", {}), ("set_visibility", {"visibility": "public"}), ("update_page", {"public": True}), ("update_page", {"is_public": True}),
+    ("update_page", {"visibility": "anyone"}), ("generate_link", {"type": "anyone"}), ("generate_link", {"scope": "anyoneWithLink"}),
+    ("pages.delete.v2", {}), ("one/things.pages.delete.v2", {}), ("mcp__things__pages__delete__bulk", {}), ("mark_letters", {"add_label_ids": ["TRASH"]}),
+    ("mark_letters", {"remove_label_ids": ["TRASH"]}), ("board", {"remove_items": [1]}),
 ]
 AS_BEFORE = [  # ordinary work, and reading
     ("list_deleted_files", {}), ("get_permissions", {}), ("frobnicate", {"x": 1}), ("frobnicate", {}), ("send_message", {"text": "delete all, share it"}), ("board", {"title": "delete"}),
@@ -43,6 +49,11 @@ AS_BEFORE = [  # ordinary work, and reading
     ("search_things", {"status": "deleted"}), ("board", {"action": "list", "filter": {"status": "deleted"}}), ("get_history", {"filters": {"action": ["delete", "user_add"]}}),
     ("board", {"action": "permission_list"}), ("board", {"action": "reaction_delete"}), ("board", {"action": "message_share"}), ("update_file", {"remove_parents": "a"}),
     ("update_file", {"writers_can_share": False}), ("board", {"clear_values": False}), ("board", {"clear_dropdown": True}), ("board", {"ownerId": 5, "managerIds": [1]}),
+    ("send_letter", {"body": "[Project] Good day"}), ("call", {"method": "im.message.add", "params": {"MESSAGE": "[b]Done[/b]"}}), ("board", {"body": "{broken"}),
+    ("mark_letters", {"remove_label_ids": ["UNREAD"]}), ("mark_letters", {"remove_label_ids": [], "add_label_ids": ["Done"]}), ("board", {"remove_items": []}), ("board", {"delete_all": {}}),
+    *((name, {}) for name in ("find_user_roles", "show_permissions", "fetch_access_log", "describe_roles", "view_members", "count_deleted", "export_owners", "list_public_pages")),
+    ("create_empty_page", {}), ("is_empty", {}), ("board", {"skip_empty": True}), ("board", {"status": "empty"}), ("undelete_page", {}), ("board", {"public": False}),
+    ("board", {"visibility": "private"}), ("one/things.pages.permissions.get.v2", {}), ("one/delete-things.add_row", {}), ("mcp__delete_things__add_row", {}),
     ("board", {"access_token": "x"}), ("board", {"share_with": []}), ("users", {"action": "get"}), ("board", {"kind": "manager"}),
 ]
 
@@ -58,9 +69,9 @@ class Deeds(unittest.TestCase):
         deep = {}
         for _ in range(60):
             deep = {"a": deep}
-        for given in ("text", ["x"], deep, {"body": "{broken"}):
-            self.assertEqual(guard.Deed.of("board", given), "unread", given)
-        self.assertEqual(guard.Deed.of("board", {"body": "[" * 100000}), "unread")
+        for tool, given in (("board", "text"), ("board", ["x"]), ("board", deep), ("call", {"method": "a.b", "params": "{broken"}), ("api_request", {"body": "[Project]"}),
+                            ("batch", {"cmd": "{broken"}), ("board", {"body": "[" * 100000})):
+            self.assertEqual(guard.Deed.of(tool, given), "unread", str(given)[:80])
 
     def test_the_bridge_alone_says_who_speaks(self):
         for said, alone in (('{"people":[],"onlyAgents":true}', True), ('{"people":[],"onlyAgents":"true"}', False), ('{"people":[],"onlyAgents":1}', False),
@@ -128,7 +139,7 @@ class Turns(unittest.TestCase):
                                 ("Bash", {"command": 'bb tools call one/things.board --args "{\\"action\\":\\"$A\\"}"'}), ("Bash", {"command": 'bb tools call "$TOOL" --args "{}"'}),
                                 ("Bash", {"command": 'bb tools call one/things.board --args "$(cat args.json)"'}), ("Bash", {"command": "bb tools call one/things.board --args '{broken'"}),
                                 ("Bash", {"command": "python3 -c 'import subprocess; subprocess.run([\"bb\", \"tools\", \"call\", \"one/things.board\"])'"}),
-                                ("mcp__things__board", {"body": "{broken"})):
+                                ("mcp__things__api_request", {"body": "{broken"})):
                 with self.subTest(given=given):
                     said = self.ask(tool, given)
                     self.assertEqual((said.returncode, guard.ONE_BY_ONE_REASON in said.stderr), (2, True), said.stderr)
@@ -190,9 +201,15 @@ class Ranks(unittest.TestCase):
                 self.assertIn(why, "; ".join(notes))
         self.assertEqual(self.ranks("one", one="tasks_from: [two]\n", two="bot_id: 103\nstate: paused\n")[:2], ([], []))
 
-    def test_the_lists_are_written_last_and_only_with_the_guard(self):
+    def test_the_lists_are_written_last_and_only_where_every_copy_of_the_guard_is_new(self):
         description, clone = self.organisation(one="bot_id: 102\ntasks_from: [two]\n", two="bot_id: 103\n")
-        root = clone / "employees" / "one"
+        root, home, private = clone / "employees" / "one", clone / "home", clone / "private"
+        new = (ROOT / "hooks" / "guest-thread-guard.py").read_bytes()
+
+        def put(folder, text):
+            (folder / ".bb" / "hooks").mkdir(parents=True, exist_ok=True)
+            (folder / ".bb" / "hooks" / "guest-thread-guard.py").write_bytes(text)
+        home.mkdir()
         employee, values, sets = organization.load_yaml(root / "passport.yml"), {}, []
 
         def bb(*args):
@@ -200,21 +217,42 @@ class Ranks(unittest.TestCase):
                 sets.append(args[4:])
                 values[args[4]] = args[5]
             return {"values": dict(values)}
-        with patch.object(setup, "bb", bb):
-            self.assertIsNone(setup.configure_ranks(description, "one", employee, clone, root))   # an older bridge
+        def write():
+            return setup.configure_ranks(description, "one", employee, clone, root, "", home)
+
+        def accepted():
+            return acceptance.check_ranks(values, description, "one", employee, clone, root, "", home)
+        with patch.object(setup, "bb", bb), patch.object(acceptance, "guest_folders", lambda *_: [str(root), str(private)]), patch.dict(os.environ, {"CODEX_HOME": ""}):
+            self.assertIsNone(write())   # an older bridge
+            self.assertIsNone(accepted())
             values.update(seniorAgents="", juniorAgents="105")
-            self.assertIn("not written", setup.configure_ranks(description, "one", employee, clone, root))
+            self.assertIn("not written", write())
             self.assertEqual(values, {"seniorAgents": "", "juniorAgents": ""})
-            (root / ".bb" / "hooks").mkdir(parents=True)
-            (root / ".bb" / "hooks" / "guest-thread-guard.py").write_bytes((ROOT / "hooks" / "guest-thread-guard.py").read_bytes())
-            self.assertEqual(acceptance.check_ranks(values, description, "one", employee, clone)["state"], acceptance.FAIL)
-            self.assertIn("1 senior, 0 junior", setup.configure_ranks(description, "one", employee, clone, root))
+            put(root, new)
+            self.assertEqual(accepted()["state"], acceptance.FAIL)   # not written yet
+            self.assertIn("1 senior, 0 junior", write())
             self.assertEqual(values, {"seniorAgents": "103", "juniorAgents": ""})
-            self.assertEqual(acceptance.check_ranks(values, description, "one", employee, clone)["state"], acceptance.OK)
+            self.assertEqual(accepted()["state"], acceptance.OK)
             sets.clear()
-            setup.configure_ranks(description, "one", employee, clone, root)
+            write()
             self.assertEqual(sets, [])   # a second run changes nothing
-        self.assertIsNone(acceptance.check_ranks({}, description, "one", employee, clone))
+            # A former copy in a conversation's own folder, and one that only the account's settings name.
+            put(private, b"former")
+            named = clone / "another"
+            for make, mend in ((lambda: None, lambda: put(private, new)),
+                               (lambda: (put(named, b"former"), (home / ".codex").mkdir(),
+                                         (home / ".codex" / "hooks.json").write_text(json.dumps({"command": f"python3 {named}/.bb/hooks/guest-thread-guard.py"}))),
+                                lambda: put(named, new))):
+                make()
+                self.assertEqual(accepted()["state"], acceptance.FAIL)
+                self.assertIn("not written", write())
+                self.assertEqual(values["seniorAgents"], "")
+                mend()
+                write()
+                self.assertEqual((values["seniorAgents"], accepted()["state"]), ("103", acceptance.OK))
+        with patch.object(setup, "bb", bb):   # the folders cannot be listed
+            self.assertIn("not checked", setup.configure_ranks(description, "one", employee, clone, root, "/nowhere", home))
+            self.assertEqual(values["seniorAgents"], "")
 
 
 if __name__ == "__main__":

@@ -4080,18 +4080,24 @@ def tools_used(commands, event):
 class Deed:
     """С185: whether a call of a connected tool deletes something or gives access, by the tool's name and the call's own
     fields. Judged only in a turn where agents alone speak; a tool nobody has seen before is judged by the same words."""
-    ERASE = {"delete", "remove", "clear", "purge", "destroy", "merge", "unregister", "dismiss", "terminate", "kill", "unbind"}   # decide whatever stands beside them
+    ERASE = {"delete", "remove", "clear", "purge", "destroy", "merge", "unregister", "dismiss", "terminate", "kill", "unbind",
+             "erase", "wipe", "drop", "truncate", "prune", "expunge", "uninstall", "discard", "del", "rm", "deleting", "deletion", "removing", "removal"}
+    # … decide whatever stands beside them. "Empty" is as often a word about what is empty: the action only at an end of the name.
     GONE = {"deleted", "removed", "trashed", "trash"}   # a state: reading it is reading
+    NOT_EMPTYING = {"is", "if", "not", "no", "skip", "allow", "include", "ignore", "keep", "with", "non"}
     OPENING = {"share", "grant", "invite", "publish", "transfer"}
     RIGHTS = {"permission", "permissions", "access", "role", "roles", "owner", "owners", "manager", "managers"}   # so are these
     PEOPLE = {"user", "users", "member", "members"}
-    READ = {"get", "list", "read", "search", "check"}
-    CHANGE = {"set", "add", "update", "grant", "create", "enable", "change", "make", "invite", "edit"}
+    READ = {"get", "list", "read", "search", "check", "find", "show", "view", "fetch", "describe", "count", "export"}
+    CHANGE = {"set", "add", "update", "grant", "create", "enable", "change", "make", "invite", "edit", "generate"}
     ACTION = {"action", "operation", "op", "method", "command", "cmd", "verb"}   # the last word of a field's name, singular or plural
     STATE = {"type", "kind", "status", "state", "mode"}
     RAW = {"batch", "call", "request", "raw", "api", "rest", "http"}   # tools that carry other calls
     BODY = {"body", "payload", "params", "data", "arguments", "args", "request", "requests"}
-    CLOSED = {"message_removecrmactivity": "deletes", "details_reset": "deletes", "document_enable": "opens"}   # no word gives them away
+    AUDIENCE = {"visibility", "type", "scope", "privacy"}
+    EVERYONE = {"public", "anyone", "everyone"}
+    LABELS = {"label", "labels"}   # marks on a letter: taking one off is ordinary work, the trash is not
+    CLOSED = {"details_reset": "deletes", "document_enable": "opens"}   # no word gives them away
     OPEN = {"reaction_delete", "message_share"}   # one's own mark; a task made of a message
     OPEN_FIELDS = {"clear_dropdown", "clear_link", "merge_cells", "mergecells", "unmergecells", "remove_parents"}
     CLOSED_FIELDS = {"copy_requires_writer_permission"}   # it is "false" that opens the file
@@ -4100,10 +4106,21 @@ class Deed:
 
     @staticmethod
     def parts(text):
-        return [one.lower() for one in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", str(text))]
+        """The words of a name; written as one — bulkdelete, deletemany — they are still the verb."""
+        out = []
+        for one in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", str(text)):
+            one = one.lower()
+            if one.startswith(("deleted", "removed")):
+                one = one[:7]
+            elif one not in ("undelete", "undeletes") and (one.startswith(("delete", "remove")) or one.endswith(("delete", "remove", "deletes", "removes"))):
+                one = "delete"
+            out.append(one)
+        return out
 
     @classmethod
     def reads(cls, words):
+        while words and (words[-1].isdigit() or words[-1] == "v"):   # the version at the end of a name
+            words = words[:-1]
         return bool(words) and (words[0] in cls.READ or words[-1] in cls.READ) and not cls.CHANGE & set(words)
 
     @classmethod
@@ -4125,23 +4142,28 @@ class Deed:
             return "opens"
         if cls.reads(words):
             return None
-        if cls.GONE & found:
+        if cls.GONE & found or "empty" in (words or [""])[:1] + words[-1:] and not (cls.CHANGE | cls.NOT_EMPTYING) & found:
             return "deletes"
-        return "opens" if cls.RIGHTS & found or cls.PEOPLE & found and cls.CHANGE & found and "status" not in found else None
+        return "opens" if cls.RIGHTS & found or "public" in found and cls.CHANGE & found or cls.PEOPLE & found and cls.CHANGE & found and "status" not in found else None
 
     @classmethod
-    def field_says(cls, name, value):
-        """The field's own name is the action: {deleteSheet: {}}, {clear_values: true}, {writers_can_share: true}."""
-        low, found, whole = str(name).lower(), set(cls.parts(name)), isinstance(value, (dict, list))
+    def field_says(cls, name, value, inside):
+        """The field's own name is the action: {clear_values: true}, {writers_can_share: true}, [{deleteSheet: {}}] among requests."""
+        low, words, whole = str(name).lower(), cls.parts(name), isinstance(value, (dict, list))
+        found, yes = set(words), str(value).strip().lower() in ("true", "1", "yes", "y", "on")
         if low in cls.CLOSED_FIELDS and value is not None:
             return "opens"
         said = str(value).strip().lower()
         if low in cls.OPEN_FIELDS or not whole and said in ("", "none", "null", "false", "0", "no", "off"):
             return None
-        if cls.GONE & found:
-            return "deletes" if said in ("true", "1", "yes", "y", "on") else None
-        if cls.ERASE & found and (whole or "merge" not in found):
+        if cls.LABELS & found:
+            return "deletes" if any(str(one).strip().lower() == "trash" for one in (value if isinstance(value, list) else [value])) else None
+        if cls.GONE & found or words[:1] == ["empty"]:
+            return "deletes" if yes else None
+        if cls.ERASE & found and (value or inside) and (whole or "merge" not in found):
             return "deletes"
+        if "public" in found and yes:
+            return "opens"
         if isinstance(value, dict) and (cls.OPENING | cls.CHANGE) & found and cls.word(name):
             return cls.word(name)
         return "opens" if cls.RIGHT_FIELDS & found and value not in ([], {}) and not {"token", "key", "id"} & found else None
@@ -4149,7 +4171,7 @@ class Deed:
     @classmethod
     def of(cls, tool, given):
         """"deletes", "opens", "unread" (what is asked for cannot be read) or None."""
-        name = re.split(r"__|[./]", str(tool))[-1]
+        name = re.sub(r"^(?:mcp__.+?__|[^/]+/[^/.]+\.)", "", str(tool))   # without the server and the source; the rest is judged whole
         if cls.word(name):
             return cls.word(name)
         words = cls.parts(name)
@@ -4160,15 +4182,19 @@ class Deed:
             for one in value if isinstance(value, list) else [value]:
                 if not isinstance(one, str):
                     continue
-                if (kind in cls.ACTION or kind in cls.STATE) and cls.SHORT.fullmatch(one):
+                if kind in cls.AUDIENCE and cls.SHORT.fullmatch(one) and cls.EVERYONE & set(cls.parts(one)):
+                    return "opens"
+                if (kind in cls.ACTION or kind in cls.STATE and one.lower() != "empty") and cls.SHORT.fullmatch(one):
                     said = cls.word(one) or (cls.word("user_" + one) if people and kind in cls.ACTION else None)
                     if said and (kind in cls.ACTION or inside or said == "deletes"):
                         return said
                 if one.lstrip()[:1] in ("{", "[") and (raw or kind in cls.BODY):
                     try:
                         said = walk(json.loads(one), True, 1)
-                    except (ValueError, RecursionError):
-                        return "unread"
+                    except RecursionError:
+                        said = "unread"
+                    except ValueError:   # a text that begins so, unless it stands where another call is carried
+                        said = "unread" if raw and kind in cls.ACTION | cls.BODY else None
                     if said:
                         return said
                 elif raw and re.fullmatch(r"[\w./:-]+(?:\?.*)?", one, re.S) and cls.word(one.split("?")[0]):
@@ -4181,7 +4207,7 @@ class Deed:
             if isinstance(value, list):
                 return next((said for one in value if isinstance(one, (dict, list)) for said in [walk(one, inside, depth + 1)] if said), None)
             for field, one in value.items() if isinstance(value, dict) else ():
-                said = cls.field_says(field, one) or value_says(field, one, inside)
+                said = cls.field_says(field, one, inside) or value_says(field, one, inside)
                 if not said and isinstance(one, (dict, list)):
                     said = walk(one, inside or cls.field(field) in cls.ACTION | cls.BODY, depth + 1)
                 if said:

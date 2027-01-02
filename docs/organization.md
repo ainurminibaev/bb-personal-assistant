@@ -88,9 +88,9 @@ chats: developers' chat
 bridge's `curators`; a curator without an ID is named in the setup output.
 
 `tasks_from` also makes ranks among the agents: a colleague named there (by its folder or its passport's `name`) is senior to this employee,
-and this employee is junior to it. Setup writes their bot IDs into the bridge's `seniorAgents` and `juniorAgents` (bridge 0.9.134), empty lists
-too. There is no rank when the name belongs to a person as well or to two agents, is not found, has no bot ID, or the agents set each other
-tasks in a circle; setup and the acceptance say why. A rank gives no access.
+and this employee is junior to it. Setup writes their bot IDs into the bridge's `seniorAgents` and `juniorAgents` (bridge 0.9.134). Both lists
+stay empty until every copy of the conversation guard is of this version. There is no rank when the name belongs to a person as well or to two
+agents, is not found, has no bot ID, or the agents set each other tasks in a circle; setup and the acceptance say why. A rank gives no access.
 
 The owner pauses an employee with words in his private chat with it («останови» → `bb personal-assistant pause`,
 «включи» → `resume`), or in a terminal of the server. While paused every turn of its BB — groups, people's chats,

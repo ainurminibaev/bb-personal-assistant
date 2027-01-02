@@ -70,6 +70,23 @@ def guest_folders(root, data_dir):
     return [str(root), *sorted(folders - {str(root)})]
 
 
+def guards_behind(root, data_dir, home):
+    """Every copy of the guard that conversations with guests start, compared with this release: those of the project folder, of the
+    conversations' own folders, and those the agents' settings there and of the account name. Returns the ones that are not it."""
+    copies = {Path(root) / ".bb" / "hooks" / GUARD.name}
+    folders = [Path(folder) for folder in guest_folders(root, data_dir)]
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    settings = [codex_home / "hooks.json"]
+    for folder in (*folders, home):
+        settings += [folder / ".codex" / "hooks.json", folder / ".claude" / "settings.json", folder / ".claude" / "settings.local.json"]
+        own = folder / ".bb" / "hooks" / GUARD.name
+        copies |= {own} if own.exists() else set()
+    for file in settings:
+        if file.is_file():
+            copies |= {Path(one) for one in re.findall(r"python3 (/[^\"'\\]*?/\.bb/hooks/" + re.escape(GUARD.name) + ")", file.read_text(encoding="utf-8"))}
+    return sorted(str(one) for one in copies if not one.is_file() or one.read_bytes() != GUARD.read_bytes())
+
+
 def bb_start(bb, data_dir):
     """This machine's present start of BB: its name and the first time it is seen. BB forgets old connections, so a long start looks younger."""
     host = (Path(data_dir) / "host-id").read_text().strip()
@@ -574,13 +591,17 @@ def check_colleagues(values, description, name, employee, clone):
     return _row("colleagues", OK, "боты других агентов организации записаны у моста" if known else "других агентов в описании организации нет")
 
 
-def check_ranks(values, description, name, employee, clone):
+def check_ranks(values, description, name, employee, clone, root, data_dir, home):
     """С185: who sets tasks to whom among the agents, as the bridge has it. None — an older bridge."""
     if not {"seniorAgents", "juniorAgents"} <= set(values):
         return None
     seniors, juniors, notes = organization.agent_ranks(description, name, employee, clone)
     if [re.findall(r"\d+", str(values.get(key) or "")) for key in ("seniorAgents", "juniorAgents")] != [seniors, juniors]:
         return _row("ranks", FAIL, "старшинство агентов у моста не такое, как в описании организации", "выполнить установщик ещё раз")
+    behind = guards_behind(root, data_dir, home) if seniors or juniors else []
+    if behind:
+        return _row("ranks", FAIL, "старшинство агентов записано, а защита разговоров не этого выпуска: " + ", ".join(behind)[:400],
+                    "перезагрузить платформу (bb plugin reload personal-assistant) и выполнить установщик ещё раз")
     return _row("ranks", OK, f"старших агентов {len(seniors)}, младших {len(juniors)}" + ("; старшинства нет – " + "; ".join(notes) if notes else ""))
 
 
@@ -965,7 +986,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_owner_chat(status, project.get("id")),
         *filter(None, [check_owner(status, description, employee)]),
         check_colleagues(values, description, root.name, employee, clone) if clone else None,
-        check_ranks(values, description, root.name, employee, clone) if clone else None,
+        check_ranks(values, description, root.name, employee, clone, root, data_dir, home) if clone else None,
         check_files(values, machine),
         check_access(description, status.get("owner"), approved) if clone else None,
         check_org_copy(clone, run),
