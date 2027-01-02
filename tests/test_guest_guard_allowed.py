@@ -7,6 +7,7 @@ from unittest.mock import patch
 PACKAGE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PACKAGE))
 import acceptance  # noqa: E402
+import plain_ru  # noqa: E402
 import setup  # noqa: E402
 
 # Codex's app-server as the approve script sees it. Every folder has the entry of the guard of `root`; `trust` holds the
@@ -170,10 +171,11 @@ class GuardAllowed(unittest.TestCase):
         with patch.dict(os.environ, {"CODEX_HOME": str(self.home / ".codex")}):
             setup.install_guest_guard(PACKAGE, self.root, str(self.dir), user_level=True, home=self.home)
         with sqlite3.connect(self.dir / "bb.db") as db:
-            db.execute("create table threads(id, environment_id, archived_at)")
+            db.execute("create table threads(id, environment_id, archived_at, created_at default 9e15)")
+            db.execute("create table host_daemon_sessions(host_id, instance_id, created_at)")
             db.execute("create table environments(id, path)")
             db.executemany("insert into environments values(?,?)", [("e1", str(self.copy)), ("e2", str(self.own)), ("e3", str(self.dir / "gone"))])
-            db.executemany("insert into threads values(?,?,?)", [("guest", "e1", None), ("owner", "e2", None), ("late", "e3", None)])
+            db.executemany("insert into threads(id, environment_id, archived_at) values(?,?,?)", [("guest", "e1", None), ("owner", "e2", None), ("late", "e3", None)])
         db.close()
         rule = patch.object(acceptance, "package_guard", lambda: SimpleNamespace(guest_thread=lambda thread, data: thread != "owner"))
         rule.start()
@@ -223,6 +225,37 @@ class GuardAllowed(unittest.TestCase):
         (self.home / ".claude/settings.json").rename(self.root / ".claude/settings.json")
         self.assertEqual(look()["state"], acceptance.FAIL)             # Claude Code: the same
         self.assertEqual(self.look()["state"], acceptance.OK)          # not an employee: the folders there are
+
+    def test_conversations_begun_before_the_guard_wait_for_bb_to_start_again(self):
+        self.install()
+        self.codex(trust=[self.root, self.copy, "account"], blind=["/"], account=True)
+        self.assertEqual(self.look(employee=True)["state"], acceptance.OK, self.look(employee=True))   # every conversation is younger than the guard
+        since = int((self.root / ".bb/hooks/guard-since").read_text())
+        (self.dir / "host-id").write_text("host_a\n")
+
+        def bb(*rows):
+            with contextlib.closing(sqlite3.connect(self.dir / "bb.db")) as db, db:
+                for sql, values in rows:
+                    db.execute(sql, values)
+
+        run = "insert into host_daemon_sessions values(?,?,?)"
+        bb(("update threads set created_at = ? where id in ('guest', 'owner')", (since - 5,)), (run, ("host_a", "one", since - 9)),
+           (run, ("host_a", "one", since + 2)), (run, ("host_b", "other", since + 4)))   # a lost connection and another machine: no start
+        row = self.look(employee=True)
+        self.assertEqual(row["state"], acceptance.FAIL, row)
+        self.assertIn("начатых до неё: 1", row["text"])
+        self.assertIn("перезапустить BB", row["action"])
+        self.assertEqual(self.look()["state"], acceptance.OK)   # an assistant: as before
+        for say, words in ((str, "Restart this agent's BB"), (plain_ru.say, "Перезапустите BB этого агента")):
+            with contextlib.redirect_stdout(io.StringIO()) as told:
+                setup.name_restart(self.root, self.dir, say)
+            self.assertIn(words, told.getvalue())
+        bb((run, ("host_a", "two", since + 6)))
+        self.assertEqual(self.look(employee=True)["state"], acceptance.OK)
+        # Allowed in Codex after that start: it is to be started once more.
+        self.codex()
+        self.assertEqual(self.approve(self.root).returncode, 0)
+        self.assertGreater(int((self.root / ".bb/hooks/guard-since").read_text()), since)
 
     def test_the_installed_file_is_the_one_of_the_release(self):
         self.install()

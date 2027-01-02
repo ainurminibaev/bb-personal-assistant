@@ -5,7 +5,7 @@ calls the BB "Codex hooks" card makes, and touches no other hook. The guard must
 code 1 names the folders where it is still to be put or allowed, code 4 (not with --check) a folder Codex has not met yet. One allowed entry is enough: a code
 worktree has its own copy of the project's entry next to the account's.
 Usage: approve-guest-guard.py [--check] <project folder with the guard> [<folder>...]   --check only looks and writes nothing"""
-import json, shutil, subprocess, sys
+import json, shutil, subprocess, sys, time
 args=sys.argv[1:]; check="--check" in args; folders=[a for a in args if a!="--check"]; bad=[]; unread=[]
 SUFFIX="/.bb/hooks/guest-thread-guard.py"; COMMAND="python3 "+folders[0]+SUFFIX
 def ours(h):
@@ -48,6 +48,8 @@ for cwd in folders:
         res=req("config/batchWrite",{"edits":[{"keyPath":"hooks.state."+json.dumps(h["key"])+".trusted_hash","value":h["currentHash"],"mergeStrategy":"replace"} for h in todo],
             "filePath":user["name"]["file"],"expectedVersion":user["version"],"reloadUserConfig":True})
         if res.get("status")!="ok": raise SystemExit(f"write status {res}")
+        try: open(folders[0]+"/.bb/hooks/guard-since","w").write(str(int(time.time()*1000)))   # the acceptance: was BB started after that
+        except FileNotFoundError: pass   # no guard of its own in this folder
     after=req("hooks/list",{"cwds":[cwd]})["data"]
     after=next((d for d in after if d.get("cwd")==cwd),after[0] if after else {})
     now=[h for h in after.get("hooks",[]) if ours(h)]

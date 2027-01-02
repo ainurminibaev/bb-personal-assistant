@@ -7,6 +7,7 @@ import hashlib
 import os
 import json
 import pwd
+import time
 import urllib.request
 import uuid
 import re
@@ -46,6 +47,7 @@ def supports_coordinator_handoff(version):
 
 
 GUARD = Path("hooks") / "guest-thread-guard.py"
+GUARD_SINCE = "guard-since"   # next to the guard: when its last entry was put or allowed, in milliseconds
 NOT_MET = 4   # approve-guest-guard.py: Codex does not know the folder yet
 WHOLE_ACCOUNT = "Agents started under this account outside BB now count as guests too: they get no BB control and no keys."
 VOICE_ROUTER = Path("/usr/local/bin/voice-to-text")   # the server's speech service router
@@ -147,15 +149,31 @@ def guest_guard_main(argv):
                 raise SystemExit(plain_ru.say(done.stderr.strip()))
             if not shutil.which("codex"):
                 print("Codex здесь не стоит, разрешать нечего. Защита разговоров уже работает.")
+                if args.account:
+                    name_restart(root, bb("status")["dataDir"], plain_ru.say)
                 return
             print("Защита разговоров разрешена в Codex.\nРазговор, который уже идёт, подхватит её, когда вы остановите его: "
                   "bb thread stop <номер треда>. История сохранится.")
+            if args.account:
+                name_restart(root, bb("status")["dataDir"], plain_ru.say)
             return
         subprocess.run(allow, check=True)
     print("The guest guard covers " + ("the whole account." if args.account else "the project folder."))
     print("An open conversation keeps the old settings: `bb thread stop <thread>` when it is idle, its context stays.")
     if args.account:
         print(WHOLE_ACCOUNT)
+        name_restart(root, bb("status")["dataDir"])
+
+
+def name_restart(root, data_dir, say=str):
+    """Agents read the guard when they start: conversations that are already open get it with BB's next start."""
+    import acceptance
+    try:
+        waiting = acceptance.begun_before_guard(root, data_dir)
+    except (OSError, sqlite3.Error):   # the acceptance names it
+        return
+    if waiting:
+        print(say(f"Conversations begun before the guard: {waiting}. Restart this agent's BB, the guard works in them after that."))
 
 
 def whole_account(kind, own_folders):
@@ -808,6 +826,7 @@ def install_guest_guard(package, root, data_dir, private=None, user_level=False,
         if not any(h.get("command") == command for group in hooks for h in group.get("hooks", [])):
             hooks.append(entry)
             write_settings(config, data)
+            target.with_name(GUARD_SINCE).write_text(str(int(time.time() * 1000)))
     return target
 
 
@@ -1365,6 +1384,7 @@ def _main():
                   "or the \"Codex hooks\" card when BB shows one. The acceptance checks it."))
     if whole_account(args.kind, own_folders):
         print(WHOLE_ACCOUNT)
+        name_restart(root, bb("status")["dataDir"], say)
     project = projects[0] if projects else bb(
         "project", "create", "--name", args.employee if clone is not None and args.name == "Personal Assistant" else args.name, "--root", str(root),
         "--machine", args.machine

@@ -4,6 +4,7 @@
 
 - Setup puts the conversation guard of every employee on its whole account, whichever way the employee was installed, and the acceptance asks
   for that. An employee that stands already: before this update run `python3 setup.py guest-guard --workspace <folder> --account`, then restart its BB.
+- When conversations with guests began before the guard, setup and the acceptance say so and ask to restart BB.
 - `--allow-guest-guard` no longer stops a first installation when Codex has not met the folder yet: setup goes on, the acceptance names what is left.
 - The README steps for an employee can be followed in one pass, in both languages.
 

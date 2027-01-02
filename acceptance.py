@@ -70,6 +70,29 @@ def guest_folders(root, data_dir):
     return [str(root), *sorted(folders - {str(root)})]
 
 
+def begun_before_guard(root, data_dir):
+    """How many conversations with guests began before the guard was put or allowed, while BB has not been started since:
+    an agent that is already running keeps the hooks it started with."""
+    import sqlite3
+    try:
+        since = int((Path(root) / ".bb" / "hooks" / "guard-since").read_text())
+    except FileNotFoundError:   # put by an earlier release
+        return 0
+    bb = sqlite3.connect(f"file:{data_dir}/bb.db?mode=ro", uri=True)
+    try:
+        began = [thread for thread, in bb.execute("select id from threads where created_at < ?", (since,))]
+        guard = package_guard() if began else None
+        guests = sum(bool(guard.guest_thread(thread, str(data_dir))) for thread in began)
+        if not guests:
+            return 0
+        host = (Path(data_dir) / "host-id").read_text().strip()
+        started = bb.execute("select min(created_at) from host_daemon_sessions where instance_id = (select instance_id from "
+                             "host_daemon_sessions where host_id = ? order by created_at desc limit 1)", (host,)).fetchone()[0]
+    finally:
+        bb.close()
+    return 0 if started is not None and started > since else guests
+
+
 def claude_to_guard(root, folders, home):
     """The folders where the guard is still to be put into Claude Code's settings: the folder's or the account's."""
     own, known = f"python3 {root / '.bb' / 'hooks' / GUARD.name}", {}
@@ -134,6 +157,10 @@ def check_guest_guard(root, data_dir, home, run=subprocess.run, employee=False):
             if done.returncode:
                 said = (done.stderr or done.stdout or "").strip().splitlines()[-1:] or ["причина не названа"]
                 return failed(f"защиту гостевых разговоров надо разрешить в Codex ({codex_home}): {said[0][:400]}")
+        waiting = begun_before_guard(root, data_dir) if employee else 0
+        if waiting:
+            return failed(f"защита гостевых разговоров ещё не действует в разговорах, начатых до неё: {waiting}",
+                          "перезапустить BB этого агента, разговоры сохранятся")
     except Exception as error:  # an unreadable base or a changed one: no guess that all is well
         return failed(f"не удалось проверить защиту гостевых разговоров ({type(error).__name__})", "проверить вручную")
     where = f"Claude Code и Codex ({codex_home})" if codex else "Claude Code, Codex не установлен"

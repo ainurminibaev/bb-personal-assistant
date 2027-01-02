@@ -4,6 +4,7 @@ import re
 
 LINES = [(re.compile(pattern, re.S), said) for pattern, said in (
     (r"Guest thread guard installed\.", "Защита разговоров поставлена."),
+    (r"Conversations begun before the guard: (\d+)\. Restart this agent's BB.*", r"Разговоров, начатых до защиты: \1. Перезапустите BB этого агента, после этого она подействует и в них."),
     (r"Guest thread guard installed and allowed in Codex\.", "Защита разговоров поставлена и разрешена в Codex."),
     (r"Guest thread guard installed; the guard must be allowed in Codex\..*", "Защита разговоров поставлена. В Codex её надо разрешить: что сделать, сказано в конце."),
     (r"\S+: checking the browser on this server.*", "Проверяю браузер агента. В первый раз он скачивается, это несколько минут."),
