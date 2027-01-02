@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.79
+
+- In a turn where only colleague agents speak, a call of a connected tool that deletes something or gives access waits for a person: the
+  guard tells the agent to ask one question and to do it after the "yes". It is judged by the tool's name and the call's own fields, a tool
+  not seen before too; a name that says neither stays as it was. Ordinary changes go on without questions, a turn with a person in it is as
+  before. In such a turn connected tools are called one at a time. Needs bridge 0.9.134; with an older one nothing changes.
+- The passports' `tasks_from` tells the bridge which colleague agents are senior to the employee and which are junior; setup writes the
+  lists last, the acceptance compares them. Before a return to an earlier version empty them: docs/updates.md.
+
 ## 0.4.78
 
 - The text given when a case is closed is the whole answer people read: the command and the task-tracking skill say so. When the bridge warns that

@@ -263,6 +263,79 @@ def owner_person(organization, config):
     return name, tid if isinstance(tid, int) and not isinstance(tid, bool) and tid > 0 else None
 
 
+def agent_ranks(organization, employee_name, employee=None, clone=None):
+    """С185: which colleague agents give this one assignments and which take them from it: (seniors, juniors, notes), Telegram
+    bot IDs for the bridge. From the passports' `tasks_from`. An agent of this organization found beyond doubt, or no rank
+    at all: notes say why. Agents who set each other tasks in a circle are ordinary colleagues. A rank gives no access."""
+    description, me = organization if isinstance(organization, dict) else {}, str(employee_name)
+    bots = {str(k): v for key in ("agent_bots", "bots") if isinstance(description.get(key), dict) for k, v in description[key].items()}
+    people = {str(k): v.get("telegram") if isinstance(v, dict) else None for k, v in (description.get("people") or {}).items()}
+    called, above, ids, notes = {}, {}, {}, []
+    for name in dict.fromkeys([me, *map(str, description.get("employees") or [])]):
+        data = dict(employee or {}) if name == me else {}
+        try:
+            for file in ("employee.yml", "passport.yml") if name != me and clone is not None else ():
+                path = Path(clone) / "employees" / name / file
+                if path.is_file():
+                    data.update(load_yaml(path) or {})
+        except Exception:   # one broken passport takes the rank from its own agent only
+            notes.append(f"{name}: паспорт не прочитан")
+            continue
+        if data.get("state", "active") != "active":
+            continue
+        for word in {name.casefold(), str(data.get("name") or name).casefold()}:
+            called.setdefault(word, set()).add(name)
+        given = data.get("tasks_from") or []
+        above[name] = [str(one) for one in ([given] if isinstance(given, str) else given if isinstance(given, list) else [])]
+        raw = str(data.get("bot_id") if data.get("bot_id") is not None else bots.get(name) or "").strip()
+        ids[name] = raw if raw.isdigit() and int(raw) > 0 else None
+    persons = {one.casefold() for one in people}
+    seniors_of = {}
+    for name, words in above.items():
+        for word in words:
+            found = called.get(word.casefold(), set())
+            if me not in {name, *found}:
+                continue
+            if found and word.casefold() in persons:
+                notes.append(f"{word}: так зовут и человека, и агента")
+            elif len(found) > 1:
+                notes.append(f"{word}: так зовут двух агентов")
+            elif not found and word.casefold() not in persons:
+                notes.append(f"{word}: в описании организации не найден")
+            elif found - {name}:
+                seniors_of.setdefault(name, set()).update(found)
+    # The whole organization's ties are needed to see a circle that closes through others.
+    ties = {name: {next(iter(called[w.casefold()])) for w in words if len(called.get(w.casefold(), ())) == 1 and w.casefold() not in persons}
+            for name, words in above.items()}
+
+    def leads_to(start, goal):
+        seen, todo = set(), [start]
+        while todo:
+            one = todo.pop()
+            if one == goal:
+                return True
+            if one not in seen:
+                seen.add(one)
+                todo += ties.get(one, ())
+        return False
+
+    def known(pairs):
+        out = []
+        for junior, senior, other in pairs:
+            tid = ids.get(other)
+            if leads_to(senior, junior):
+                notes.append(f"{other}: ставят задачи друг другу по кругу")
+            elif not tid:
+                notes.append(f"{other}: нет номера бота")
+            elif int(tid) in {int(t) for t in people.values() if str(t).isdigit()} or list(ids.values()).count(tid) > 1:
+                notes.append(f"{other}: номер бота записан у двоих")
+            else:
+                out.append(tid)
+        return sorted(set(out), key=int)
+    return (known([(me, one, one) for one in sorted(seniors_of.get(me, ()))]),
+            known([(name, me, name) for name, found in sorted(seniors_of.items()) if me in found]), list(dict.fromkeys(notes)))
+
+
 def agent_bot_ids(organization, employee_name=None, employee=None, clone=None):
     """Д8: Telegram bot IDs of other employees of the organization for the bridge's `agentBots` setting.
     Reads `organization.yml` (`bots: {<name>: <id>}` and/or `agent_bots: [<id>, ...]`) plus any checked-out

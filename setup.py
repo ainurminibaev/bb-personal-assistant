@@ -311,6 +311,24 @@ def configure_agent_bots(description, employee_name, employee=None, clone=None):
         bb("plugin", "config", "telegram-projects", "set", "agentBots", wanted)
 
 
+def configure_ranks(description, name, employee, clone, root):
+    """С185: the seniors and the juniors among the colleague agents, for the bridge; empty lists are written too. Last of all:
+    only where the guard that leaves deletions and accesses to a person already stands. Returns a line, or None (an older bridge)."""
+    values = bb("plugin", "config", "telegram-projects")
+    values = values.get("values", values)
+    if not {"seniorAgents", "juniorAgents"} <= set(values):
+        return None
+    guard = root / ".bb" / "hooks" / GUARD.name
+    ready = guard.is_file() and b"onlyAgents" in guard.read_bytes()
+    seniors, juniors, notes = organization.agent_ranks(description, name, employee, clone) if ready else ([], [], [])
+    for key, ids in (("seniorAgents", seniors), ("juniorAgents", juniors)):
+        if re.findall(r"\d+", str(values.get(key) or "")) != ids:
+            bb("plugin", "config", "telegram-projects", "set", key, ",".join(ids))
+    if not ready:
+        return "Agents' ranks: not written — the conversation guard of this version does not stand yet. Put it and run setup again."
+    return f"Agents' ranks: {len(seniors)} senior, {len(juniors)} junior." + (" No rank: " + "; ".join(notes) + "." if notes else "")
+
+
 def configure_image_gen(kind, machine, plugins=None):
     """Д6: on an employee server with image-gen installed, configure this machine as executor when workerHosts is empty."""
     if kind != "employee" or not machine:
@@ -1530,6 +1548,10 @@ def _main():
               "use a separate BB instance. The existing chat binding was preserved.")
     else:
         print("Follow the owner pairing steps in README.md to connect your first bot.")
+    if clone is not None:
+        line = configure_ranks(description, args.employee, employee, clone, root)
+        if line:
+            print(line, flush=True)
     if light and not lacking:
         paired = bool(preferences["tokenPresent"] and status.get("owner"))
         print("\n" + completeness.render_new(final, full, before, paired, pwd.getpwuid(os.getuid()).pw_name, unsure, guard_step(package, root)), flush=True)

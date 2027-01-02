@@ -574,6 +574,16 @@ def check_colleagues(values, description, name, employee, clone):
     return _row("colleagues", OK, "боты других агентов организации записаны у моста" if known else "других агентов в описании организации нет")
 
 
+def check_ranks(values, description, name, employee, clone):
+    """С185: who sets tasks to whom among the agents, as the bridge has it. None — an older bridge."""
+    if not {"seniorAgents", "juniorAgents"} <= set(values):
+        return None
+    seniors, juniors, notes = organization.agent_ranks(description, name, employee, clone)
+    if [re.findall(r"\d+", str(values.get(key) or "")) for key in ("seniorAgents", "juniorAgents")] != [seniors, juniors]:
+        return _row("ranks", FAIL, "старшинство агентов у моста не такое, как в описании организации", "выполнить установщик ещё раз")
+    return _row("ranks", OK, f"старших агентов {len(seniors)}, младших {len(juniors)}" + ("; старшинства нет – " + "; ".join(notes) if notes else ""))
+
+
 def bot_rights_answer(run=subprocess.run):
     """`bb telegram-projects check-rights --json` once: (answer, None) or (None, the failed row)."""
     env = {k: v for k, v in os.environ.items() if k != "BB_THREAD_ID"}
@@ -955,6 +965,7 @@ def collect(root, bb, home, data_dir, others=None, run=subprocess.run, meminfo=N
         check_owner_chat(status, project.get("id")),
         *filter(None, [check_owner(status, description, employee)]),
         check_colleagues(values, description, root.name, employee, clone) if clone else None,
+        check_ranks(values, description, root.name, employee, clone) if clone else None,
         check_files(values, machine),
         check_access(description, status.get("owner"), approved) if clone else None,
         check_org_copy(clone, run),

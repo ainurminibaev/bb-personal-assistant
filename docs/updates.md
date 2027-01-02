@@ -155,6 +155,9 @@ release. Never `bb plugin remove` it: that deletes its settings, secrets and fil
 `bb-plugins.db`: BB's own database then stays in its place, the former versions are put back by `bb plugin update`, and a lost setting or
 record is taken from the copy row by row. Never put `bb-plugins.db` in the place of `bb.db`.
 
+From 0.4.79 to an earlier version, before the platform is replaced, empty the agents' ranks: the earlier guard does not know them.
+`bb plugin config telegram-projects set seniorAgents ""`, and the same for `juniorAgents`. The next setup of 0.4.79 writes them again.
+
 ## Plugins that only carry skills follow their tag
 
 A plugin of ours that is nothing but skills is brought to its newest tag without a person, in every mode but `off` (`updates/skills.py`).

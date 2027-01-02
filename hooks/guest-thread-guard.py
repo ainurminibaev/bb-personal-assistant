@@ -3898,6 +3898,13 @@ DATA_CHAT_REASON = ("This chat's data access is «Есть внешние: то�
 ASK_PRIVATELY = " Tell the person in one line, in plain words: they can ask in a private chat with you or get access from the owner."
 OUTSIDER_REASON = ("In this group the working tools (connections, tool catalog, browser, knowledge base, the organisation's commands) work at the request "
                    "of people who have access to you, and someone without access writes in this turn. Answer without them." + ASK_PRIVATELY)
+A_PERSON_DECIDES_REASON = ("Only agents speak in this turn, and this call deletes something or gives access to it: a person decides that. Ask one "
+                           "question of a person who may give you assignments — what will be deleted, or what will be opened and to whom — and do it "
+                           "in the turn their \"yes\" begins. After a \"no\" do not do it, do not ask again and do not look for another way to the "
+                           "same. Ordinary changes need no question: go on with them.")
+ONE_BY_ONE_REASON = ("Only agents speak in this turn, so each call of a connected tool is looked at by itself. Call them one at a time with the "
+                     "catalog's tool_call (or `bb tools call <name> --args '<json>'`), the arguments written out in the call — not several in "
+                     "one run, and not from a variable, a file or a program.")
 NO_ASKER_REASON = ("In this group the working tools work at the request of people who have access to you, and it is not known who of them asked for this. "
                    "Answer without them." + ASK_PRIVATELY)
 SCHEDULE_RIGHTS_REASON = ("This scheduled run has no rights to the working tools: it is not recorded who set the schedule, or they no longer have access. "
@@ -3969,6 +3976,7 @@ def nobody_entitled(thread):
                                    capture_output=True, text=True, timeout=6, env={**os.environ, "BB_THREAD_ID": thread})
             said = check.stderr.strip()
             STALLED[thread] = stalled_of(check.stdout)
+            ALONE[thread] = check.returncode == 0 and alone_of(check.stdout)
             people = json.loads(check.stdout).get("people") if check.returncode == 0 and check.stdout.strip().startswith("{") else None
             ASKED_BY[thread] = [one for one in people if isinstance(one, dict)] if isinstance(people, list) else []
             ASKED[thread] = (None if check.returncode == 0 else SCHEDULE_RIGHTS_REASON if said.startswith("tools_schedule_not_allowed")
@@ -3987,6 +3995,15 @@ def stalled_of(said):
     return [one for one in found if isinstance(one, str)] if isinstance(found, list) else None
 
 
+def alone_of(said):
+    """Only colleague agents speak in the turn: the bridge's own word, never worked out here. An older bridge does not say it."""
+    try:
+        return json.loads(said).get("onlyAgents") is True
+    except (ValueError, AttributeError):
+        return False
+
+
+ALONE = {}      # thread → only agents speak in its turn
 STALLED = {}    # thread → what the bridge said of the turn, whatever its answer about the tools
 PROGRAMS = []   # programs of schedules this call changes after a failure
 ASKED, ASKED_BY = {}, {}   # the bridge's answer for this call; the people it named
@@ -4058,6 +4075,169 @@ def tools_used(commands, event):
             elif args[:2] == ["personal-assistant", "watch"] and "--help" not in args and "-h" not in args:
                 used.add("watch")
     return used
+
+
+class Deed:
+    """С185: whether a call of a connected tool deletes something or gives access, by the tool's name and the call's own
+    fields. Judged only in a turn where agents alone speak; a tool nobody has seen before is judged by the same words."""
+    ERASE = {"delete", "remove", "clear", "purge", "destroy", "merge", "unregister", "dismiss", "terminate", "kill", "unbind"}   # decide whatever stands beside them
+    GONE = {"deleted", "removed", "trashed", "trash"}   # a state: reading it is reading
+    OPENING = {"share", "grant", "invite", "publish", "transfer"}
+    RIGHTS = {"permission", "permissions", "access", "role", "roles", "owner", "owners", "manager", "managers"}   # so are these
+    PEOPLE = {"user", "users", "member", "members"}
+    READ = {"get", "list", "read", "search", "check"}
+    CHANGE = {"set", "add", "update", "grant", "create", "enable", "change", "make", "invite", "edit"}
+    ACTION = {"action", "operation", "op", "method", "command", "cmd", "verb"}   # the last word of a field's name, singular or plural
+    STATE = {"type", "kind", "status", "state", "mode"}
+    RAW = {"batch", "call", "request", "raw", "api", "rest", "http"}   # tools that carry other calls
+    BODY = {"body", "payload", "params", "data", "arguments", "args", "request", "requests"}
+    CLOSED = {"message_removecrmactivity": "deletes", "details_reset": "deletes", "document_enable": "opens"}   # no word gives them away
+    OPEN = {"reaction_delete", "message_share"}   # one's own mark; a task made of a message
+    OPEN_FIELDS = {"clear_dropdown", "clear_link", "merge_cells", "mergecells", "unmergecells", "remove_parents"}
+    CLOSED_FIELDS = {"copy_requires_writer_permission"}   # it is "false" that opens the file
+    RIGHT_FIELDS = {"share", "permission", "permissions", "access", "grant", "invite", "publish"}
+    SHORT = re.compile(r"[A-Za-z][\w.:/-]{0,79}")   # a name, not a text
+
+    @staticmethod
+    def parts(text):
+        return [one.lower() for one in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", str(text))]
+
+    @classmethod
+    def reads(cls, words):
+        return bool(words) and (words[0] in cls.READ or words[-1] in cls.READ) and not cls.CHANGE & set(words)
+
+    @classmethod
+    def field(cls, name):
+        word = (cls.parts(name) or [""])[-1]
+        return next((one for one in (word, word[:-1], word[:-2]) if one in cls.ACTION | cls.STATE), word)
+
+    @classmethod
+    def word(cls, name):
+        """"deletes", "opens" or None for the name of a tool or of its action."""
+        low = str(name).lower()
+        if low in cls.OPEN or low in cls.CLOSED:
+            return cls.CLOSED.get(low)
+        words = cls.parts(name)
+        found = set(words)
+        if cls.ERASE & found:
+            return "deletes"
+        if cls.OPENING & found or re.search(r"\b(?:external|public) (?:link|url)\b", " ".join(words)):   # asking for such a link opens it
+            return "opens"
+        if cls.reads(words):
+            return None
+        if cls.GONE & found:
+            return "deletes"
+        return "opens" if cls.RIGHTS & found or cls.PEOPLE & found and cls.CHANGE & found and "status" not in found else None
+
+    @classmethod
+    def field_says(cls, name, value):
+        """The field's own name is the action: {deleteSheet: {}}, {clear_values: true}, {writers_can_share: true}."""
+        low, found, whole = str(name).lower(), set(cls.parts(name)), isinstance(value, (dict, list))
+        if low in cls.CLOSED_FIELDS and value is not None:
+            return "opens"
+        said = str(value).strip().lower()
+        if low in cls.OPEN_FIELDS or not whole and said in ("", "none", "null", "false", "0", "no", "off"):
+            return None
+        if cls.GONE & found:
+            return "deletes" if said in ("true", "1", "yes", "y", "on") else None
+        if cls.ERASE & found and (whole or "merge" not in found):
+            return "deletes"
+        if isinstance(value, dict) and (cls.OPENING | cls.CHANGE) & found and cls.word(name):
+            return cls.word(name)
+        return "opens" if cls.RIGHT_FIELDS & found and value not in ([], {}) and not {"token", "key", "id"} & found else None
+
+    @classmethod
+    def of(cls, tool, given):
+        """"deletes", "opens", "unread" (what is asked for cannot be read) or None."""
+        name = re.split(r"__|[./]", str(tool))[-1]
+        if cls.word(name):
+            return cls.word(name)
+        words = cls.parts(name)
+        raw, people = bool(cls.RAW & set(words)), bool(cls.PEOPLE & set(words))
+
+        def value_says(field, value, inside):
+            kind = cls.field(field)
+            for one in value if isinstance(value, list) else [value]:
+                if not isinstance(one, str):
+                    continue
+                if (kind in cls.ACTION or kind in cls.STATE) and cls.SHORT.fullmatch(one):
+                    said = cls.word(one) or (cls.word("user_" + one) if people and kind in cls.ACTION else None)
+                    if said and (kind in cls.ACTION or inside or said == "deletes"):
+                        return said
+                if one.lstrip()[:1] in ("{", "[") and (raw or kind in cls.BODY):
+                    try:
+                        said = walk(json.loads(one), True, 1)
+                    except (ValueError, RecursionError):
+                        return "unread"
+                    if said:
+                        return said
+                elif raw and re.fullmatch(r"[\w./:-]+(?:\?.*)?", one, re.S) and cls.word(one.split("?")[0]):
+                    return cls.word(one.split("?")[0])
+            return None
+
+        def walk(value, inside, depth):
+            if depth > 40:
+                return "unread"
+            if isinstance(value, list):
+                return next((said for one in value if isinstance(one, (dict, list)) for said in [walk(one, inside, depth + 1)] if said), None)
+            for field, one in value.items() if isinstance(value, dict) else ():
+                said = cls.field_says(field, one) or value_says(field, one, inside)
+                if not said and isinstance(one, (dict, list)):
+                    said = walk(one, inside or cls.field(field) in cls.ACTION | cls.BODY, depth + 1)
+                if said:
+                    return said
+            return None
+
+        if not isinstance(given, dict):
+            return "unread" if given else None
+        actions = [(field, one) for field, one in given.items() if cls.field(field) in cls.ACTION]
+        for field, one in actions:
+            said = value_says(field, one, False)
+            if said:
+                return said
+        if cls.reads(words) or not raw and actions and all(isinstance(one, str) and cls.reads(cls.parts(one)) for _, one in actions):
+            return None   # what a search looks for changes nothing
+        return walk(given, False, 0)
+
+
+def agents_alone_problem(commands, event):
+    """Agents alone speak in this turn: what deletes or gives access waits for a person. Ordinary work goes on without questions."""
+    tool, given = str(event.get("tool_name") or ""), event.get("tool_input")
+    calls = []
+    if catalog_tool(tool) and re.search(r"(?:^|_)(?:call|run)$", tool.lower()):
+        if tool.lower().endswith("run") or not isinstance(given, dict) or not isinstance(given.get("tool"), str):
+            return ONE_BY_ONE_REASON
+        inner = given.get("arguments")
+        if isinstance(inner, str) and inner.strip():
+            try:
+                inner = json.loads(inner)
+            except (ValueError, RecursionError):
+                return ONE_BY_ONE_REASON
+        calls.append((given["tool"], inner))
+    elif catalog_tool(tool) or connection_tool(event) is not None:
+        calls.append((tool, given))
+    for command in commands:
+        if not re.search("bb", re.sub(r"""['"\\]""", "", command), re.I):
+            continue
+        if any(args[:2] in (["tools", "call"], ["tools", "run"]) for args in embedded_bb_calls(command)):
+            return ONE_BY_ONE_REASON   # inside a program: what it passes is not seen
+        for args in bb_calls(command):
+            if args[:1] != ["tools"] or "--help" in args or "-h" in args:
+                continue
+            if args[1:2] != ["call"]:
+                if args[1:2] == ["run"] or "?" in args[1:2]:
+                    return ONE_BY_ONE_REASON
+                continue
+            name, text = next(iter(positionals(args[2:])), ""), flag(args, "--args")
+            # A variable or a command's output stands for what is not seen here.
+            if not name or re.search(r"[$`?]", name) or re.search(r"\$[A-Za-z_{(]|`", text or ""):
+                return ONE_BY_ONE_REASON
+            try:
+                calls.append((name, json.loads(text) if text is not None else {}))
+            except (ValueError, RecursionError):
+                return ONE_BY_ONE_REASON
+    found = {Deed.of(name, one) for name, one in calls}
+    return A_PERSON_DECIDES_REASON if found & {"deletes", "opens"} else ONE_BY_ONE_REASON if "unread" in found else None
 
 
 def own_zone_only(commands, event, chat):
@@ -5559,6 +5739,10 @@ def main():
     closed = tools_closed(used - {"keys"}, thread, data_dir, bb)
     if closed:
         print(closed, file=sys.stderr)
+        return 2
+    alone = agents_alone_problem([*commands, *inner], event) if guest and used & {"catalog", "connection"} and ALONE.get(thread) else None
+    if alone:
+        print(alone, file=sys.stderr)
         return 2
     named = guest_secrets() if guest and any("vallis-secret" in command for command in commands) else []
     if named and tools_closed(used & {"keys"}, thread, data_dir, bb):
