@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.78
+
+- The text given when a case is closed is the whole answer people read: the command and the task-tracking skill say so. When the bridge warns that
+  the turn's last message will not go out by itself, `case close`, `case deliver` and `case result` show that warning as their last line, with the
+  command that sends the rest. Needs bridge 0.9.134 for the warning; with an older one the commands answer as before.
+- The acceptance tells BB's restart after the guard was put by the name of BB's start, not by its time alone.
+- `python3 tests/run.py` runs the whole set of tests side by side.
+
 ## 0.4.77
 
 - Setup puts the conversation guard of every employee on its whole account, whichever way the employee was installed, and the acceptance asks

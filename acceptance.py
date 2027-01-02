@@ -70,6 +70,28 @@ def guest_folders(root, data_dir):
     return [str(root), *sorted(folders - {str(root)})]
 
 
+def bb_start(bb, data_dir):
+    """This machine's present start of BB: its name and the first time it is seen. BB forgets old connections, so a long start looks younger."""
+    host = (Path(data_dir) / "host-id").read_text().strip()
+    return bb.execute("select instance_id, min(created_at) from host_daemon_sessions where instance_id = (select instance_id from "
+                      "host_daemon_sessions where host_id = ? order by created_at desc limit 1)", (host,)).fetchone()
+
+
+def remember_bb_start(root, data_dir):
+    """Right after the guard is put or allowed: the start of BB that is older than it, by name, next to the time. An earlier release reads the time only."""
+    import sqlite3
+    since = Path(root) / ".bb" / "hooks" / "guard-since"
+    if not since.is_file():
+        return
+    bb = sqlite3.connect(f"file:{data_dir}/bb.db?mode=ro", uri=True)
+    try:
+        name, seen = bb_start(bb, data_dir)
+    finally:
+        bb.close()
+    if seen is not None and seen <= int(since.read_text()):
+        since.with_name("guard-bb").write_text(f"{since.read_text().strip()} {name}")
+
+
 def begun_before_guard(root, data_dir):
     """How many conversations with guests began before the guard was put or allowed, while BB has not been started since:
     an agent that is already running keeps the hooks it started with."""
@@ -85,11 +107,15 @@ def begun_before_guard(root, data_dir):
         guests = sum(bool(guard.guest_thread(thread, str(data_dir))) for thread in began)
         if not guests:
             return 0
-        host = (Path(data_dir) / "host-id").read_text().strip()
-        started = bb.execute("select min(created_at) from host_daemon_sessions where instance_id = (select instance_id from "
-                             "host_daemon_sessions where host_id = ? order by created_at desc limit 1)", (host,)).fetchone()[0]
+        name, started = bb_start(bb, data_dir)
     finally:
         bb.close()
+    try:
+        of, before = (Path(root) / ".bb" / "hooks" / "guard-bb").read_text().split()
+    except (FileNotFoundError, ValueError):
+        of = before = None
+    if of == str(since):   # the same guard: BB was started anew if its start has another name
+        return 0 if name not in (None, before) else guests
     return 0 if started is not None and started > since else guests
 
 

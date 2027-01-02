@@ -350,6 +350,24 @@ test("5: a case is not closed without its result; with --text it goes out first,
   assert.match((await c.run("group", "close", id, "--text", "Ещё")).stdout, /текст не отправлен/, "a text that did not go out is said aloud"); assert.equal(c.calls.length, n);
 });
 
+test("the bridge's word on the rest of the turn is the last line of deliver and close; nothing of it from an older bridge or after a refusal", async () => {
+  const w = world(), c = commands(w), word = "Последнее сообщение сюда само не уйдёт: вопрос отправь сейчас.", last = out => out.trimEnd().split("\n").at(-1);
+  assert.match((await c.run("group", "close", open(w))).stderr, /--text увидят люди в чате/);
+  c.send = { sent: true, messageId: 902, schedule: word };
+  for (const [what, first] of [["close", /^\S+: закрыто\. Итог отправлен\.$/], ["deliver", /^Доставлено по делу /]]) {
+    const id = open(w), out = (await c.run("group", what, id, "--text", "Итог")).stdout;
+    assert.equal(last(out), word); assert.match(out.split("\n")[0], first, "what a program reads stays where it was");
+    assert.match(out.split("\n").at(-2), /bb telegram-projects send --(chat|person)/, "the case itself sends one result");
+    const n = c.calls.length; await c.run("group", what, id, "--text", "Итог"); assert.equal(c.calls.length, n, "the same command again sends nothing");
+  }
+  for (const schedule of [undefined, "", { a: 1 }]) {
+    c.send = { sent: true, messageId: 903, schedule };
+    for (const what of ["close", "deliver"]) assert.doesNotMatch((await c.run("group", what, open(w), "--text", "Итог")).stdout, /Дослать|object/);
+  }
+  c.code = 1; c.send = null; const id = open(w), no = await c.run("group", "close", id, "--text", "Итог");
+  assert.match(no.stderr, /Дело открыто/); assert.doesNotMatch(no.stderr, /Дослать/); assert.notEqual(readCard(w.root, id).state, "closed");
+});
+
 test("5, 6: closed by the number of the result or of the message that stopped it; sent before — not sent again", async () => {
   const w = world(), c = commands(w, { message: { from: "bot", at: Date.now() + MIN } }), a = open(w), b = open(w), d = open(w);
   assert.equal((await c.run("group", "close", a, "--message", "12")).exitCode, 0);

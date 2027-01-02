@@ -169,6 +169,7 @@ def name_restart(root, data_dir, say=str):
     """Agents read the guard when they start: conversations that are already open get it with BB's next start."""
     import acceptance
     try:
+        acceptance.remember_bb_start(root, data_dir)
         waiting = acceptance.begun_before_guard(root, data_dir)
     except (OSError, sqlite3.Error):   # the acceptance names it
         return

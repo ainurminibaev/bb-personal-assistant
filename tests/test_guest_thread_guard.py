@@ -14,7 +14,7 @@ MADE, ONE = {}, threading.Lock()   # some tests start the guard from several thr
 
 def ready(hook):
     """The same file, read by Python beforehand: it takes more time to read its text than to answer, and these tests start it thousands
-    of times. The ready file lies next to the text, a changed text is read anew. test_team_scenario_d5_d6_d8 starts the text itself."""
+    of times. The ready file lies next to the text, a changed text is read anew. Two tests start the text itself, as the machines do."""
     with open(hook, "rb") as f:
         text = f.read()
     with ONE:
@@ -69,18 +69,27 @@ class GuestGuard(unittest.TestCase):
             json.dump({"dataDir": data, "guestSchedules": True}, f)
         self.enterContext(GuestGuard.bridge_says(self))   # asked by people with access, unless a test says otherwise
 
-    def hook_result(self, session, tool_input, thread=None, cwd=None, tool="Bash", extra_env=None):
+    def hook_result(self, session, tool_input, thread=None, cwd=None, tool="Bash", extra_env=None, as_text=False):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BB_", "VALLIS_TG_"))}
         env.update(extra_env or {})
         env["XDG_RUNTIME_DIR"] = self.dir
         if thread: env["BB_THREAD_ID"] = thread
         event = {"session_id": session, "tool_name": tool, "tool_input": tool_input}
         if cwd: event["cwd"] = cwd
-        return subprocess.run([sys.executable, ready(self.hook)], input=json.dumps(event),
+        return subprocess.run([sys.executable, self.hook if as_text else ready(self.hook)], input=json.dumps(event),
                               capture_output=True, text=True, env=env)
 
     def run_hook(self, *args, **kwargs):
         return self.hook_result(*args, **kwargs).returncode
+
+    def test_the_text_itself_refuses_and_lets_through_for_both_agents(self):
+        """Every installation starts the guard from its text, with its settings beside; the other tests start the ready file."""
+        for agent, tool, field in (("Claude Code", "Bash", "command"), ("Codex", "exec_command", "cmd")):
+            for command, code in (("bb thread list", 2), ("ls", 0)):
+                with self.subTest(agent=agent, command=command):
+                    said = [self.hook_result("s-group", {field: command}, tool=tool, as_text=text) for text in (True, False)]
+                    self.assertEqual([one.returncode for one in said], [code, code], said)
+                    self.assertEqual(said[0].stderr, said[1].stderr)
 
     def assert_telegram_blocked(self, session, tool_input, **kwargs):
         result = self.hook_result(session, tool_input, **kwargs)

@@ -250,6 +250,18 @@ class GuardAllowed(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as told:
                 setup.name_restart(self.root, self.dir, say)
             self.assertIn(words, told.getvalue())
+        hooks = self.root / ".bb/hooks"
+        self.assertEqual((hooks / "guard-since").read_text(), str(since))   # the former release reads one number here
+        bb(("delete from host_daemon_sessions where created_at < ?", (since,)))   # BB forgets old connections, the start is the same
+        self.assertEqual(self.look(employee=True)["state"], acceptance.FAIL)
+        known = (hooks / "guard-bb").read_text()
+        for other in (None, f"{since - 1} one", "one"):   # no name of this guard's time: by the time, as before
+            (hooks / "guard-bb").unlink() if other is None else (hooks / "guard-bb").write_text(other)
+            self.assertEqual(self.look(employee=True)["state"], acceptance.OK)
+        (hooks / "guard-bb").unlink()
+        setup.name_restart(self.root, self.dir)
+        self.assertFalse((hooks / "guard-bb").exists())   # this start is not seen to be older than the guard: its name is not taken for that
+        (hooks / "guard-bb").write_text(known)
         bb((run, ("host_a", "two", since + 6)))
         self.assertEqual(self.look(employee=True)["state"], acceptance.OK)
         # Allowed in Codex after that start: it is to be started once more.

@@ -376,10 +376,15 @@ export function runBridge(args: string[], ctx: { threadId?: string; projectId?: 
 
 type LostPlace = "gone" | "blocked" | "temporary" | "unknown";   // unknown — Telegram did not answer: it may have arrived
 /** What `send` printed, a refusal too: `place` says whether the place itself is lost. An older bridge does not say. */
-function answerOf(res: BridgeSendResult): { sent?: boolean; messageId?: number; note?: string; place?: LostPlace } | null {
+function answerOf(res: BridgeSendResult): { sent?: boolean; messageId?: number; note?: string; place?: LostPlace; schedule?: string } | null {
   for (const out of [res.stdout, res.stderr]) try { const a = JSON.parse(out.trim()); if (a && typeof a === "object") return a; } catch { /* words */ }
   return null;
 }
+/** The bridge's own words on what this turn still has to do (a schedule's run sent by a command): the last line, so that a cut output keeps them.
+ * The case sends one result a term, hence the command for the rest. */
+const restOf = (schedule: unknown, d: DeliveryTarget) => typeof schedule === "string" && schedule.trim()
+  ? [`Дослать недостающее — только так: bb telegram-projects send ${addressOf(d).join(" ")} --text "…"; case второй раз не отправит.`, schedule.trim()] : [];
+const SEEN = "--text увидят люди в чате: это и есть весь ответ, с вопросами и файлами (--file), а не запись о деле.";
 /** A place as the bridge's calls take it: numbers, and «owner» for the owner's private chat. */
 const bridgePlace = (d: DeliveryTarget) => d.person ? { person: Number(d.person) || d.person } : { chat: Number(d.chat) || d.chat, ...(Number(d.topic) ? { topic: Number(d.topic) } : {}) };
 const addressOf = (d: DeliveryTarget) => d.person ? ["--person", d.person] : [...(d.chat ? ["--chat", d.chat] : []), ...(d.topic ? ["--topic", d.topic] : [])];
@@ -439,7 +444,7 @@ export const CASE_USAGE = "bb personal-assistant case open --title … [--by …
   + "  | set <id> [--state open|waiting|decision|done_unverified|undelivered] [--next …] [--thread …] [--waiting-who …] [--waiting-what …] [--waiting-ask <question id>[@<chat>:<topic>]] [--waiting-back <ISO>] [--reminded <msgId>|--raised <msgId> [--nothing-yet]|--later <msgId>|--no-waiting] [--promise …] [--expect <what must come out; where it is seen>] [--schedule auto_…] [--unschedule auto_…] [--status-thread thr_…] [--space …] [--person …] [--deliver-chat …] [--deliver-topic …] [--deliver-person …] [--deliver-reply-to …] [--clear-deliver] [--note …] [--outcome <subject: what was decided> [--with …] [--due …]]\n"
   + "  | result <auto_…> [<auto_…>] (--text … | --text-file … | --message <number of what was already said>) [--next <what does it now>] [--ask --yes … --no …] [--force]: the result of an assignment that ended\n"
   + "  | deliver <id> (--text … | --text-file …) [--file …] [--reply-to …] [--force: a person asked to send it again]\n"
-  + "  | close <id> [--text <the result, goes to who gave the case> | --text-file … | --message <number: the result already sent there, or the person's message that stopped it>] [--early <why a repeating assignment ends before its date>] [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed | --ended: assignments on a repeating schedule, now and ended within 90 days] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
+  + "  | close <id> [--text <the result, goes to who gave the case: all they will read, with its questions> | --text-file … | --message <number: the result already sent there, or the person's message that stopped it>] [--early <why a repeating assignment ends before its date>] [--result …] [--outcome … [--with …] [--due …]] (also deletes the schedules and archives the status thread recorded in the card) | show <id> | list [--here|--all] [--closed | --ended: assignments on a repeating schedule, now and ended within 90 days] | find <words> [--all] | check [--here|--all] [--waits] | check --daily (for a schedule: wakes the owner's conversation when there is something to go through, prints nothing otherwise)";
 
 /** Keys passed on to the bridge, not advertised: who asked, when it is not this chat. */
 const PASSED_ON = ["--asked-by", "--request"];
@@ -598,7 +603,7 @@ export async function runCase(
     };
     const UNSEEN = "Мост не подтвердил это сообщение: в этом месте такого нет, его написал не бот и не тот, кто вправе остановить, или мост не ответил.";
     /** Sends the result to the case's place, once per term; `final` — the last word of the case, after the results of its terms. */
-    const deliverCase = async (id: string, final = false): Promise<{ exitCode: number; stdout?: string; stderr?: string; place?: LostPlace; message?: number }> => {
+    const deliverCase = async (id: string, final = false): Promise<{ exitCode: number; stdout?: string; stderr?: string; place?: LostPlace; message?: number; rest?: string[] }> => {
       const given = await wordsToSend();
       if ("exitCode" in given) return given;
       const { text, textFile, files, cliReplyTo } = given;
@@ -633,7 +638,7 @@ export async function runCase(
           const msg = typeof parsed.messageId === "number" ? `, msg ${parsed.messageId}` : "";
           const note = parsed.note ? ` ${parsed.note}` : "";
           const lost = before.delivered?.uncertain && !f.has("--force") ? ` Прошлая отправка (${before.delivered.at}) так и не подтверждена: посмотри в чате, дошла ли она.` : "";
-          return { exitCode: 0, stdout: `Доставлено по делу ${c.id} (${targetText}${msg}).${note}${lost}`, message: parsed.messageId };
+          return { exitCode: 0, stdout: `Доставлено по делу ${c.id} (${targetText}${msg}).${note}${lost}`, message: parsed.messageId, rest: restOf(parsed.schedule, d) };
         }
 
         const reason = (res.stderr || parsed?.note || res.stdout || "bridge_send_failed").trim();
@@ -681,7 +686,7 @@ export async function runCase(
      * number of the one sent before, or of the message by which a person stopped it. A place lost for good does not hold the
      * case open: the owner is told that there is nowhere to send, the text stays in the card.
      */
-    const lastWord = async (c: Card, closer: Closer): Promise<{ refusal?: string; result?: string; line?: string; said?: Rec["result"] extends infer R ? Partial<NonNullable<R>> : never }> => {
+    const lastWord = async (c: Card, closer: Closer): Promise<{ refusal?: string; result?: string; line?: string; rest?: string[]; said?: Rec["result"] extends infer R ? Partial<NonNullable<R>> : never }> => {
       const giving = f.one("--text") !== undefined || f.one("--text-file") !== undefined;
       // A text given and not sent is said aloud: whoever closes would think it has reached the person.
       if (c.state === "closed") return giving ? { line: "Дело закрыто раньше, текст не отправлен." } : {};
@@ -696,7 +701,7 @@ export async function runCase(
           + "Дело не закрывай, закончи ход: платформа разбудит тебя за итогом отдельно."
         : `Поручение «${going.name || c.title}» ещё идёт: очередное сообщение — не итог, дело не закрывай. `
           + `Отправь его как обычно и закончи ход; ${going.ends ? "в срок" : "когда поручение закончится,"} платформа сама разбудит тебя за итогом. `
-          + `Цель достигнута раньше — case close ${c.id} --early "<почему раньше>" --text "<что просили, что вышло, почему закончил>". Остановил человек — --message <номер его сообщения>.`;
+          + `Цель достигнута раньше — case close ${c.id} --early "<почему раньше>" --text "<что просили, что вышло, почему закончил>". ${SEEN} Остановил человек — --message <номер его сообщения>.`;
       if (notYet && (number === undefined || !c.deliver)) return { refusal: notYet };
       if (!c.deliver) return giving ? { line: "Текст не отправлен: у дела нет адреса ответа." } : {};
       // From the server's terminal a case may be closed without a last word.
@@ -706,23 +711,23 @@ export async function runCase(
       if (number !== undefined) {
         if (!isPosInt(number)) return { refusal: "--message — номер сообщения" };
         const n = Number(number), there = await messageAt(c.deliver, n, c.byId ?? undefined), since = new Date(c.opened).getTime();
-        if (there?.from === "bot" && (notYet || asked && there.at && there.at < asked.since)) return { refusal: notYet ?? `${notResult(n)} Дело открыто. Отправь итог и закрой: case close ${c.id} --text "<что просили, что вышло, почему закончилось>"` };
+        if (there?.from === "bot" && (notYet || asked && there.at && there.at < asked.since)) return { refusal: notYet ?? `${notResult(n)} Дело открыто. Отправь итог и закрой: case close ${c.id} --text "<что просили, что вышло, почему закончилось>". ${SEEN}` };
         if (there?.from === "bot" && !(there.at && there.at < since)) return { said: { message: n }, line: `Итог — сообщение ${n}.` };
         if (there?.from === "person" && there.mayStop && !(there.at && there.at < since)) return { result: `остановлено сообщением ${n}`, said: { message: n } };
         // The giver or the owner may stop it from another chat, where this command runs.
         const here = chatCtx.defaultDeliver && formatDeliveryTarget(chatCtx.defaultDeliver) !== formatDeliveryTarget({ ...c.deliver, replyTo: undefined })
           ? await messageAt(chatCtx.defaultDeliver, n, c.byId ?? undefined) : null;
         if (here?.from === "person" && here.mayStop && !(here.at && here.at < since)) return { result: `остановлено сообщением ${n} (${KIND_WORDS[chatCtx.kind ?? "other"]})`, said: { message: n } };
-        return { refusal: `${UNSEEN} Дело открыто. Итог ещё не отправлен — отправь его здесь же: case close ${c.id} --text "…"` };
+        return { refusal: `${UNSEEN} Дело открыто. Итог ещё не отправлен — отправь его здесь же: case close ${c.id} --text "…". ${SEEN}` };
       }
       // Sent already, and no schedule goes on: the last result was the last word.
       const term = c.delivered && !c.delivered.uncertain ? await termOf(bb.sdk, c, ctx.threadId) : null;
       const fresh = term && !(term.last != null && term.last > new Date(c.delivered!.started ?? c.delivered!.at).getTime());
       if (fresh && !repeats) return { line: giving ? "Итог уже отправлен раньше, второй раз не отправлен." : "", said: { message: c.delivered!.messageId } };
-      if (!giving) return { refusal: `Итог по делу ${c.id} тому, кто поручил, ещё не отправлен — дело открыто. Отправь и закрой одной командой: case close ${c.id} --text "<что поручали, что вышло${repeats ? " за всё время, почему закончилось" : ""}, что дальше>". `
+      if (!giving) return { refusal: `Итог по делу ${c.id} тому, кто поручил, ещё не отправлен — дело открыто. Отправь и закрой одной командой: case close ${c.id} --text "<что поручали, что вышло${repeats ? " за всё время, почему закончилось" : ""}, что дальше>". ${SEEN} `
         + `Итог уже ушёл или человек сам остановил — case close ${c.id} --message <номер того сообщения>.` };
       const sent = await deliverCase(c.id, true);
-      if (!sent.exitCode) return { line: "Итог отправлен.", said: { message: sent.message } };
+      if (!sent.exitCode) return { line: "Итог отправлен.", said: { message: sent.message }, rest: sent.rest };
       if (sent.place === "gone" || sent.place === "blocked") {
         const text = f.one("--text") ?? `текст в файле ${f.one("--text-file")}`;
         await toOwner?.(lostWords(`Дело «${c.title}» закончено`, "итог готов", sent.place));
@@ -801,8 +806,8 @@ export async function runCase(
         const id = f.pos[0];
         if (!id) return { exitCode: 2, stderr: `Usage: ${CASE_USAGE}` };
         mine(id);
-        const { exitCode, stdout, stderr } = await deliverCase(id);
-        return exitCode ? { exitCode, stderr } : { exitCode, stdout };
+        const { exitCode, stdout, stderr, rest = [] } = await deliverCase(id);
+        return exitCode ? { exitCode, stderr } : { exitCode, stdout: [stdout, ...rest].join("\n") };
       }
       case "result": {
         const ids = f.pos, now = Date.now();
@@ -855,7 +860,7 @@ export async function runCase(
         const res = await sendBridge(["telegram-projects", "send", ...addressOf(place), ...(isPosInt(given.cliReplyTo) ? ["--reply-to", given.cliReplyTo!] : []),
           ...(given.textFile ? ["--text-file", given.textFile] : ["--text", given.text!]), ...given.files.flatMap(x => ["--file", x]), ...ask], ctx);
         const said = answerOf(res), reason = (res.stderr || said?.note || res.stdout || "bridge_send_failed").trim();
-        if (said?.sent && typeof said.messageId === "number" && !res.exitCode) return { exitCode: 0, stdout: `Итог отправлен (${formatDeliveryTarget(place)}, msg ${said.messageId}).${said.note ? ` ${said.note}` : ""}${finish({ at: now, message: said.messageId }, formatDeliveryTarget(place))}` };
+        if (said?.sent && typeof said.messageId === "number" && !res.exitCode) return { exitCode: 0, stdout: `Итог отправлен (${formatDeliveryTarget(place)}, msg ${said.messageId}).${said.note ? ` ${said.note}` : ""}${finish({ at: now, message: said.messageId }, formatDeliveryTarget(place))}${restOf(said.schedule, place).map(l => `\n${l}`).join("")}` };
         if (said?.sent || res.timedOut || said?.place === "unknown" || /send_outcome_unknown/i.test(reason)) {
           write(r => { r.unsure = now; delete r.sending; });
           return { exitCode: res.exitCode || 1, stderr: `${reason}. Могло дойти: посмотри историю чата и запиши --message <номер>; второй раз вслепую не отправляй.` };
@@ -901,7 +906,7 @@ export async function runCase(
         for (const l of cleaned.left) lines.push(`Не убрано: ${l.what} — ${l.why}. Записано в карточке; повтори case close ${card.id} или ${l.what.startsWith("auto_") ? `сними сам: bb automation delete ${l.what}` : "скажи владельцу: тред остался открытым"}.`);
         lines.push(`Найди и сними забытые: bb automation list --project ${ctx.projectId} — имена, начинающиеся с «${card.id}:»${cleaned.kept.length ? `, кроме ${cleaned.kept.map(k => k.what).join(", ")}: нужно другому делу` : ""}.`);
         if (card.thread) lines.push(`Отметка уборки: bb thread-cleanup task ${card.thread} closed`);
-        return { exitCode: 0, stdout: lines.join("\n") };
+        return { exitCode: 0, stdout: [...lines, ...(last.rest ?? [])].join("\n") };
       }
       case "show": {
         const c = mine(f.pos[0]);
